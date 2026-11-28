@@ -8,8 +8,13 @@
  * of the accusation it was cited with whose own documents are there. Only entries the team requested have
  * documents; a request for any other entry comes back empty, so replay numbers are a floor for what the planner
  * would see live. Everything stays in gitignored folders.
+ *
+ * `--into-cache` instead loads the same documents into the source dataset's own PBC cache (cache/<from>/pbc and
+ * docs), the shape the client writes after a real request. The app then reads them as received (evidence, proof,
+ * document attribution) on a machine that did not make the requests. Entries already cached are left alone; the
+ * client answers cached entries from the cache, so nothing is ever requested or charged again.
  */
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { loadConfig } from "../config.ts";
@@ -50,7 +55,9 @@ export function placeDocuments(
 }
 
 if (import.meta.main) {
-  const { values } = parseArgs({ options: { from: { type: "string" }, to: { type: "string" } } });
+  const { values } = parseArgs({
+    options: { from: { type: "string" }, to: { type: "string" }, "into-cache": { type: "boolean" } },
+  });
   const from = loadConfig(values.from ?? "practice");
   const to = loadConfig(values.to ?? `local-${from.dataset}-replay`);
   if (!to.local) throw new Error("the replay target must be a local-<name> dataset");
@@ -63,6 +70,30 @@ if (import.meta.main) {
   };
   const files = readdirSync(docs);
   const placed = placeDocuments(accusations, files);
+
+  if (values["into-cache"]) {
+    const pbcDir = join(from.cacheDir, "pbc");
+    const docDir = join(from.cacheDir, "docs");
+    mkdirSync(pbcDir, { recursive: true });
+    mkdirSync(docDir, { recursive: true });
+    const byTx = new Map<string, { document_id: string; filename: string; content_type: string }[]>();
+    for (const [id, { tx, file }] of placed)
+      byTx.set(tx, [...(byTx.get(tx) ?? []), { document_id: id, filename: file, content_type: "" }]);
+    let added = 0;
+    for (const [tx, documents] of byTx) {
+      const path = inside(pbcDir, `${assertSafeId(tx, "entry")}.json`);
+      if (existsSync(path)) continue;
+      for (const d of documents)
+        copyFileSync(
+          inside(docs, `${d.document_id}__${d.filename}`),
+          inside(docDir, `${assertSafeId(d.document_id, "document id")}__${safeFileName(d.filename)}`),
+        );
+      writeFileSync(path, JSON.stringify({ documents, _requested_ids: [tx] }, null, 2) + "\n");
+      added++;
+    }
+    console.log(`${from.dataset}: ${added} received entries added to ${pbcDir} (${byTx.size - added} already cached)`);
+    process.exit(0);
+  }
 
   rmSync(to.dataDir, { recursive: true, force: true });
   mkdirSync(join(to.dataDir, "raw"), { recursive: true });
