@@ -36,6 +36,7 @@ import {
   Empty,
   ErrorLine,
   Num,
+  PageWorking,
   ReasonPrompt,
   SourceChip,
   STATE_LABEL,
@@ -779,7 +780,7 @@ export function CasesScreen() {
   const cards = useWb("/api/wb/cases", Cards);
   const list = useMemo(() => orderedCases(cards.data ?? []), [cards.data]);
   if (cards.error) return <ErrorLine error={cards.error} />;
-  if (!cards.data) return <Working>Weighing the test results into cases…</Working>;
+  if (!cards.data) return <PageWorking>Weighing the test results into cases…</PageWorking>;
   if (!list.length) return <Empty>No cases yet. Pursue an exception group on Tests and its people show up here.</Empty>;
   return caseId ? <CaseDetail key={caseId} caseId={caseId} list={list} /> : <CasesOverview list={list} />;
 }
