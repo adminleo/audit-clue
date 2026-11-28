@@ -47,7 +47,7 @@ async function github<T>(path: string, filter: string, signal?: AbortSignal, pag
 
 async function listRefs(signal: AbortSignal): Promise<PreviewRef[]> {
   const [main, prs] = await Promise.all([
-    github<{ sha: string }>("commits/main", "{sha}", signal),
+    github<{ sha: string }>("git/ref/heads/main", "{sha:.object.sha}", signal),
     github<PreviewRef[]>(
       "pulls?state=open&per_page=100",
       "[.[] | {id:(.number|tostring), title, sha:.head.sha, branch:.head.ref, url:.html_url}]",

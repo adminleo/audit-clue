@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { PreviewRef } from "./dashboard.ts";
+import { inBuildJob } from "./windows-build-job.ts";
 
 const upstream = "https://github.com/adminleo/audit-clue.git";
 const checkout = resolve(import.meta.dir, "../..");
@@ -100,7 +101,12 @@ export async function buildSourcePreview(
       "--build-arg",
       name.toLowerCase() + "=",
     ]);
-    await command(["docker", "build", "--tag", image, ...proxies, "-"], signal, archive.stdout, 25 * 60_000);
+    await command(
+      inBuildJob(["docker", "build", "--tag", image, ...proxies, "-"]),
+      signal,
+      archive.stdout,
+      25 * 60_000,
+    );
     if ((await archive.exited) !== 0) throw new Error("Git could not archive the preview tree.");
   } finally {
     if (archive.exitCode === null) archive.kill();
