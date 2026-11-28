@@ -1,4 +1,5 @@
 /** /api/wb/*: the auditor workbench (PAGES.md). Registered in api/app.ts behind the session guard. */
+import { z } from "zod";
 import { WbDecisionBody, WbSendBody, WbUndoBody } from "@audit-clue/contracts";
 import type { Config } from "../config.ts";
 import type { Db } from "../db.ts";
@@ -11,6 +12,8 @@ type Req = Request & { params: Record<string, string> };
 type Actor = { user_id: string; name: string };
 
 export { WbError };
+
+const ProposedFlagBody = z.object({ title: z.string(), description: z.string() });
 
 export function workbenchRoutes(context: (req: Request) => Promise<WbCtx>, requireUser: (req: Request) => Actor) {
   const benches = new Map<string, Workbench>();
@@ -45,6 +48,16 @@ export function workbenchRoutes(context: (req: Request) => Promise<WbCtx>, requi
     "/api/wb/people/:person_id": async (req: Req) => json(await (await bench(req)).person(req.params.person_id ?? "")),
 
     "/api/wb/tests": async (req: Req) => json(await (await bench(req)).tests()),
+    // "Scan again": every detector over the free data (0 units); red flags and cases are recomputed.
+    "/api/wb/scan": { POST: async (req: Req) => json(await (await bench(req)).scan()) },
+    // Red flags asked for in plain words; they wait for a detector (see apps/server/src/detectors/README.md).
+    "/api/wb/flags/proposed": {
+      GET: async (req: Req) => json((await bench(req)).proposedFlags()),
+      POST: async (req: Req) => {
+        const body = ProposedFlagBody.parse(await req.json());
+        return json((await bench(req)).proposeFlag(body, actor(req)));
+      },
+    },
 
     "/api/wb/cases": async (req: Req) => json(await (await bench(req)).cases()),
     "/api/wb/cases/:case_id": async (req: Req) => json(await (await bench(req)).caseFile(req.params.case_id ?? "")),

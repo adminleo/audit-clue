@@ -4,11 +4,13 @@
  * row (pursue, dismiss with a reason, note, reopen) or on several rows at once.
  */
 import { createContext, Fragment, useContext, useMemo, useState } from "react";
-import { Link } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { z } from "zod";
 import { WbCaseCard, WbSourceView, WbTest } from "@audit-clue/contracts";
 import { useDecide, useWb } from "./data.tsx";
 import { RowsTable } from "./drawer.tsx";
+import { AddFlag, ProposedFlags } from "./flags.tsx";
+import { ScanButton } from "./scan.tsx";
 import { money, n, of, when } from "./format.ts";
 import { Btn, decidedTitle, Empty, ErrorLine, Num, ReasonPrompt, Tick, Working } from "./ui.tsx";
 
@@ -99,6 +101,7 @@ function TestLines({ testId }: { testId: string }) {
 }
 
 function TestRow({ t, selected, onToggle }: { t: WbTest; selected: boolean; onToggle: () => void }) {
+  const navigate = useNavigate();
   const decide = useDecide();
   const [expanded, setExpanded] = useState(false);
   const [mode, setMode] = useState<null | "dismiss" | "note">(null);
@@ -153,7 +156,17 @@ function TestRow({ t, selected, onToggle }: { t: WbTest; selected: boolean; onTo
                   strokeLinejoin="round"
                 />
               </svg>
-              <span className={`text-[15px] font-medium leading-snug ${dismissed ? "text-muted" : ""}`}>{t.title}</span>
+              <span className={`text-[15px] font-medium leading-snug ${dismissed ? "text-muted" : ""}`}>
+                {t.title}
+                {t.rule_id.startsWith("detector:") && (
+                  <span
+                    className="ml-2 rounded bg-bg px-1.5 py-px align-[2px] text-[11px] font-normal text-muted"
+                    title={`From the detector “${t.rule_id.slice(9)}” in apps/server/src/detectors`}
+                  >
+                    detector
+                  </span>
+                )}
+              </span>
             </button>
           )}
         </div>
@@ -190,7 +203,11 @@ function TestRow({ t, selected, onToggle }: { t: WbTest; selected: boolean; onTo
           {!passed && t.status !== "pursued" && (
             <Btn
               size="sm"
-              onClick={() => void decide({ target, action: "pursue" }, `Investigating the people behind “${t.title}”`)}
+              onClick={() =>
+                void decide({ target, action: "pursue" }, `Investigating the people behind “${t.title}”`).then(
+                  (d) => d && void navigate(`/app/chat?flag=${encodeURIComponent(t.test_id)}`),
+                )
+              }
             >
               Investigate these people
             </Btn>
@@ -198,6 +215,15 @@ function TestRow({ t, selected, onToggle }: { t: WbTest; selected: boolean; onTo
           {!passed && !dismissed && (
             <Btn size="sm" onClick={() => setMode(mode === "dismiss" ? null : "dismiss")}>
               Not a problem…
+            </Btn>
+          )}
+          {!passed && (
+            <Btn
+              size="sm"
+              kind="ghost"
+              onClick={() => void navigate(`/app/chat?flag=${encodeURIComponent(t.test_id)}`)}
+            >
+              Explain in Chat
             </Btn>
           )}
           <Btn size="sm" kind="ghost" onClick={() => setMode(mode === "note" ? null : "note")}>
@@ -275,6 +301,7 @@ function TestRow({ t, selected, onToggle }: { t: WbTest; selected: boolean; onTo
 export function TestsScreen() {
   const state = useWb("/api/wb/tests", Tests);
   const cases = useWb("/api/wb/cases", Cards);
+  const [adding, setAdding] = useState(false);
   const caseIds = useMemo(() => new Set((cases.data ?? []).map((c) => c.person_id)), [cases.data]);
   const decide = useDecide();
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
@@ -330,7 +357,15 @@ export function TestsScreen() {
 
   return (
     <div className="mx-auto w-full max-w-[1200px] px-4 py-6 md:px-8 md:py-8">
-      <h1 className="text-[22px] font-semibold tracking-[-0.02em]">Red flags</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-[22px] font-semibold tracking-[-0.02em]">Red flags</h1>
+        <div className="flex gap-2">
+          <ScanButton />
+          <Btn size="sm" kind="primary" onClick={() => setAdding((a) => !a)}>
+            Add a red flag
+          </Btn>
+        </div>
+      </div>
       <p className="mt-1 max-w-[680px] text-[14px] text-muted">
         Each red flag is a rule we ran over the whole ledger, for free. “Explained” means we found an innocent reason in
         the data itself, such as a delegation or a credit note. Click a number to see the lines behind it.
@@ -341,6 +376,9 @@ export function TestsScreen() {
           <span className="num">{of(decidedCount, withExceptions.length)}</span> reviewed by you
         </p>
       )}
+
+      {adding && <AddFlag onDone={() => setAdding(false)} />}
+      <ProposedFlags />
 
       <div className="mt-6">
         {state.error && !tests && <ErrorLine error={state.error} />}

@@ -22,7 +22,9 @@ import { api } from "../api.ts";
 import { useDecide, useWb, useWbCtx } from "./data.tsx";
 import { DrawerContent, useDrawer } from "./drawer.tsx";
 import { caseEvidencePack, download, StoryView } from "./guide.tsx";
-import { n, of, usd } from "./format.ts";
+import { AskInChat, AuditReplay } from "./replay.tsx";
+import { ScanButton } from "./scan.tsx";
+import { n, usd } from "./format.ts";
 import {
   Btn,
   ConfirmDialog,
@@ -44,23 +46,36 @@ import {
 const Cards = z.array(WbCaseCardSchema);
 const Tests = z.array(WbTest);
 
-const GROUPS: { title: string; states: WbCaseCard["state"][]; empty: string }[] = [
-  { title: "Investigating", states: ["investigating", "supported"], empty: "Nothing under investigation yet." },
-  { title: "Leads", states: ["lead"], empty: "No open leads." },
-  { title: "Concluded · Cleared", states: ["concluded", "cleared"], empty: "Only the auditor moves cases here" },
-];
-
 // ---- overview -------------------------------------------------------------------------------------
 
-/** Cards in list order: group by group, money at stake first. */
+const STATE_ORDER: Record<WbCaseCard["state"], number> = {
+  concluded: 0,
+  supported: 1,
+  investigating: 2,
+  lead: 3,
+  cleared: 4,
+};
+
+/** Cards in list order: auditor-decided first, then by state, money at stake first. */
 function ordered(cards: WbCaseCard[]) {
-  return GROUPS.flatMap((g) =>
-    cards.filter((c) => g.states.includes(c.state)).sort((a, b) => Number(b.amount) - Number(a.amount)),
-  );
+  return [...cards].sort((a, b) => STATE_ORDER[a.state] - STATE_ORDER[b.state] || Number(b.amount) - Number(a.amount));
 }
 
-function CaseRow({ c, cursor, onOpen }: { c: WbCaseCard; cursor: boolean; onOpen: () => void }) {
+function CaseRow({
+  c,
+  flags,
+  cursor,
+  onOpen,
+}: {
+  c: WbCaseCard;
+  /** The red flags that caught this person (plain titles). */
+  flags: string[];
+  cursor: boolean;
+  onOpen: () => void;
+}) {
   const fraud = c.state === "concluded" && c.conclusion === "fraud";
+  // The reason line already names one flag; the chips add the others, each once.
+  const shown = [...new Set(flags)].filter((f) => !c.reason.includes(f));
   const ref = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (cursor) ref.current?.scrollIntoView({ block: "nearest" });
@@ -76,13 +91,24 @@ function CaseRow({ c, cursor, onOpen }: { c: WbCaseCard; cursor: boolean; onOpen
     >
       <span className="min-w-0">
         <span className={`block truncate text-[15px] font-semibold ${fraud ? "text-fraud" : ""}`}>{c.name}</span>
-        <span className="block truncate text-[13px] text-ink-2 md:hidden">{c.reason}</span>
         <span className="block text-[12px] text-muted">
           {STATE_LABEL[c.state]}
           {c.decided ? "" : " · placed by the AI"}
         </span>
       </span>
-      <span className="hidden truncate text-[14px] text-ink-2 md:block">{c.reason}</span>
+      <span className="col-span-1 row-start-2 min-w-0 md:col-auto md:row-auto">
+        <span className="block truncate text-[14px] text-ink-2">{c.reason}</span>
+        {shown.length > 0 && (
+          <span className="mt-1 flex flex-wrap gap-1">
+            {shown.slice(0, 3).map((f) => (
+              <span key={f} className="rounded border border-line-2 bg-bg px-1.5 py-px text-[11px] text-ink-2">
+                {f}
+              </span>
+            ))}
+            {shown.length > 3 && <span className="text-[11px] text-muted">+{shown.length - 3}</span>}
+          </span>
+        )}
+      </span>
       <span className="flex flex-col items-end gap-1.5 md:contents">
         <span className="num whitespace-nowrap text-right text-[13px] text-ink-2">{usd(c.amount)}</span>
         <Dots strength={c.strength} />
@@ -94,79 +120,107 @@ function CaseRow({ c, cursor, onOpen }: { c: WbCaseCard; cursor: boolean; onOpen
   );
 }
 
-/** The overview: every case on one calm page, grouped, strongest money first. ↑ ↓ move, Enter opens. */
+/**
+ * A person counts as detected when the evidence points at them, not just one rule: two or more independent red
+ * flags, proof from documents, or the auditor's own call (supported, or concluded as fraud).
+ */
+export function isDetected(c: WbCaseCard, flagCount: number): boolean {
+  if (c.state === "cleared" || (c.state === "concluded" && c.conclusion !== "fraud")) return false;
+  return flagCount >= 2 || c.strength === "proven" || c.state === "supported" || c.state === "concluded";
+}
+
+/** The front page: only the people the evidence points at; everyone else the red flags touched is one click away. */
 function CasesOverview({ list }: { list: WbCaseCard[] }) {
   const navigate = useNavigate();
   const progress = useWb("/api/wb/progress", WbProgress);
   const tests = useWb("/api/wb/tests", Tests);
-  const flags = (tests.data ?? []).filter((t) => t.exceptions > 0).length;
+  // Which red flags caught each person: the chips on every row say why the person is here.
+  const flagsOf = useMemo(() => {
+    const m = new Map<string, string[]>();
+    for (const t of tests.data ?? [])
+      if (t.unexplained > 0 && t.status !== "dismissed")
+        for (const p of t.people) m.set(p.person_id, [...new Set([...(m.get(p.person_id) ?? []), t.title])]);
+    return m;
+  }, [tests.data]);
+  const count = (c: WbCaseCard) => (flagsOf.get(c.person_id) ?? []).length;
+  const detected = useMemo(
+    () =>
+      list
+        .filter((c) => isDetected(c, count(c)))
+        .sort((a, b) => count(b) - count(a) || Number(b.amount) - Number(a.amount)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [list, flagsOf],
+  );
+  const others = useMemo(() => list.filter((c) => !detected.includes(c)), [list, detected]);
+  const [showAll, setShowAll] = useState(false);
+  const visible = useMemo(() => (showAll ? [...detected, ...others] : detected), [showAll, detected, others]);
   const [cursor, setCursor] = useState(0);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).closest("input, textarea, select, [contenteditable], [role=dialog]")) return;
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
-        setCursor((i) => Math.min(Math.max(i + (e.key === "ArrowDown" ? 1 : -1), 0), list.length - 1));
+        setCursor((i) => Math.min(Math.max(i + (e.key === "ArrowDown" ? 1 : -1), 0), visible.length - 1));
       }
-      if (e.key === "Enter" && list[cursor]) void navigate(`/app/cases/${list[cursor].case_id}`);
+      if (e.key === "Enter" && visible[cursor]) void navigate(`/app/cases/${visible[cursor].case_id}`);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [list, cursor, navigate]);
+  }, [visible, cursor, navigate]);
   const p = progress.data;
+  const row = (c: WbCaseCard) => (
+    <CaseRow
+      key={c.case_id}
+      c={c}
+      flags={flagsOf.get(c.person_id) ?? []}
+      cursor={visible[cursor]?.case_id === c.case_id}
+      onOpen={() => void navigate(`/app/cases/${c.case_id}`)}
+    />
+  );
   return (
     <div className="mx-auto w-full max-w-5xl px-4 py-6 md:px-8 md:py-8">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Cases</h1>
-          {p && (
-            <p className="mt-1 text-[14px] text-muted">
-              From <span className="num text-ink-2">{n(p.ledger_lines)}</span> ledger lines and{" "}
-              <span className="num text-ink-2">{n(p.record_files)}</span> record files ·{" "}
-              <span className="num text-ink-2">{list.length}</span> cases, found by{" "}
-              <Link
-                to="/app/tests"
-                className="text-ink-2 underline decoration-line-2 underline-offset-2 hover:decoration-ink"
-              >
-                {flags} red flags
-              </Link>
+          <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Detected</h1>
+          {p && tests.data && (
+            <p className="mt-1 max-w-[640px] text-[14px] text-muted">
+              <span className="num text-ink-2">{detected.length}</span>{" "}
+              {detected.length === 1 ? "person the evidence points at" : "people the evidence points at"}: two or more
+              independent warning signs, proof from documents, or your own call. Scanned{" "}
+              <span className="num text-ink-2">{n(p.ledger_lines)}</span> ledger lines and{" "}
+              <span className="num text-ink-2">{n(p.record_files)}</span> record files.
             </p>
           )}
         </div>
         <div className="flex items-center gap-3">
           <span className="hidden text-[12px] text-faint md:inline">↑ ↓ move · Enter opens</span>
+          <ScanButton />
           <Btn size="sm" kind="primary" onClick={() => void navigate("/app/chat")}>
             Walk me through them
           </Btn>
         </div>
       </div>
-      {GROUPS.map((g) => {
-        const items = list.filter((c) => g.states.includes(c.state));
-        return (
-          <section key={g.title} aria-label={g.title} className="mt-8">
-            <h2 className="mb-1 flex items-baseline justify-between px-4 text-[12px] font-semibold uppercase tracking-[0.06em] text-muted">
-              {g.title}
-              <span className="num font-normal normal-case tracking-normal text-faint">
-                {of(items.length, list.length)}
-              </span>
-            </h2>
-            {items.length ? (
-              <div className="border-t border-line">
-                {items.map((c) => (
-                  <CaseRow
-                    key={c.case_id}
-                    c={c}
-                    cursor={list[cursor]?.case_id === c.case_id}
-                    onOpen={() => void navigate(`/app/cases/${c.case_id}`)}
-                  />
-                ))}
-              </div>
-            ) : (
-              <p className="border-t border-line px-4 py-4 text-[13px] text-muted">{g.empty}</p>
-            )}
-          </section>
-        );
-      })}
+      <div className="mt-8 border-t border-line">
+        {detected.length ? (
+          detected.map(row)
+        ) : (
+          <p className="px-4 py-6 text-[14px] text-muted">
+            Nobody yet: no one trips two independent warning signs. Open the others below, or request documents.
+          </p>
+        )}
+      </div>
+      {others.length > 0 && (
+        <section className="mt-6" aria-label="Also flagged">
+          <button
+            type="button"
+            onClick={() => setShowAll((v) => !v)}
+            className="px-4 text-[13px] font-medium text-accent hover:underline"
+          >
+            {showAll ? "Hide" : "Show"} the other {n(others.length)} people a single warning sign touched
+          </button>
+          {showAll && <div className="mt-2 border-t border-line opacity-80">{others.map(row)}</div>}
+        </section>
+      )}
     </div>
   );
 }
@@ -612,6 +666,8 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
   const dir = (useLocation().state as { dir?: "prev" | "next" } | null)?.dir;
   const { setDocked, close } = useDrawer();
   const [story, setStory] = useState(false);
+  const [fileOpen, setFileOpen] = useState(false);
+  const fileRef = useRef<HTMLDetailsElement>(null);
   const i = list.findIndex((c) => c.case_id === caseId);
   const prev = i > 0 ? list[i - 1] : undefined;
   const next = i >= 0 ? list[i + 1] : undefined;
@@ -644,11 +700,15 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
         aria-label="Breadcrumb"
         className="flex items-center gap-2 border-b border-line bg-panel px-4 py-2.5 text-[14px] md:gap-3 md:px-8"
       >
-        <Link to="/app/cases" className="text-[18px] leading-none text-muted hover:text-ink" aria-label="Back to cases">
+        <Link
+          to="/app/cases"
+          className="text-[18px] leading-none text-muted hover:text-ink"
+          aria-label="Back to Detected"
+        >
           ←
         </Link>
         <Link to="/app/cases" className="hidden text-muted hover:text-ink sm:inline">
-          Cases
+          Detected
         </Link>
         <span className="hidden text-faint sm:inline">/</span>
         <span className="min-w-0 truncate font-medium">{name}</span>
@@ -684,12 +744,37 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
       <div className={`grid min-h-0 flex-1 ${wide ? "grid-cols-[minmax(0,1fr)_minmax(380px,40%)]" : "grid-cols-1"}`}>
         <div className="min-h-0 overflow-y-auto bg-panel px-4 py-5 md:px-10 md:py-7">
           <div className="mx-auto max-w-[760px]">
-            <CaseFileView caseId={caseId} story={story} onStory={setStory} />
+            <AuditReplay
+              caseId={caseId}
+              onDecide={() => {
+                setFileOpen(true);
+                setTimeout(() => fileRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+              }}
+            />
+            {!wide && (
+              <div className="mt-6 overflow-hidden rounded-xl border border-line">
+                <AskInChat caseId={caseId} />
+              </div>
+            )}
+            <details
+              ref={fileRef}
+              open={fileOpen}
+              onToggle={(e) => setFileOpen((e.target as HTMLDetailsElement).open)}
+              className="mt-10 border-t border-line pt-5"
+            >
+              <summary className="cursor-pointer text-[15px] font-semibold">Full case file and your decision</summary>
+              <div className="mt-5">
+                <CaseFileView caseId={caseId} story={story} onStory={setStory} />
+              </div>
+            </details>
           </div>
         </div>
         {wide && (
-          <aside className="min-h-0 overflow-hidden border-l border-line bg-panel" aria-label="Evidence">
-            <DrawerContent docked />
+          <aside className="flex min-h-0 flex-col overflow-hidden border-l border-line bg-panel" aria-label="Evidence">
+            <div className="min-h-0 flex-1">
+              <DrawerContent docked />
+            </div>
+            <AskInChat caseId={caseId} />
           </aside>
         )}
       </div>

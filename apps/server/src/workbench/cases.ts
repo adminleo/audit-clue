@@ -510,10 +510,13 @@ function profile(a: Analysis, personId: string, testId: string, hits: Hit[]): Pr
     default: {
       const run = a.run(testId);
       return {
-        reason: `${n(hits.length)} ${run.title.toLowerCase()}`,
+        // Detector findings carry their own one-line why: show it rather than a count.
+        reason: run.title,
         could: nothing,
         did: {
-          finding: `${n(hits.length)} hits: ${run.title.toLowerCase()}`,
+          finding: hits[0]?.detail
+            ? `${hits[0].detail}${hits.length > 1 ? ` (and ${n(hits.length - 1)} more)` : ""}`
+            : `${n(hits.length)} hits: ${run.title.toLowerCase()}`,
           number: usd(sum(hits)),
           source: ref(`hits:${testId}:${personId}`, "ledger"),
         },

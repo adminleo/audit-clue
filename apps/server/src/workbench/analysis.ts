@@ -5,6 +5,8 @@
 import type { Config } from "../config.ts";
 import type { Db } from "../db.ts";
 import { type Facts, loadFacts } from "./facts.ts";
+import type { Lead } from "@audit-clue/contracts";
+import { detectorRuns } from "./detectors.ts";
 import { type Hit, runTests, type TestRun } from "./tests.ts";
 
 export type RepStats = { emp: string; person_id: string | null; revenue: number; invoices: number; shipped: number };
@@ -33,9 +35,10 @@ shipped AS (SELECT DISTINCT extract(memo, '(INV-[0-9]+)') AS doc FROM ledger WHE
 SELECT emp, sum(amt) AS revenue, toUInt32(count()) AS invoices, toUInt32(countIf(doc IN (SELECT doc FROM shipped))) AS shipped
 FROM inv WHERE emp != '' GROUP BY emp`;
 
-export async function analyse(cfg: Config, db: Db): Promise<Analysis> {
+/** `leads`: every detector's findings (state/{dataset}/leads.json); each detector becomes a red flag next to the tests. */
+export async function analyse(cfg: Config, db: Db, leads: Lead[] = []): Promise<Analysis> {
   const facts = await loadFacts(cfg, db);
-  const runs = await runTests(facts);
+  const runs = [...(await runTests(facts)), ...(await detectorRuns(facts, leads))];
   const reps = new Map(
     (await db.rows<Omit<RepStats, "person_id">>(REPS_SQL)).map((r) => [
       r.emp,
