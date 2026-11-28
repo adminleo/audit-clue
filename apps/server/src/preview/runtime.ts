@@ -22,6 +22,8 @@ const READS = new Set([
   "/api/leads/:lead_id",
   "/api/zip/*",
   "/api/planner/next",
+  "/api/planner/received",
+  "/api/reviews",
   "/api/drafts",
   "/api/log",
   "/api/llm/status",

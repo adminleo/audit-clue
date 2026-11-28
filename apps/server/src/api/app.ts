@@ -16,7 +16,8 @@ import {
 import { accounts, monthly, overview, people, records } from "../admin/index.ts";
 import { type Config, loadConfig, ROOT } from "../config.ts";
 import { type Db, openDb } from "../db.ts";
-import { withSecurityHeaders } from "./headers.ts";
+import { ensureDetectorLeads } from "../detectors/run.ts";
+import { documentHeaders, withSecurityHeaders } from "./headers.ts";
 import { previewHealth } from "./preview-health.ts";
 import { EspressoClient } from "../espresso/client.ts";
 import { FigureStore } from "../espresso/figures.ts";
@@ -27,6 +28,8 @@ import { ingest, RECORD_TABLES } from "../ingest/index.ts";
 import { PbcClient, type PbcDocument } from "../pbc/client.ts";
 import { nextRequest } from "../planner/index.ts";
 import { Store } from "../store.ts";
+import { indexExpense } from "../review/expense.ts";
+import { validateDraft } from "../review/validate.ts";
 import { AuthError, createAuth } from "../auth/routes.ts";
 import { AuthStore } from "../auth/store.ts";
 import { llmRoutes } from "../llm/routes.ts";
@@ -65,11 +68,15 @@ function makeContext(espresso: EspressoClient, preview?: PreviewRuntime) {
     if (!ctx) {
       ctx = (async () => {
         const db = preview?.db ?? (await openDb(cfg));
-        if (!preview) {
-          await ingest(cfg, db);
-          await ensureGraph(db, cfg.dataset);
+        try {
+          if (!preview) await ingest(cfg, db);
+          await ensureDetectorLeads(cfg, db);
+          if (!preview) await ensureGraph(db, cfg.dataset);
+          return { cfg, db, pbc: new PbcClient(cfg), store: new Store(cfg), figures: new FigureStore(cfg, espresso) };
+        } catch (error) {
+          if (!preview) db.close();
+          throw error;
         }
-        return { cfg, db, pbc: new PbcClient(cfg), store: new Store(cfg), figures: new FigureStore(cfg, espresso) };
       })();
       ctx.catch(() => contexts.delete(cfg.dataset));
       contexts.set(cfg.dataset, ctx);
@@ -187,6 +194,7 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
       const { db, pbc } = await context(req);
       const [entry] = await entries(db, [param(req, "tx_id")], documentIdsByTx(pbc));
       if (!entry) throw new HttpError(404, `entry ${param(req, "tx_id")} not found`);
+      if (entry.document_ids.length) await indexExpense(pbc, entry.tx_id);
       return Response.json(entry);
     },
 
@@ -217,7 +225,7 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
       const found = receivedDocuments(pbc).get(param(req, "document_id"));
       if (!found) throw new HttpError(404, `document ${param(req, "document_id")} was not received`);
       const path = await pbc.download(found.doc);
-      return new Response(Bun.file(path), { headers: { "Content-Type": found.doc.content_type } });
+      return new Response(Bun.file(path), { headers: documentHeaders(found.doc.content_type) });
     },
 
     // /api/zip/<path> → { zip_path, evidence }; add ?raw=1 for the file itself.
@@ -227,25 +235,64 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
       const zipPath = decodeURIComponent(url.pathname.slice("/api/zip/".length));
       const path = safeJoin(join(cfg.dataDir, "records"), zipPath);
       if (!existsSync(path)) throw new HttpError(404, `${zipPath} not in the records zip`);
-      if (url.searchParams.has("raw")) return new Response(Bun.file(path));
+      if (url.searchParams.has("raw")) {
+        const file = Bun.file(path);
+        return new Response(file, { headers: documentHeaders(file.type) });
+      }
       return Response.json({ zip_path: zipPath, evidence: store.evidence().filter((e) => e.zip_path === zipPath) });
     },
 
+    "/api/planner/received": async (req) => Response.json((await context(req)).pbc.cachedIds()),
+
     "/api/planner/next": async (req) => {
       const { pbc, store } = await context(req);
-      const requested = pbc.requestedIds();
-      return Response.json(nextRequest(store.leads(), (t) => requested.has(t) || pbc.cached(t) !== null));
+      const unavailable = new Set([...pbc.requestedIds(), ...pbc.cachedIds()]);
+      return Response.json(nextRequest(store.leads(), (t) => unavailable.has(t)));
     },
 
     "/api/pbc": {
       POST: async (req) => {
         const { pbc } = await context(req);
         const body = PbcRequestBody.parse(await req.json());
-        return Response.json(await pbc.request(body.tx_ids, body.reason, body.lead_id));
+        const result = await pbc.request(body.tx_ids, body.reason, body.lead_id);
+        if (body.tx_ids.length === 1 && (result.mode === "live" || result.mode === "cache_hit")) {
+          try {
+            await indexExpense(pbc, body.tx_ids[0]!, !pbc.cfg.dryRun);
+          } catch {
+            return Response.json({
+              ...result,
+              error:
+                "The request is cached. Open the claim and receipt originals, then reopen the entry to retry the comparison.",
+            });
+          }
+        }
+        return Response.json(result);
       },
     },
 
     "/api/drafts": async (req) => Response.json((await context(req)).store.drafts()),
+
+    "/api/drafts/:draft_id/validate": {
+      POST: async (req) => {
+        const { cfg, store, pbc, db } = await context(req);
+        const draftId = param(req, "draft_id");
+        const draft = store.drafts().find((d) => d.draft_id === draftId && d.dataset === cfg.dataset);
+        if (!draft) throw new HttpError(404, "Draft not found");
+        const expense = store.reviews().find((r) => r.draft.draft_id === draftId && r.draft.dataset === cfg.dataset);
+        return Response.json(await validateDraft(db, pbc, draft, await req.json(), expense));
+      },
+    },
+
+    "/api/reviews": async (req) => Response.json((await context(req)).store.reviews()),
+
+    "/api/reviews/:tx_id/validate": {
+      POST: async (req) => {
+        const { cfg, store, pbc, db } = await context(req);
+        const review = store.reviews().find((r) => r.tx_id === param(req, "tx_id") && r.draft.dataset === cfg.dataset);
+        if (!review) throw new HttpError(404, "Expense review not found");
+        return Response.json(await validateDraft(db, pbc, review.draft, await req.json(), review));
+      },
+    },
 
     "/api/log": async (req) => {
       const { db, pbc, store } = await context(req);
@@ -403,7 +450,7 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
 
   return Bun.serve({
     port,
-    hostname: options.hostname,
+    hostname: options.hostname ?? Bun.env.AUDIT_CLUE_HOST,
     routes: mapHandlers(
       {
         // Liveness only (Docker HEALTHCHECK): no data, no login.
