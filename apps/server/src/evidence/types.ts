@@ -48,6 +48,14 @@ export type DocKind =
   | "supplier_master"
   | "disclosures"
   | "correspondence"
+  | "payee_setup"
+  | "account_holder"
+  | "personnel_file"
+  | "change_history"
+  | "vendor_change_history"
+  | "claim_form"
+  | "expense_receipt"
+  | "contract_file"
   | "document";
 
 /** A party named in a document: a staff ID when printed, else just the name. */
@@ -65,7 +73,11 @@ export type FactRelation =
   | "holds_account"
   | "registered_at"
   | "declared_interest"
-  | "wrote_to";
+  | "wrote_to"
+  | "changed"
+  | "forged_approval"
+  | "overrode_control"
+  | "created_record";
 
 /** One rule-read fact. `quote` is verbatim document text; `party`/`target` feed the graph edge. */
 export type Fact = {
