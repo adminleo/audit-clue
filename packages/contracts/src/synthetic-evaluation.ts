@@ -9,23 +9,34 @@ export const SyntheticDataset = z.object({
 });
 export type SyntheticDataset = z.infer<typeof SyntheticDataset>;
 
+const SyntheticMetrics = z.object({
+  planted: z.int().nonnegative(),
+  detected: z.int().nonnegative(),
+  detected_planted: z.int().nonnegative(),
+  proven: z.int().nonnegative(),
+  missed: z.int().nonnegative(),
+  false_positives: z.int().nonnegative(),
+  precision: z.number().min(0).max(1).nullable(),
+  recall: z.number().min(0).max(1).nullable(),
+  simulated_units: z.int().nonnegative(),
+});
+
+export const SyntheticEvaluationSummary = z.object({
+  dataset: SyntheticDataset,
+  evaluated_at: z.iso.datetime({ offset: true }),
+  metrics: SyntheticMetrics,
+});
+export type SyntheticEvaluationSummary = z.infer<typeof SyntheticEvaluationSummary>;
+
 export const SyntheticEvaluation = z.object({
   dataset: SyntheticDataset,
+  /** Older reports predate recording when the investigator finished. */
+  evaluated_at: SyntheticEvaluationSummary.shape.evaluated_at.optional(),
   investigator: z.string(),
   budget: z.int().nonnegative(),
   ledger_lines: z.int().nonnegative(),
   staff_count: z.int().nonnegative(),
-  metrics: z.object({
-    planted: z.int().nonnegative(),
-    detected: z.int().nonnegative(),
-    detected_planted: z.int().nonnegative(),
-    proven: z.int().nonnegative(),
-    missed: z.int().nonnegative(),
-    false_positives: z.int().nonnegative(),
-    precision: z.number().min(0).max(1).nullable(),
-    recall: z.number().min(0).max(1).nullable(),
-    simulated_units: z.int().nonnegative(),
-  }),
+  metrics: SyntheticMetrics,
   people: z.array(
     z.object({
       person_id: z.string(),

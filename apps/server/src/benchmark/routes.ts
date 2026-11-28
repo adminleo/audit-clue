@@ -1,5 +1,5 @@
-/** Read-only, offline evaluations of the benchmark's six published synthetic companies. */
-import type { SyntheticDataset, SyntheticEvaluation } from "@audit-clue/contracts";
+/** Offline evaluations of the benchmark's six published synthetic companies. */
+import type { SyntheticDataset, SyntheticEvaluation, SyntheticEvaluationSummary } from "@audit-clue/contracts";
 import type { RouteValue } from "../api/app.ts";
 import { DEFAULT_PROFILES, generateSyntheticCompany, HARDENED_PROFILES, type GeneratedWorld } from "./generator.ts";
 import { detectPipelineProven } from "./investigator-v1.ts";
@@ -21,8 +21,10 @@ function describe(profile: CompanyProfile): SyntheticDataset {
 
 const unique = (items: string[]) => [...new Set(items)];
 
+type CompletedEvaluation = SyntheticEvaluation & { evaluated_at: string };
+
 /** The investigator has finished by the time the evaluator opens the planted labels. */
-export function scoreCompany(world: GeneratedWorld, result: InvestigatorResult): SyntheticEvaluation {
+export function scoreCompany(world: GeneratedWorld, result: InvestigatorResult): CompletedEvaluation {
   const { profile, freeRecords, oracle, answerKey } = world;
   const score = evaluateSynthetic(profile, answerKey, result, oracle);
   const people = freeRecords.staff.map(({ personId, name, title }) => {
@@ -52,6 +54,7 @@ export function scoreCompany(world: GeneratedWorld, result: InvestigatorResult):
   const proposed = score.culpritsFound + score.falseAccusations;
   return {
     dataset: describe(profile),
+    evaluated_at: new Date().toISOString(),
     investigator: result.investigatorName,
     budget,
     ledger_lines: freeRecords.ledger.length,
@@ -81,24 +84,72 @@ async function evaluate(profile: CompanyProfile) {
   }
 }
 
-// Only the fixed catalog can enter this cache. Concurrent requests share one deterministic run.
-const runs = new Map<CompanyProfile, Promise<SyntheticEvaluation>>();
+export function createSyntheticRuns(evaluateProfile = evaluate) {
+  const completed = new Map<CompanyProfile, CompletedEvaluation>();
+  const running = new Map<CompanyProfile, Promise<CompletedEvaluation>>();
+  let queue: Promise<void> = Promise.resolve();
+  let batch: Promise<SyntheticEvaluationSummary[]> | undefined;
+
+  function report(profile: CompanyProfile, fresh = false): Promise<CompletedEvaluation> {
+    const active = running.get(profile);
+    if (active) return active;
+    const cached = completed.get(profile);
+    if (cached && !fresh) return Promise.resolve(cached);
+
+    // Run one company at a time; an Analyst and an Admin can join the same queued job.
+    const next = queue
+      .then(() => evaluateProfile(profile))
+      .then((result) => {
+        completed.set(profile, result);
+        return result;
+      })
+      .finally(() => running.delete(profile));
+    running.set(profile, next);
+    // A failed job preserves the last successful report and lets the next job start.
+    queue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  function summaries(): SyntheticEvaluationSummary[] {
+    return profiles.flatMap((profile) => {
+      const result = completed.get(profile);
+      return result ? [{ dataset: result.dataset, evaluated_at: result.evaluated_at, metrics: result.metrics }] : [];
+    });
+  }
+
+  function rescoreAll() {
+    if (!batch) {
+      batch = Promise.allSettled(profiles.map((profile) => report(profile, true)))
+        .then((results) => {
+          for (const result of results) {
+            if (result.status === "rejected") throw result.reason;
+          }
+          return summaries();
+        })
+        .finally(() => {
+          batch = undefined;
+        });
+    }
+    return batch;
+  }
+  return { report, summaries, rescoreAll };
+}
+
+export const syntheticRuns = createSyntheticRuns();
+
+function companyReport(id: string | undefined, fresh: boolean) {
+  const profile = profiles.find((p) => p.companyCode.toLowerCase() === id);
+  if (!profile) return Response.json({ error: "Unknown synthetic company." }, { status: 404 });
+  return syntheticRuns.report(profile, fresh).then((result) => Response.json(result));
+}
 
 export const syntheticBenchmarkRoutes = {
   "/api/benchmarks/synthetic": { GET: () => Response.json(profiles.map(describe)) },
   "/api/benchmarks/synthetic/:id": {
-    GET: async (req) => {
-      const profile = profiles.find((p) => p.companyCode.toLowerCase() === req.params.id);
-      if (!profile) return Response.json({ error: "Unknown synthetic company." }, { status: 404 });
-      let run = runs.get(profile);
-      if (!run) {
-        run = evaluate(profile).catch((error) => {
-          runs.delete(profile);
-          throw error;
-        });
-        runs.set(profile, run);
-      }
-      return Response.json(await run);
-    },
+    GET: (req) => companyReport(req.params.id, false),
+    POST: (req) => companyReport(req.params.id, true),
   },
 } satisfies Record<string, RouteValue>;

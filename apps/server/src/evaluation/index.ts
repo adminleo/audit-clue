@@ -84,6 +84,30 @@ export type EvalInput = {
   cloud: Evaluation["cloud"];
 };
 
+function ghostRecordIds(evidence: readonly EvidenceItem[]) {
+  return new Set(
+    evidence
+      .filter((e) => e.stance === "supports" && /\.record_created$/.test(e.field) && e.extracted_value)
+      .flatMap((e) => {
+        const target = e.extracted_value?.match(/\b(p-\d{5})\b/)?.[1];
+        return target && target !== e.person_id ? [target] : [];
+      }),
+  );
+}
+
+/** Compare current documentary proof to the reference people; a ghost record is never its creator. */
+export function currentProofTotals(
+  cards: readonly WbCaseCard[],
+  evidence: readonly EvidenceItem[],
+  culpritIds: ReadonlySet<string>,
+  ghostTargets = ghostRecordIds(evidence),
+) {
+  const caseIds = new Set(cards.map((c) => c.person_id));
+  const provenPeople = [...caseIds].filter((pid) => !ghostTargets.has(pid) && isProvenByEvidence(pid, evidence));
+  const right = provenPeople.filter((pid) => culpritIds.has(pid)).length;
+  return { proven_right: right, proven_wrong: provenPeople.length - right, proven_total: provenPeople.length };
+}
+
 /**
  * Replays the current deterministic planner and proof gate strictly over locally held leads, evidence, and
  * cached PBC responses (0 network calls, 0 live units), so Admin → Evaluation reflects live code changes
@@ -96,21 +120,8 @@ export function computeLiveEvaluation(
   culpritIds: ReadonlySet<string>,
   cards: readonly WbCaseCard[],
 ): EvalLive {
-  // Ghost-employee records created without an HR action are instruments, never perpetrators.
-  const ghostTargets = new Set(
-    evidence
-      .filter((e) => e.stance === "supports" && /\.record_created$/.test(e.field) && e.extracted_value)
-      .flatMap((e) => {
-        const target = e.extracted_value?.match(/\b(p-\d{5})\b/)?.[1];
-        return target && target !== e.person_id ? [target] : [];
-      }),
-  );
-
-  // Live proof gate over open cases (aligned with workbench `strengthOf` / `isProvenByEvidence`).
-  const caseIds = new Set(cards.map((c) => c.person_id));
-  const provenPeople = [...caseIds].filter((pid) => !ghostTargets.has(pid) && isProvenByEvidence(pid, evidence));
-  const provenRight = provenPeople.filter((pid) => culpritIds.has(pid)).length;
-  const provenWrong = provenPeople.filter((pid) => !culpritIds.has(pid)).length;
+  const ghostTargets = ghostRecordIds(evidence);
+  const proof = currentProofTotals(cards, evidence, culpritIds, ghostTargets);
 
   // Live local replay of the current deterministic planner from free-data leads (document_attribution stripped).
   const bundleByTx = new Map<string, CachedBundle>();
@@ -191,14 +202,10 @@ export function computeLiveEvaluation(
     if (culpritIds.size > 0 && foundCulprits.size >= culpritIds.size) break;
   }
 
-  const replayWrong = [...caseIds].filter(
-    (pid) => !culpritIds.has(pid) && !ghostTargets.has(pid) && isProvenByEvidence(pid, revealedEv),
-  ).length;
+  const replayWrong = currentProofTotals(cards, revealedEv, culpritIds, ghostTargets).proven_wrong;
 
   return {
-    proven_right: provenRight,
-    proven_wrong: provenWrong,
-    proven_total: provenPeople.length,
+    ...proof,
     planner_units: plannerUnits,
     planner_units_to_find: unitsToFind,
     planner_found: bestFound,
