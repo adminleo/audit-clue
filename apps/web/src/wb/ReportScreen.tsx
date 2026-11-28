@@ -55,7 +55,7 @@ export function ReportScreen() {
   };
 
   return (
-    <div className="mx-auto w-full max-w-[1200px] px-8 py-8">
+    <div className="mx-auto w-full max-w-[1200px] px-4 py-6 md:px-8 md:py-8">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-[22px] font-semibold tracking-[-0.02em]">Report</h1>

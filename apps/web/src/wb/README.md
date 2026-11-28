@@ -40,6 +40,11 @@ Rule of thumb: **two levels only** (overview → case). Everything else is a lin
 5. **Practice vs Final is unmistakable.** The badge is red on the Final, on every screen.
 6. **Gemini words, sources prove.** Answers come from `/api/llm/ask`; only sentences with a verified source are shown, tagged "Worded by Gemini".
 
+## Motion and phones
+
+- **Page transitions** (`style.css`, `Shell.tsx`): each screen fades and rises in (`.wb-page`, keyed per screen); moving to the next or previous case slides sideways (`.wb-page-next` / `.wb-page-prev`, direction passed in the navigation state). A thin bar under the header runs while any `/api/wb/*` read is in flight (`useLoading()` in `data.tsx`), shown after 150 ms so quick loads never flash it. All motion stops under "reduce motion".
+- **Phones and tablets** (< 1024 px, `useWide()` in `ui.tsx`): evidence opens as a bottom sheet instead of a docked column and does not open by itself; the header shows the logo, the three tabs, "0/60" and the menu (the grey PRACTICE badge hides on phones, the red FINAL badge never does); case rows, the case file, Red flags and Chat stack into one column. Workflow screens in the menu get the padding pass only (wide tables scroll sideways).
+
 ## Run it locally next to another checkout
 
 ```bash

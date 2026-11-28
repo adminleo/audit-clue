@@ -13,7 +13,7 @@ import { useWb } from "./data.tsx";
 import { DrawerContent, useDrawer } from "./drawer.tsx";
 import { n, usd } from "./format.ts";
 import { sourceOf, storySteps } from "./guide.tsx";
-import { Btn, Dots, SourceChip, STATE_LABEL, STRENGTH_LABEL, Working } from "./ui.tsx";
+import { Btn, Dots, SourceChip, STATE_LABEL, STRENGTH_LABEL, useWide, Working } from "./ui.tsx";
 
 const Cards = z.array(WbCaseCard);
 const ORDER: Record<string, number> = { investigating: 0, supported: 0, lead: 1, concluded: 2, cleared: 2 };
@@ -53,7 +53,7 @@ function CaseIntro({
   const c = f.card;
   const open = f.explanations.filter((e) => e.status === "open").length;
   return (
-    <div className="rounded-xl border border-line bg-panel p-5">
+    <div className="rounded-xl border border-line bg-panel p-4 md:p-5">
       <p className="num text-[12px] text-faint">
         Case {pos} of {total}
       </p>
@@ -75,7 +75,7 @@ function CaseIntro({
           ] as const
         ).map(([label, q]) => (
           <li key={label} className="flex items-baseline gap-2">
-            <span className="w-[104px] shrink-0 text-[12px] font-semibold uppercase tracking-[0.05em] text-muted">
+            <span className="w-[84px] shrink-0 text-[11px] font-semibold uppercase tracking-[0.05em] text-muted md:w-[104px] md:text-[12px]">
               {label}
             </span>
             <span className={q.finding ? "text-ink" : "text-muted"}>{q.finding ?? "Nothing found"}</span>
@@ -114,6 +114,7 @@ export function ChatScreen() {
   const navigate = useNavigate();
   const llm = useLlmEnabled();
   const { open, stack, setDocked, close } = useDrawer();
+  const wide = useWide();
   const cards = useWb("/api/wb/cases", Cards);
   const progress = useWb("/api/wb/progress", WbProgress);
   const list = useMemo(
@@ -272,7 +273,7 @@ export function ChatScreen() {
     <div className="flex min-h-0 flex-1">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-bg">
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto flex max-w-[760px] flex-col gap-5 px-6 py-8">
+          <div className="mx-auto flex max-w-[760px] flex-col gap-5 px-4 py-6 md:px-6 md:py-8">
             <div className="text-[15px] leading-relaxed text-ink">
               <p>
                 I weighed the free data into <span className="font-semibold">{list.length} cases</span>:{" "}
@@ -351,7 +352,7 @@ export function ChatScreen() {
           </div>
         </div>
         <form onSubmit={submit} className="border-t border-line bg-panel">
-          <div className="mx-auto max-w-[760px] px-6 py-4">
+          <div className="mx-auto max-w-[760px] px-4 py-3 md:px-6 md:py-4">
             <div className="mb-2.5 flex flex-wrap gap-1.5">
               {suggestions.map((s) => (
                 <button
@@ -385,7 +386,7 @@ export function ChatScreen() {
           </div>
         </form>
       </div>
-      {stack.length > 0 && (
+      {wide && stack.length > 0 && (
         <aside className="w-[40%] min-w-[380px] shrink-0 border-l border-line bg-panel" aria-label="Evidence">
           <DrawerContent docked />
         </aside>

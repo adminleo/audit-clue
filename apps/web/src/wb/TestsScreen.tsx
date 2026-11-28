@@ -16,7 +16,9 @@ const Tests = z.array(WbTest);
 const Cards = z.array(WbCaseCard);
 
 /** Checkbox · test · count and split bar · amount · people. */
-const COLS = "grid grid-cols-[24px_minmax(0,2.2fr)_minmax(0,1.6fr)_132px_minmax(0,1.4fr)] gap-x-5";
+// On phones a row stacks: checkbox and title on top, then lines, money and people under the title (style.css).
+const COLS =
+  "wb-cols grid grid-cols-[24px_minmax(0,1fr)] gap-x-3 gap-y-2 md:grid-cols-[24px_minmax(0,2.2fr)_minmax(0,1.6fr)_132px_minmax(0,1.4fr)] md:gap-x-5 md:gap-y-0";
 
 /** Explained (green) against unexplained (neutral ink); the green part says on hover what explains it. */
 function SplitBar({ t }: { t: WbTest }) {
@@ -183,7 +185,7 @@ function TestRow({ t, selected, onToggle }: { t: WbTest; selected: boolean; onTo
         </div>
       </div>
 
-      <div className="space-y-2 px-4 pb-3.5 pl-[60px]">
+      <div className="space-y-2 px-4 pb-3.5 md:pl-[60px]">
         <div className="flex flex-wrap items-center gap-2">
           {!passed && t.status !== "pursued" && (
             <Btn
@@ -262,7 +264,7 @@ function TestRow({ t, selected, onToggle }: { t: WbTest; selected: boolean; onTo
       </div>
 
       {expanded && !passed && (
-        <div className="border-t border-line px-4 py-3.5 pl-[60px]">
+        <div className="border-t border-line px-4 py-3.5 md:pl-[60px]">
           <TestLines testId={t.test_id} />
         </div>
       )}
@@ -327,7 +329,7 @@ export function TestsScreen() {
   const allChosen = withExceptions.length > 0 && chosen.length === withExceptions.length;
 
   return (
-    <div className="mx-auto w-full max-w-[1200px] px-8 py-8">
+    <div className="mx-auto w-full max-w-[1200px] px-4 py-6 md:px-8 md:py-8">
       <h1 className="text-[22px] font-semibold tracking-[-0.02em]">Red flags</h1>
       <p className="mt-1 max-w-[680px] text-[14px] text-muted">
         Each red flag is a rule we ran over the whole ledger, for free. “Explained” means we found an innocent reason in
@@ -395,7 +397,7 @@ export function TestsScreen() {
                   )}
                 </div>
               ) : (
-                <div className={`${COLS} px-4 py-1.5 text-[11px] font-medium text-muted`}>
+                <div className={`${COLS} hidden px-4 py-1.5 text-[11px] font-medium text-muted md:grid`}>
                   <input
                     type="checkbox"
                     checked={allChosen}
