@@ -42,6 +42,13 @@ export class Passkeys {
 
   /** Stores the new credential for the user who asked for the options. */
   async register(userId: string, ticket: string, response: RegistrationResponseJSON) {
+    const credential = await this.verifyRegistration(userId, ticket, response);
+    this.store.addPasskey({ userId, ...credential });
+    return credential.credentialId;
+  }
+
+  /** Checks a registration without storing it (a signup stores it once the account row exists). */
+  async verifyRegistration(userId: string, ticket: string, response: RegistrationResponseJSON) {
     const saved = this.store.takeWebauthnChallenge(ticket, "register");
     if (!saved || saved.user_id !== userId) throw new Error("registration expired, try again");
     const result = await verifyRegistrationResponse({
@@ -53,14 +60,12 @@ export class Passkeys {
     if (!result.verified) throw new Error("passkey not verified");
     const { credential } = result.registrationInfo;
     if (this.store.passkey(credential.id)) throw new Error("this passkey is already registered");
-    this.store.addPasskey({
-      userId,
+    return {
       credentialId: credential.id,
       publicKey: credential.publicKey,
       counter: credential.counter,
       transports: credential.transports ?? response.response.transports ?? [],
-    });
-    return credential.id;
+    };
   }
 
   /** Discoverable login: no email needed, the authenticator offers the user's passkey. */

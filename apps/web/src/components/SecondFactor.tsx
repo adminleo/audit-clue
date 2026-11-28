@@ -3,12 +3,15 @@
  * own challenge endpoint for the tap, and a code field for the SMS/voice fallback. Used by login and step-up.
  */
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import type { z } from "zod";
-import { ChallengeStatusResponse, type LoginResponse } from "@audit-clue/contracts";
+import { z } from "zod";
+import type { LoginResponse } from "@audit-clue/contracts";
 import { api } from "../api.ts";
 import { CodeInput } from "./CodeInput.tsx";
 
 const POLL_MS = 1500;
+/** Login/step-up challenges answer `approved`; a signup answers `phone_verified` or `submitted`. */
+const Polled = z.object({ status: z.string() }).loose();
+const DONE = new Set(["approved", "phone_verified", "submitted"]);
 
 const CHANNEL_LABEL: Record<string, string> = {
   whatsapp_interactive: "Tap “Yes” in WhatsApp",
@@ -29,13 +32,19 @@ export function SecondFactor<T extends z.ZodType>({
   onApproved,
   onRestart,
   submitLabel = "Verify",
+  paths = {
+    poll: `/api/auth/challenge/${challenge.challenge_id}`,
+    verify: "/api/auth/verify",
+  },
 }: {
   challenge: LoginResponse;
-  /** Schema of what /api/auth/verify returns for this challenge (UserResponse for login, StepUpStatus for step-up). */
+  /** Schema of what the verify path returns (UserResponse for login, StepUpStatus for step-up, SignupStatus). */
   verifyResponse: T;
-  onApproved: (how: "tap" | "code", body: z.infer<T> | z.infer<typeof ChallengeStatusResponse>) => void;
+  onApproved: (how: "tap" | "code", body: z.infer<T> | z.infer<typeof Polled>) => void;
   onRestart: (message: string) => void;
   submitLabel?: string;
+  /** Our endpoints for this challenge: poll status (for the tap) and typed code. */
+  paths?: { poll: string; verify: string };
 }) {
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -50,10 +59,10 @@ export function SecondFactor<T extends z.ZodType>({
     let live = true;
     const timer = setInterval(() => {
       if (busy || done.current) return;
-      api(`/api/auth/challenge/${challenge.challenge_id}`, ChallengeStatusResponse).then(
+      api(paths.poll, Polled).then(
         (s) => {
           if (!live || done.current) return;
-          if (s.status === "approved") {
+          if (DONE.has(s.status)) {
             done.current = true;
             onApproved("tap", s);
           } else if (s.status !== "pending") {
@@ -68,7 +77,7 @@ export function SecondFactor<T extends z.ZodType>({
       live = false;
       clearInterval(timer);
     };
-  }, [tap, busy, challenge.challenge_id, onApproved, onRestart]);
+  }, [tap, busy, paths.poll, onApproved, onRestart]);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -76,7 +85,7 @@ export function SecondFactor<T extends z.ZodType>({
     setBusy(true);
     setError(null);
     try {
-      const body = await api("/api/auth/verify", verifyResponse, post({ challenge_id: challenge.challenge_id, code }));
+      const body = await api(paths.verify, verifyResponse, post({ challenge_id: challenge.challenge_id, code }));
       done.current = true;
       onApproved("code", body);
     } catch (err) {

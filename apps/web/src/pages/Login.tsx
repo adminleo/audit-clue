@@ -1,5 +1,5 @@
 import { type FormEvent, useCallback, useState } from "react";
-import { useNavigate } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { browserSupportsWebAuthn, startAuthentication } from "@simplewebauthn/browser";
 import {
   type LoginResponse as Challenge,
@@ -125,6 +125,12 @@ export function Login() {
                     Use passkey
                   </button>
                 )}
+                <p className="mt-5 text-[14px] text-muted">
+                  No account?{" "}
+                  <Link to="/signup" className="text-ink hover:underline">
+                    Request access
+                  </Link>
+                </p>
               </form>
             ) : (
               <div>
