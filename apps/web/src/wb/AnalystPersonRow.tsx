@@ -4,6 +4,7 @@ import type { PersonFlag } from "@audit-clue/contracts";
 import type { AnalystPerson, ConfirmedPerson } from "./analyst-people.ts";
 import { CriterionTag, ExplanationTag } from "./tags.tsx";
 import { decidedTitle, Dots, STRENGTH_LABEL } from "./ui.tsx";
+import { openCase, rowShown } from "./morph.ts";
 
 const ROW_GRID =
   "grid grid-cols-[minmax(0,1fr)_auto_12px] gap-x-3 gap-y-2 px-3 md:grid-cols-[minmax(155px,1fr)_minmax(0,2fr)_110px_12px] md:gap-x-5 md:px-4";
@@ -80,6 +81,11 @@ export function AnalystPersonRow({
   useEffect(() => {
     if (selected) ref.current?.scrollIntoView({ block: "nearest" });
   }, [selected]);
+  // Coming back from this person's case: the case card shrinks into this row (morph.ts).
+  const caseId = card?.case_id;
+  useEffect(() => {
+    if (caseId && ref.current) rowShown(caseId, ref.current);
+  }, [caseId]);
 
   return (
     <div data-analyst-person={person.personId} className={`border-b border-line ${selected ? "bg-panel" : ""}`}>
@@ -89,6 +95,11 @@ export function AnalystPersonRow({
         data-case-card
         aria-label={name}
         title={card ? decidedTitle(card.decided) : undefined}
+        onClick={(e) => {
+          // A plain click grows the row into the case card; new-tab clicks and Enter stay instant.
+          if (caseId && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey)
+            openCase(caseId, e.currentTarget);
+        }}
         className={`${ROW_GRID} scroll-mt-[76px] items-start py-3.5 text-left transition hover:bg-panel focus-visible:outline-accent`}
       >
         <span className="col-start-1 row-start-1 min-w-0">

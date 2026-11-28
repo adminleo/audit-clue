@@ -3,7 +3,7 @@
  * the case file and its evidence docked next to it (← → move between cases, Backspace goes back).
  */
 import { RelatedReviews } from "../pages/ExpenseReviews.tsx";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { z } from "zod";
 import { AnimatePresence, motion } from "motion/react";
@@ -28,6 +28,7 @@ import { useDecide, useWb, useWbCtx } from "./data.tsx";
 import { DrawerContent, useDrawer } from "./drawer.tsx";
 import { caseEvidencePack, download, StoryView } from "./guide.tsx";
 import { AskInChat, AuditReplay } from "./replay.tsx";
+import { caseShown, leaveCase } from "./morph.ts";
 import { AnalystDatasets } from "./AnalystDatasets.tsx";
 import { analystPeople, type AnalystPerson } from "./analyst-people.ts";
 import { AnalystColumnLabels, AnalystPersonRow } from "./AnalystPersonRow.tsx";
@@ -643,6 +644,13 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
       close();
     };
   }, [setDocked, close]);
+  // A clicked row's card grows into this one, which waits hidden until it lands; leaving to the list hands the card
+  // back to its row (morph.ts). Before paint, so the page never flashes ahead of the card.
+  const cardRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (cardRef.current) caseShown(caseId, cardRef.current);
+    return () => leaveCase(caseId);
+  }, [caseId]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).closest("input, textarea, select, [contenteditable], [role=dialog]")) return;
@@ -658,6 +666,7 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
     // One big card, 12px in from the window on every side (Shell lowers the pill to sit 12px inside its top edge);
     // its white header reaches up behind the pill, so the breadcrumb sits 12px under it.
     <div
+      ref={cardRef}
       className={`mx-3 mb-3 -mt-[62px] flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-line bg-panel ${dir === "next" ? "wb-page-next" : dir === "prev" ? "wb-page-prev" : ""}`}
     >
       <nav

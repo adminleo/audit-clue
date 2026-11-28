@@ -9,7 +9,7 @@ import { ConfigResponse, WbProgress } from "@audit-clue/contracts";
 import { Avatar } from "../components/Avatar.tsx";
 import { Mark } from "../components/Brand.tsx";
 import { PreviewRevision } from "../components/PreviewRevision.tsx";
-import { popIn, TabIndicator } from "../motion.tsx";
+import { MOVE, popIn, TabIndicator } from "../motion.tsx";
 import { RequireSession, useSession } from "../session.tsx";
 import { Toaster, useLoading, useWb, WbDataProvider } from "./data.tsx";
 import { DrawerProvider, FloatingDrawer } from "./drawer.tsx";
@@ -94,10 +94,13 @@ function Header({ progress }: { progress: WbProgress | undefined }) {
     <header
       className={`pointer-events-none absolute inset-x-0 top-0 z-30 flex justify-center px-3 ${inCard ? "pt-6" : "pt-3"}`}
     >
-      <nav
+      {/* The pill glides the 12px between a case card and the other pages, and its shadow fades with it. */}
+      <motion.nav
+        layout="position"
+        transition={MOVE}
         aria-label="Main"
         // Inside the white case card the pill lies flat (border only); over the grey pages it floats with a shadow.
-        className={`pointer-events-auto flex max-w-full items-center gap-1 rounded-full border border-line bg-panel p-1.5 ${inCard ? "" : "shadow-[0_10px_30px_-12px_rgba(14,15,17,0.22)]"}`}
+        className={`pointer-events-auto flex max-w-full items-center gap-1 rounded-full border border-line bg-panel p-1.5 transition-shadow duration-200 ${inCard ? "" : "shadow-[0_10px_30px_-12px_rgba(14,15,17,0.22)]"}`}
       >
         <Link
           to="/app/cases"
@@ -140,7 +143,7 @@ function Header({ progress }: { progress: WbProgress | undefined }) {
         )}
         <PreviewRevision />
         <UserMenu />
-      </nav>
+      </motion.nav>
     </header>
   );
 }
