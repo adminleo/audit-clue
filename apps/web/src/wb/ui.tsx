@@ -318,6 +318,21 @@ export function Working({ children }: { children: ReactNode }) {
   );
 }
 
+/** A whole screen still loading: a small pill centred in the page, never pinned to its corner. */
+export function PageWorking({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex flex-1 items-center justify-center px-6 py-16">
+      <p
+        className="flex items-center gap-2.5 rounded-full border border-line bg-panel px-4 py-2 text-[14px] text-ink-2 shadow-[0_10px_30px_-16px_rgba(14,15,17,0.22)]"
+        role="status"
+      >
+        <span className="wb-pulse h-2 w-2 rounded-full bg-ink-2" />
+        {children}
+      </p>
+    </div>
+  );
+}
+
 export function ErrorLine({ error }: { error?: string }) {
   return error ? <p className="text-[13px] text-ink-2">⚠ {error}</p> : null;
 }
