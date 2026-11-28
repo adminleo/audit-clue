@@ -10,11 +10,10 @@ type WbCtx = { cfg: Config; db: Db; pbc: PbcClient; store: Store };
 type Req = Request & { params: Record<string, string> };
 type Actor = { user_id: string; name: string };
 
-const benches = new Map<string, Workbench>();
-
 export { WbError };
 
 export function workbenchRoutes(context: (req: Request) => Promise<WbCtx>, requireUser: (req: Request) => Actor) {
+  const benches = new Map<string, Workbench>();
   const bench = async (req: Request) => {
     const ctx = await context(req);
     let wb = benches.get(ctx.cfg.dataset);
