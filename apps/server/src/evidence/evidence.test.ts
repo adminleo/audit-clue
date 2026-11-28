@@ -205,3 +205,51 @@ test("readReceived reads cached PBC documents, writes evidence idempotently, han
   const again = await readReceived(cfg, db, client, { sink, doclingUrl: null });
   expect(again.written).toEqual({ added: 0, total: first.evidence.length });
 });
+
+test("bundle is read in parallel: docling calls overlap, results keep the input order", async () => {
+  const pdf = join(FIXTURES, "02-supplier-invoice.pdf");
+  const refs: DocRef[] = Array.from({ length: 6 }, (_, i) => ({
+    ...fixtureRefs()[1]!,
+    filename: `inv-${i}.pdf`,
+    zip_path: `inv-${i}.pdf`,
+    local_path: pdf,
+  }));
+  let open = 0;
+  let peak = 0;
+  const slow = (async () => {
+    peak = Math.max(peak, ++open);
+    await Bun.sleep(20);
+    open--;
+    return Response.json({ document: { md_content: "", json_content: { texts: [], tables: [] } } });
+  }) as unknown as typeof fetch;
+  const { docs } = await readBundle(refs, { doclingUrl: "http://docling:5001", http: slow, concurrency: 3 });
+  expect(peak).toBe(3);
+  expect(docs.map((d) => d.ref.zip_path)).toEqual(refs.map((r) => r.zip_path));
+});
+
+test("docling answers are cached by file hash: the same file is converted once", async () => {
+  const pdf = new Uint8Array(readFileSync(join(FIXTURES, "02-supplier-invoice.pdf")));
+  const cacheDir = join(mkdtempSync(join(tmpdir(), "docling-cache-")), "cache");
+  let calls = 0;
+  const docling = (async () => {
+    calls++;
+    return Response.json({
+      document: {
+        md_content: "",
+        json_content: {
+          texts: [
+            { text: "Remittance account: ACCT-111122223333", prov: [{ page_no: 1, bbox: { l: 1, t: 1, r: 9, b: 9 } }] },
+          ],
+          tables: [],
+        },
+      },
+    });
+  }) as unknown as typeof fetch;
+  const opts = { doclingUrl: "http://docling:5001", http: docling, doclingCacheDir: cacheDir };
+  const first = await parseFile(pdf, "a.pdf", "application/pdf", opts);
+  const second = await parseFile(pdf, "renamed.pdf", "application/pdf", opts);
+  expect(calls).toBe(1);
+  expect(readdirSync(cacheDir)).toHaveLength(1);
+  expect(second?.fields).toEqual(first!.fields);
+  expect(second?.fields).toContainEqual({ label: "Remittance account", value: "ACCT-111122223333", page: 1 });
+});

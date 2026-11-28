@@ -2,6 +2,7 @@
  * `bun run evidence` — read every received PBC document into EvidenceItems + graph edges. Spends no units.
  * `--download` also fetches files listed in cached responses but not yet on disk (unmetered, needs the token).
  * `--fixture <dir>` reads a folder of files instead (e.g. the field-guide bundle) and prints the result.
+ * With DOCLING_URL set, PDFs also go through docling-serve (answers cached in state/<dataset>/docling-cache).
  */
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -28,11 +29,16 @@ if (fixture) {
       tx_ids: [],
       lead_id: null,
     }));
-  const { docs } = await readBundle(refs);
+  const started = performance.now();
+  const { docs } = await readBundle(refs, {
+    doclingUrl: Bun.env.DOCLING_URL || null,
+    doclingCacheDir: join(cfg.stateDir, "docling-cache"),
+  });
   const res = buildEvidence(docs, { dataset: cfg.dataset, directory: { persons: [], suppliers: [] } });
   for (const e of res.edges) console.log(`${e.source} —${e.relation}→ ${e.target}${e.stance ? ` [${e.stance}]` : ""}`);
   console.log(
-    `${res.evidence.length} evidence items, ${res.evidence.filter((e) => e.stance !== "neutral").length} with a stance`,
+    `${res.evidence.length} evidence items, ${res.evidence.filter((e) => e.stance !== "neutral").length} with a stance, ` +
+      `${refs.length} files read in ${((performance.now() - started) / 1000).toFixed(1)} s`,
   );
 } else {
   const db = await openDb(cfg);

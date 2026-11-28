@@ -3,6 +3,7 @@
  * what the cached PbcClient already holds (downloads are unmetered and only happen when asked).
  */
 import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Config } from "../config.ts";
 import type { Db } from "../db.ts";
 import type { PbcClient } from "../pbc/client.ts";
@@ -11,25 +12,39 @@ import { readFacts } from "./facts.ts";
 import { loadDirectory, loadPayments } from "./master.ts";
 import { type ParseOptions, parseFile } from "./parse/index.ts";
 import { type EdgeSink, graphSink, writeEvidence } from "./sink.ts";
-import type { DocFacts, DocRef } from "./types.ts";
+import type { DocFacts, DocRef, ParsedDoc } from "./types.ts";
 
 export { buildEvidence } from "./build.ts";
 export { readFacts } from "./facts.ts";
 export { parseFile } from "./parse/index.ts";
 
-/** Parses files and reads their facts. Unreadable files (e.g. images without OCR) are returned as skipped. */
+/** Files read at once. docling-serve answers each file after a fixed ~5 s, so a bundle read in parallel takes ~5 s. */
+const CONCURRENCY = 8;
+
+/** Parses files (in parallel, results in input order) and reads their facts. Unreadable files are returned as skipped. */
 export async function readBundle(
   refs: DocRef[],
-  opts: ParseOptions = {},
+  opts: ParseOptions & { concurrency?: number } = {},
 ): Promise<{ docs: DocFacts[]; skipped: DocRef[] }> {
+  const parsed: (ParsedDoc | null)[] = Array.from({ length: refs.length }, () => null);
+  let next = 0;
+  const worker = async () => {
+    while (next < refs.length) {
+      const i = next++;
+      const ref = refs[i]!;
+      parsed[i] = await parseFile(new Uint8Array(readFileSync(ref.local_path)), ref.filename, ref.content_type, opts);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.max(1, Math.min(opts.concurrency ?? CONCURRENCY, refs.length)) }, worker),
+  );
   const docs: DocFacts[] = [];
   const skipped: DocRef[] = [];
-  for (const ref of refs) {
-    const bytes = new Uint8Array(readFileSync(ref.local_path));
-    const parsed = await parseFile(bytes, ref.filename, ref.content_type, opts);
-    if (parsed) docs.push(readFacts(parsed, ref));
+  refs.forEach((ref, i) => {
+    const p = parsed[i];
+    if (p) docs.push(readFacts(p, ref));
     else skipped.push(ref);
-  }
+  });
   return { docs, skipped };
 }
 
@@ -68,7 +83,11 @@ export async function readReceived(
   opts: ParseOptions & { download?: boolean; sink?: EdgeSink } = {},
 ): Promise<ReadResult> {
   const refs = await receivedRefs(client, { download: opts.download });
-  const { docs, skipped } = await readBundle(refs, { doclingUrl: Bun.env.DOCLING_URL || null, ...opts });
+  const { docs, skipped } = await readBundle(refs, {
+    doclingUrl: Bun.env.DOCLING_URL || null,
+    doclingCacheDir: join(cfg.stateDir, "docling-cache"),
+    ...opts,
+  });
   const result = buildEvidence(docs, {
     dataset: cfg.dataset,
     directory: await loadDirectory(db),

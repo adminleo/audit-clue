@@ -12,6 +12,8 @@ export type ImageReader = (bytes: Uint8Array, filename: string, contentType: str
 export type ParseOptions = {
   /** docling-serve base URL; when set, PDFs and images go through it (text layer stays the fallback). */
   doclingUrl?: string | null;
+  /** Where docling answers are cached by file hash (e.g. state/<dataset>/docling-cache); off when unset. */
+  doclingCacheDir?: string | null;
   imageReader?: ImageReader | null;
   http?: typeof fetch;
 };
@@ -36,7 +38,9 @@ export async function parseFile(
   opts: ParseOptions = {},
 ): Promise<ParsedDoc | null> {
   const kind = fileKind(contentType, filename);
-  const docling = opts.doclingUrl ? () => parseWithDocling(opts.doclingUrl!, bytes, filename, opts.http) : null;
+  const docling = opts.doclingUrl
+    ? () => parseWithDocling(opts.doclingUrl!, bytes, filename, opts.http, opts.doclingCacheDir)
+    : null;
   switch (kind) {
     case "csv":
       return parseCsv(new TextDecoder().decode(bytes));

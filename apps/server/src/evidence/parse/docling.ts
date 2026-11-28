@@ -2,6 +2,9 @@
  * Optional docling-serve sidecar (DOCLING_URL): layout, tables and page/bbox provenance for PDFs and OCR for images.
  * Off unless DOCLING_URL is set; the text-layer readers work without it.
  */
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { z } from "zod";
 import type { Bbox, Field, ParsedDoc, Table, TextBox } from "../types.ts";
 import { clean } from "./html.ts";
@@ -83,20 +86,43 @@ function colonFields(boxes: TextBox[]): Field[] {
   });
 }
 
-/** Converts one file through docling-serve's /v1/convert/file and maps its document model to ParsedDoc. */
-export async function parseWithDocling(
-  url: string,
-  bytes: Uint8Array,
-  filename: string,
-  http: typeof fetch = fetch,
-): Promise<ParsedDoc> {
+/**
+ * docling-serve's raw answer for one file. With `cacheDir` the answer is stored under the file's SHA-256, so a file
+ * is converted once per machine and re-reading a bundle needs no GPU (the mapping below still runs every time).
+ */
+async function convert(url: string, bytes: Uint8Array, filename: string, http: typeof fetch, cacheDir: string | null) {
+  const path = cacheDir && join(cacheDir, `${createHash("sha256").update(bytes).digest("hex")}.json`);
+  if (path) {
+    try {
+      return JSON.parse(readFileSync(path, "utf8")) as unknown;
+    } catch {
+      // not cached yet (or unreadable): convert again
+    }
+  }
   const form = new FormData();
   form.append("files", new Blob([bytes]), filename);
   form.append("to_formats", "json");
   form.append("image_export_mode", "placeholder");
   const res = await http(`${url.replace(/\/+$/, "")}/v1/convert/file`, { method: "POST", body: form });
   if (!res.ok) throw new Error(`docling ${filename}: HTTP ${res.status}`);
-  const doc = DoclingResponse.parse(await res.json()).document;
+  const body = await res.text();
+  const json = JSON.parse(body) as unknown;
+  if (path) {
+    mkdirSync(cacheDir!, { recursive: true });
+    writeFileSync(path, body);
+  }
+  return json;
+}
+
+/** Converts one file through docling-serve's /v1/convert/file and maps its document model to ParsedDoc. */
+export async function parseWithDocling(
+  url: string,
+  bytes: Uint8Array,
+  filename: string,
+  http: typeof fetch = fetch,
+  cacheDir: string | null = null,
+): Promise<ParsedDoc> {
+  const doc = DoclingResponse.parse(await convert(url, bytes, filename, http, cacheDir)).document;
   const json = doc.json_content;
   const height = (page: number) => json?.pages[String(page)]?.size?.height;
 
