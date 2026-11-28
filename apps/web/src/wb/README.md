@@ -52,10 +52,11 @@ Use **Re-scan & update** in **Admin → Evaluation** to rerun the local investig
 | `Shell.tsx`                                                                           | Header pill (logo, dataset badge, profile menu), providers, floating drawer, toast.                                                 |
 | `CasesScreen.tsx`                                                                     | `/app/cases` overview and `/app/cases/:id` case page (breadcrumbs, previous/next, case file, docked evidence, Found by, Your call). |
 | ~~`ChatScreen.tsx`~~ (removed)                                                        | `/app/chat`: the guide. Case intros, story, Gemini questions. Explains and navigates only.                                          |
-| `guide.tsx`                                                                           | Shared: `storySteps()`, `StoryView` (story in the case page), `caseEvidencePack()` + `download()`, `sourceOf()`.                    |
+| `guide.tsx`                                                                           | Shared: `storySteps()`, `StoryView` (story in the case page), `caseEvidencePack()` + `download()`.                                  |
 | `morph.ts`                                                                            | The Analyst row ⇄ case card transition (a white ghost card carries the shape across; clicks only).                                  |
 | `drawer.tsx`                                                                          | Evidence drawer: `open(source_id)`, docked or floating; shows the original, the key rows or the passage.                            |
 | `data.tsx`                                                                            | `useWb` (GET, refetch on every decision), `useDecide` / `useUndo` (logged decisions with undo toast).                               |
+| `replay.tsx`                                                                          | The case's audit trail: each step's lane (code), the path beside the legitimate one, wording by Gemini (`/api/llm/trail`).          |
 | `ui.tsx`, `format.ts`                                                                 | Labels (`STATE_LABEL`, `STRENGTH_LABEL`), chips, buttons, dialogs, number formats.                                                  |
 | `IntakeScreen`, `RulesScreen`, `RequestsScreen`, `AccusationsScreen` (Report removed) | Workflow screens behind the user menu.                                                                                              |
 

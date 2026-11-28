@@ -5,17 +5,20 @@
  *
  * Drawn as a path beside a legitimate one: every check either matches what a legitimate case looks like (the path
  * stays on the green lane), departs from it (it swings out to the red lane) or is not settled (amber, between). The
- * lane is decided here, in code, from the case file's own findings and explanation statuses; nothing is worded or
- * judged by a model, and the call stays the auditor's.
+ * lane is decided here, in code, from the case file's own findings and explanation statuses. Gemini then rewords each
+ * step (title, what was found, how it compares) so the trail reads as one story (`/api/llm/trail`); the server keeps a
+ * rewrite only if it adds no number and judges no one, and the original words show until then or without Gemini.
+ * The lanes, the evidence chips and the call stay as they are: the call is the auditor's.
  * Read-only: nothing here requests documents or records a decision.
  */
 import { type ReactNode, useEffect, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
 import { z } from "zod";
 import { WbCaseFile, type WbSourceRef, WbTest } from "@audit-clue/contracts";
+import { api } from "../api.ts";
+import { useLlmEnabled } from "../components/llm.ts";
 import { EASE_OUT } from "../motion.tsx";
 import { useWb } from "./data.tsx";
-import { type StepKind, StepExplanation, StepInfo } from "./explain.tsx";
 import { RelatedReviews } from "../pages/ExpenseReviews.tsx";
 import { usd } from "./format.ts";
 import { Btn, SourceChip, STATE_LABEL, STRENGTH_LABEL, Working } from "./ui.tsx";
@@ -48,16 +51,28 @@ function rememberReplayed(caseId: string) {
 type Lane = "legit" | "open" | "off";
 
 type Step = {
+  kind: "signs" | "could" | "did" | "gain" | "explanation" | "checked" | "stands";
   title: string;
-  body: ReactNode;
+  /** What was found, in words (shown unless the step has a list, and what Gemini rewords). */
+  text: string;
+  /** A list shown instead of the text (the warning signs with their chips, the checks done). */
+  list?: ReactNode;
+  /** Shown under the text, as is. */
+  extra?: ReactNode;
   source?: WbSourceRef | null;
   lane: Lane | "same";
   /** One line comparing this check with what a legitimate case would show. */
   contrast?: string;
-  /** What kind of step (its plain meaning) and the step in words (what Gemini is asked about). */
-  kind: StepKind;
-  text: string;
 };
+
+/** Gemini's wording of the trail (server: llm/trail.ts); a step it left out keeps its own words. */
+const Worded = z.object({
+  steps: z.array(z.object({ id: z.string(), title: z.string(), what: z.string(), meaning: z.string() })),
+});
+type WordedStep = z.infer<typeof Worded>["steps"][number];
+/** Worded trails read this page session, by the exact steps sent. */
+const wordedTrails = new Map<string, Map<string, WordedStep>>();
+const NOT_WORDED = new Map<string, WordedStep>();
 
 /** The lanes, left to right: x (px) in the 48px gutter, and their colours. */
 const LANE: Record<Lane, { x: number; text: string; bg: string; word: string }> = {
@@ -78,15 +93,6 @@ export function AuditReplay({ caseId }: { caseId: string }) {
   const f = state.data?.card.case_id === caseId ? state.data : undefined;
   // A case already replayed this session opens at the end (shown = Infinity), as if "Skip to the end" was pressed.
   const [shown, setShown] = useState(() => (replayedCases().includes(caseId) ? Infinity : 1));
-  // Steps whose explanation is open (the info button beside each title).
-  const [info, setInfo] = useState<Set<number>>(new Set());
-  const toggleInfo = (i: number) =>
-    setInfo((open) => {
-      const next = new Set(open);
-      if (next.has(i)) next.delete(i);
-      else next.add(i);
-      return next;
-    });
 
   const steps: Step[] = [];
   if (f) {
@@ -104,7 +110,7 @@ export function AuditReplay({ caseId }: { caseId: string }) {
           : flags.length === 1
             ? "One warning sign alone points neither way."
             : "No ledger warning sign, as in a legitimate case; what put them here is in the documents.",
-      body: flags.length ? (
+      list: flags.length ? (
         // One row per sign: the sign on the left, its source chip in a right-aligned column.
         <ul className="mt-1 space-y-1">
           {flags.map((t) => (
@@ -114,16 +120,13 @@ export function AuditReplay({ caseId }: { caseId: string }) {
             </li>
           ))}
         </ul>
-      ) : (
-        f.card.reason
-      ),
+      ) : undefined,
     });
     // Could: opportunity is shared with every legitimate colleague in the role, so it never moves the path.
     steps.push({
       kind: "could",
       text: f.could.finding ?? "Nothing found.",
       title: "Could they do it?",
-      body: f.could.finding ?? "Nothing found.",
       source: f.could.source,
       lane: "legit",
       contrast: f.could.finding
@@ -134,7 +137,6 @@ export function AuditReplay({ caseId }: { caseId: string }) {
       kind: "did",
       text: f.did.finding ?? "Nothing found.",
       title: "Did they do it?",
-      body: f.did.finding ?? "Nothing found.",
       source: f.did.source,
       lane: f.did.finding ? "off" : "legit",
       contrast: f.did.finding
@@ -145,7 +147,6 @@ export function AuditReplay({ caseId }: { caseId: string }) {
       kind: "gain",
       text: f.gain.finding ?? "Nothing found.",
       title: "Did they gain from it?",
-      body: f.gain.finding ?? "Nothing found.",
       source: f.gain.source,
       lane: f.gain.finding ? "off" : "legit",
       contrast: f.gain.finding
@@ -156,9 +157,8 @@ export function AuditReplay({ caseId }: { caseId: string }) {
       const x = EXPLANATION[e.status] ?? { word: e.status, lane: "open" as const };
       steps.push({
         kind: "explanation",
-        text: e.reason,
+        text: e.reason.charAt(0).toUpperCase() + e.reason.slice(1),
         title: `${x.word}: ${e.question}`,
-        body: e.reason.charAt(0).toUpperCase() + e.reason.slice(1),
         source: e.source,
         lane: x.lane,
         // The title names the innocent reason; the line says what it does to the path.
@@ -176,7 +176,7 @@ export function AuditReplay({ caseId }: { caseId: string }) {
         text: f.done.map((d) => d.text).join("; "),
         title: "Checked for you",
         lane: "same",
-        body: (
+        list: (
           <ul className="mt-1 list-disc space-y-0.5 pl-4">
             {f.done.map((d, i) => (
               <li key={i}>{d.text}</li>
@@ -191,28 +191,60 @@ export function AuditReplay({ caseId }: { caseId: string }) {
     const fraud = f.card.state === "concluded" && f.card.conclusion === "fraud";
     steps.push({
       kind: "stands",
-      text: `${STATE_LABEL[f.card.state]}, ${STRENGTH_LABEL[f.card.strength].toLowerCase()}, ${usd(f.card.amount)} at stake.`,
+      text: `${STATE_LABEL[f.card.state]} · ${STRENGTH_LABEL[f.card.strength].toLowerCase()} · ${usd(f.card.amount)} at stake${f.card.decided ? "" : " · placed by the AI, your call"}.`,
       title: "Where it stands",
       lane: f.card.state === "cleared" ? "legit" : fraud || off > 0 ? "off" : "open",
       contrast:
         `Off the legitimate path at ${off} of ${checks.length} checks` +
         (open ? `, ${open} not settled` : "") +
         (f.card.decided ? "." : ". The call is yours."),
-      body: (
-        <>
-          <p>
-            {STATE_LABEL[f.card.state]} · {STRENGTH_LABEL[f.card.strength].toLowerCase()} · {usd(f.card.amount)} at
-            stake{f.card.decided ? "" : " · placed by the AI, your call"}.
-          </p>
-          <RelatedReviews personId={f.card.person_id} />
-        </>
-      ),
+      extra: <RelatedReviews personId={f.card.person_id} />,
     });
   }
   // "same" continues the lane before it; the path starts on the legitimate lane.
   const lanes: Lane[] = [];
   for (const s of steps) lanes.push(s.lane === "same" ? (lanes.at(-1) ?? "legit") : s.lane);
   const reduced = useReducedMotion();
+
+  // Gemini's wording, once the steps are final (the warning signs need the tests); one call per case and wording.
+  const llm = useLlmEnabled();
+  const ready = !!f && (!!tests.data || !!tests.error);
+  const payload = ready
+    ? JSON.stringify({
+        case_id: caseId,
+        person: f.card.name,
+        steps: steps.map((s, i) => ({
+          id: `${s.kind}:${i}`,
+          kind: s.kind,
+          lane: lanes[i],
+          title: s.title,
+          what: s.text,
+          meaning: s.contrast ?? "",
+          listed: !!s.list,
+        })),
+      })
+    : "";
+  // The wording lives in the page-session cache; a fetched one re-renders the trail through `setArrived`.
+  const [, setArrived] = useState(0);
+  const worded = (llm && wordedTrails.get(payload)) || NOT_WORDED;
+  useEffect(() => {
+    if (!llm || !payload || wordedTrails.has(payload)) return;
+    let live = true;
+    api("/api/llm/trail", Worded, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: payload,
+    }).then(
+      (r) => {
+        wordedTrails.set(payload, new Map(r.steps.map((s) => [s.id, s])));
+        if (live) setArrived((n) => n + 1);
+      },
+      () => {}, // Gemini down or off: the trail keeps its own words
+    );
+    return () => {
+      live = false;
+    };
+  }, [llm, payload]);
 
   const done = !!f && shown >= steps.length;
   useEffect(() => {
@@ -252,6 +284,11 @@ export function AuditReplay({ caseId }: { caseId: string }) {
             {LANE[l].word}
           </span>
         ))}
+        {worded.size > 0 && (
+          <span className="ml-auto" title="The lanes come from the audit's own checks; Gemini only words them">
+            Worded by Gemini
+          </span>
+        )}
       </p>
       <ol className="relative mt-4 space-y-5">
         {/* The legitimate path: a faint green lane the whole way down; this case's path runs over it or beside it. */}
@@ -260,6 +297,7 @@ export function AuditReplay({ caseId }: { caseId: string }) {
           const lane = LANE[lanes[i]!];
           const from = LANE[i ? lanes[i - 1]! : "legit"];
           const last = i === Math.min(shown, steps.length) - 1;
+          const w = worded.get(`${s.kind}:${i}`);
           return (
             <li key={i} className={`relative pl-14 ${shown === Infinity ? "" : "wb-tick-in"}`}>
               {/* From the previous node, through the gap above, into this one: straight on the same lane, a curve
@@ -292,24 +330,22 @@ export function AuditReplay({ caseId }: { caseId: string }) {
                   className={`absolute bottom-0 top-2.5 w-0.5 ${lane.bg}`}
                 />
               )}
-              <p className="flex items-center text-[14px] font-semibold">
-                <span>{s.title}</span>
-                <StepInfo open={info.has(i)} onToggle={() => toggleInfo(i)} title={s.title} />
+              <p className="text-[14px] font-semibold">
+                <Words worded={!!w}>{w?.title ?? s.title}</Words>
               </p>
               {/* Every step's chip sits in one right-aligned column, beside the first line of what it proves (the
                   warning signs carry one chip per sign, in the same column). */}
               <div className="mt-0.5 flex items-baseline justify-between gap-4">
-                <div className="min-w-0 flex-1 text-[14px] leading-relaxed text-ink-2">{s.body}</div>
+                <div className="min-w-0 flex-1 text-[14px] leading-relaxed text-ink-2">
+                  {s.list ?? <Words worded={!!w}>{w?.what ?? s.text}</Words>}
+                  {s.extra}
+                </div>
                 {s.source && <SourceChip source={s.source} />}
               </div>
-              {s.contrast && <p className={`mt-1 text-[13px] ${lane.text}`}>{s.contrast}</p>}
-              {info.has(i) && f && (
-                <StepExplanation
-                  kind={s.kind}
-                  cacheKey={`${caseId}:${s.title}`}
-                  personId={f.card.person_id}
-                  question={`In two or three short sentences for an auditor: how does this step of the audit compare ${f.card.name} with a legitimate case, and why does it matter? Step: "${s.title}". Finding: "${s.text}". Compared with a legitimate case: "${s.contrast ?? ""}". Cite the ledger entries or documents behind it.`}
-                />
+              {(w?.meaning || s.contrast) && (
+                <p className={`mt-1 text-[13px] ${lane.text}`}>
+                  <Words worded={!!w}>{w?.meaning || s.contrast}</Words>
+                </p>
               )}
             </li>
           );
@@ -319,5 +355,19 @@ export function AuditReplay({ caseId }: { caseId: string }) {
         <p className="mt-4 text-[13px] text-muted">Tap any evidence chip to see the rows or document behind it.</p>
       )}
     </section>
+  );
+}
+
+/** Text that fades in when Gemini's wording replaces the original (the original shows at once). */
+function Words({ worded, children }: { worded: boolean; children: ReactNode }) {
+  return (
+    <motion.span
+      key={worded ? "worded" : "own"}
+      initial={worded ? { opacity: 0 } : false}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.25, ease: EASE_OUT }}
+    >
+      {children}
+    </motion.span>
   );
 }
