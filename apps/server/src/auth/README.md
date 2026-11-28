@@ -10,11 +10,18 @@ Users, sessions and passkeys live in `state/auth.sqlite` (bun:sqlite). Every `/a
 - **Tap to approve.** Vonage reports the tap to `POST /api/auth/vonage/callback`, signed with a JWT (HS256, `VONAGE_SIGNATURE_SECRET`, `payload_hash` = SHA-256 of the body, `iat` at most 5 minutes old). The browser polls our own `GET /api/auth/challenge/:id` every 1.5 s, never Vonage. A typed SMS/voice code goes to `POST /api/auth/verify`. The first answer wins, and a decided challenge never changes again.
 - **Accusation step-up.** On a `ready` draft, the Accusations page shows what is being released (person, entries, documents, neighbours cleared). "Freigeben" calls `POST /api/auth/stepup {draft_id}`, which needs the role admin or auditor. That starts the same chain, bound to exactly that draft. `GET /api/auth/stepup/:draft_id` says whether the logged-in user holds an approval for that draft that is at most 10 minutes old and unused. The sender (not built yet) must call `AuthStore.consumeStepUp(userId, draftId)`, which uses the approval once. Sending stays disabled in the UI until the sender exists.
 
+- **Limits** (`limits.ts`, in memory, one instance):
+  - 20 requests per minute per IP on login, code check and passkey login.
+  - 5 failed passwords in 15 minutes lock that email for 15 minutes. A locked email gets the same "email or password is wrong" answer, even with the right password, and unknown emails lock the same way.
+  - 5 Vonage Verify requests per user per hour (login and step-up together). A Verify request starts only after the first factor passed and the limits allow it.
+  - Every limit hit is written to the sign-in log (`rate_limited`, `login_locked`, `2fa_limited`).
+
 ## Setup
 
 - Local: `VONAGE_MODE=mock` (only with `AUDIT_CLUE_ENV=local`). The code is printed to the server log. With `whatsapp_interactive` in the workflow, the page shows "Simulate tap Yes/No" (`POST /api/auth/mock/tap`, mock only). Passkeys work on `http://localhost:5173` with no extra settings.
 - Real Vonage with SMS/voice only: `VONAGE_API_KEY` and `VONAGE_API_SECRET` (Basic auth) are enough.
 - Real WhatsApp tap: you need a Vonage application with the Verify capability. Set its status URL to `https://<public host>/api/auth/vonage/callback`, and set `VONAGE_APPLICATION_ID`, `VONAGE_PRIVATE_KEY_PATH` (key file outside the repo) and `VONAGE_SIGNATURE_SECRET`. WhatsApp needs a WhatsApp Business Account linked in Vonage. **Callbacks need a public URL:** the deployed server, or a tunnel to `:8787` locally. Without callbacks, the SMS/voice fallback still works by typed code.
+- Production behind Caddy: `AUTH_TRUST_PROXY=on`, otherwise every client counts as the proxy's IP. Without it, `X-Forwarded-For` is ignored, so nobody can spoof their IP.
 - Passkeys in production: set `AUTH_RP_ID` to the domain (e.g. `audit.example.org`) and `AUTH_ORIGIN` to the exact origin (`https://audit.example.org`).
 
 ## Tests
