@@ -118,6 +118,9 @@ function UserAdmin({ me }: { me: User }) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [decided, setDecided] = useState<string | null>(null);
+  const [pendingRole, setPendingRole] = useState<Record<string, Role>>({});
+  const pending = users.data?.users.filter((u) => u.status === "pending") ?? [];
 
   const reload = () => {
     users.reload();
@@ -143,10 +146,22 @@ function UserAdmin({ me }: { me: User }) {
     }
   }
 
+  async function decide(u: User, action: "approve" | "reject") {
+    setError(null);
+    try {
+      const body = action === "approve" ? { role: pendingRole[u.user_id] ?? "viewer" } : {};
+      const { user } = await api(`/api/admin/users/${u.user_id}/${action}`, UserResponse, send("POST", body));
+      setDecided(action === "approve" ? `${user.name} can log in now as ${user.role}.` : `${user.name} was rejected.`);
+      reload();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
   async function toggle(u: User) {
     setError(null);
     try {
-      await api(`/api/admin/users/${u.user_id}`, UserResponse, send("PATCH", { active: u.active }));
+      await api(`/api/admin/users/${u.user_id}`, UserResponse, send("PATCH", { active: !u.active }));
       reload();
     } catch (err) {
       setError((err as Error).message);
@@ -165,12 +180,58 @@ function UserAdmin({ me }: { me: User }) {
             {error ?? users.error}
           </p>
         )}
+        {decided && <p className="mt-4 text-[14px] text-supports">{decided}</p>}
+        {pending.length > 0 && (
+          <div className="mt-5 rounded-xl border border-line bg-panel">
+            <h3 className="m-0 border-b border-line px-4 py-3 text-[15px] font-semibold">
+              Pending <span className="num ml-1 text-[13px] font-normal text-muted">{pending.length}</span>
+            </h3>
+            <ul className="m-0 list-none divide-y divide-line p-0 text-[14px]">
+              {pending.map((u) => (
+                <li key={u.user_id} className="flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-3">
+                  <span className="min-w-40">
+                    <span className="block font-medium">{u.name}</span>
+                    <span className="num block text-[12px] text-muted">{u.email}</span>
+                  </span>
+                  <span className="min-w-36">{u.organisation ?? "—"}</span>
+                  <span className="num text-[12px] text-muted">
+                    signed up {u.created_at.slice(0, 16).replace("T", " ")} · phone {u.phone_hint}
+                  </span>
+                  <span className="ml-auto flex items-center gap-2">
+                    <select
+                      aria-label={`Role for ${u.name}`}
+                      value={pendingRole[u.user_id] ?? "viewer"}
+                      onChange={(e) => setPendingRole({ ...pendingRole, [u.user_id]: e.target.value as Role })}
+                      className="rounded-md border border-line-2 bg-panel px-2 py-1 text-[13px]"
+                    >
+                      {ROLES.map((r) => (
+                        <option key={r.value} value={r.value}>
+                          {r.label}
+                        </option>
+                      ))}
+                    </select>
+                    <button onClick={() => void decide(u, "approve")} className="px-3 py-1 text-[13px]">
+                      Approve
+                    </button>
+                    <button
+                      onClick={() => void decide(u, "reject")}
+                      className="bg-transparent px-2 py-1 text-[13px] font-normal text-muted hover:text-refutes"
+                    >
+                      Reject
+                    </button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         <div className="mt-5 overflow-hidden rounded-xl border border-line bg-panel">
           <table className="w-full rounded-none border-0 text-[14px]">
             <thead>
               <tr>
                 <th>Name</th>
                 <th>Email</th>
+                <th>Organisation</th>
                 <th>Role</th>
                 <th>2FA phone</th>
                 <th>Created</th>
@@ -179,34 +240,37 @@ function UserAdmin({ me }: { me: User }) {
               </tr>
             </thead>
             <tbody>
-              {users.data?.users.map((u) => (
-                <tr key={u.user_id} className={u.active ? "" : "text-muted"}>
-                  <td className="font-medium">
-                    {u.name}
-                    {u.user_id === me.user_id && <span className="ml-2 text-[12px] font-normal text-muted">you</span>}
-                  </td>
-                  <td className="num text-[12px]">{u.email}</td>
-                  <td>{u.role}</td>
-                  <td className="num text-[12px]">{u.phone_hint}</td>
-                  <td className="num text-[12px] text-muted">{u.created_at.slice(0, 16).replace("T", " ")}</td>
-                  <td>
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className={`h-2 w-2 rounded-full ${u.active ? "bg-supports" : "bg-faint"}`} />
-                      {u.active ? "active" : "disabled"}
-                    </span>
-                  </td>
-                  <td className="text-right">
-                    {u.user_id !== me.user_id && (
-                      <button
-                        onClick={() => void toggle(u)}
-                        className="bg-transparent p-0 text-[13px] font-normal text-muted hover:text-ink"
-                      >
-                        {u.active ? "Disable" : "Enable"}
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
+              {users.data?.users
+                .filter((u) => u.status !== "pending")
+                .map((u) => (
+                  <tr key={u.user_id} className={u.active ? "" : "text-muted"}>
+                    <td className="font-medium">
+                      {u.name}
+                      {u.user_id === me.user_id && <span className="ml-2 text-[12px] font-normal text-muted">you</span>}
+                    </td>
+                    <td className="num text-[12px]">{u.email}</td>
+                    <td className="text-[13px]">{u.organisation ?? "—"}</td>
+                    <td>{u.role}</td>
+                    <td className="num text-[12px]">{u.phone_hint}</td>
+                    <td className="num text-[12px] text-muted">{u.created_at.slice(0, 16).replace("T", " ")}</td>
+                    <td>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className={`h-2 w-2 rounded-full ${u.active ? "bg-supports" : "bg-faint"}`} />
+                        {u.status}
+                      </span>
+                    </td>
+                    <td className="text-right">
+                      {u.user_id !== me.user_id && u.status !== "rejected" && (
+                        <button
+                          onClick={() => void toggle(u)}
+                          className="bg-transparent p-0 text-[13px] font-normal text-muted hover:text-ink"
+                        >
+                          {u.active ? "Disable" : "Enable"}
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
             </tbody>
           </table>
         </div>
