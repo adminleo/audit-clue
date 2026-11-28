@@ -12,20 +12,7 @@ import { useDrawer } from "./drawer.tsx";
 const Hits = z.array(WbSearchHit);
 type Hit = z.infer<typeof WbSearchHit>;
 
-export function JumpButton({ onOpen }: { onOpen: () => void }) {
-  return (
-    <button
-      onClick={onOpen}
-      aria-label="Jump to a person, case, entry or file"
-      className="flex items-center gap-2 whitespace-nowrap rounded-lg border border-line-2 px-2 py-1 text-[13px] text-muted transition hover:border-ink-2 hover:text-ink sm:px-2.5"
-    >
-      Jump<span className="hidden sm:inline"> to…</span>
-      <kbd className="hidden rounded border border-line-2 px-1 text-[11px] text-faint sm:inline">⌘K</kbd>
-    </button>
-  );
-}
-
-/** The palette; `open` is owned by the shell so the header button and the shortcut share it. */
+/** The palette; `open` is owned by the shell so the profile menu item and the shortcut share it. */
 export function Jump({ open, setOpen }: { open: boolean; setOpen: (o: boolean) => void }) {
   const navigate = useNavigate();
   const drawer = useDrawer();

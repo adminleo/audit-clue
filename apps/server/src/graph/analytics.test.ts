@@ -10,22 +10,22 @@ import {
 } from "./analytics.ts";
 
 test("entity normalizers canonicalize addresses, names, and accounts while retaining original raw strings", () => {
-  const a1 = normalizeAddress("2613 Station St., Brightwater");
-  const a2 = normalizeAddress("2613 Station Street; Brightwater");
+  const a1 = normalizeAddress("100 Sample St., Testville");
+  const a2 = normalizeAddress("100 Sample Street; Testville");
   expect(a1.normalized).toBe(a2.normalized);
-  expect(a1.raw).toBe("2613 Station St., Brightwater");
-  expect(a2.raw).toBe("2613 Station Street; Brightwater");
+  expect(a1.raw).toBe("100 Sample St., Testville");
+  expect(a2.raw).toBe("100 Sample Street; Testville");
 
-  const n1 = normalizeName("Nora S. Keston");
-  const n2 = normalizeName("nora keston");
+  const n1 = normalizeName("Jordan A. Example");
+  const n2 = normalizeName("jordan example");
   expect(n1.normalized).toBe(n2.normalized);
-  expect(n1.raw).toBe("Nora S. Keston");
+  expect(n1.raw).toBe("Jordan A. Example");
 
-  const acc1 = normalizeAccount("ACCT 6064-1981-5288");
-  const acc2 = normalizeAccount("acct-606419815288");
-  expect(acc1.normalized).toBe("ACCT-606419815288");
+  const acc1 = normalizeAccount("ACCT 1234-5678-9012");
+  const acc2 = normalizeAccount("acct-123456789012");
+  expect(acc1.normalized).toBe("ACCT-123456789012");
   expect(acc1.normalized).toBe(acc2.normalized);
-  expect(acc1.raw).toBe("ACCT 6064-1981-5288");
+  expect(acc1.raw).toBe("ACCT 1234-5678-9012");
 });
 
 test("bipartite PMI ranks colluding high-risk pairs above routine workflow pairs", () => {

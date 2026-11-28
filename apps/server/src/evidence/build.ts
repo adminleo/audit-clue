@@ -72,7 +72,7 @@ export const normName = (s: string) =>
     .replace(/\s+/g, " ")
     .trim();
 
-/** "2613 Station Street; Brightwater" → "2613 station street brightwater" for exact street-address comparison. */
+/** "100 Sample Street; Testville" → "100 sample street testville" for exact street-address comparison. */
 export const normAddr = (s: string) =>
   s
     .toLowerCase()
