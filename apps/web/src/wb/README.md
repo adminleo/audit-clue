@@ -7,11 +7,10 @@ Read this before changing anything under `apps/web/src/wb`. Screen-by-screen det
 ```
 Header:  [logo] Anron Manufacturing · FY2025   Detected | Chat   Jump to… ⌘K   PRACTICE · dry run   0 of 60 requests   (menu)
 
-Detected ► /app/cases                only the people the evidence points at (2+ warning signs, proof or your call); others behind a link
+Detected ► /app/cases                only the people the evidence points at (2+ warning signs, proof or your call); others behind a link; Scan again (re-reads received documents, reruns every detector, 0 requests)
    └──► /app/cases/{case_id}         ← Cases / Name · 2 of 22   ‹ Previous  Next ›   Discuss in Chat
                                      case file (Found by …, Tell me the story, Evidence pack ↓) | evidence docked
    └──► /app/cases/{case_id}         How the audit was done (animated replay) · evidence beside it · "Ask about it in Chat →"
-Red flags (menu) ► /app/tests        "How we found them": tests + every detector; Scan again; Add a red flag; Investigate → Chat
 Chat ──► /app/chat[?case=…|?flag=…]  full-screen guide: who is flagged and why, one case or one red flag at a time
 Menu ──► intake · rules · requests · report (accusations) · graph · account · admin · log out
 ```
@@ -39,6 +38,14 @@ $labels = New-Item -ItemType Directory -Force -Path state/practice/labels
 
 Each person in the private snapshot can also have an optional `explanationTags` array of short descriptions from the team's accepted submission. These labels appear alongside the cited ledger sources and expand into the submitted reasoning. The Analyst dataset selector also opens the seeded company evaluations. Each synthetic report shows the proof-stage precision and recall, the planted schemes and the evidence the investigator found.
 
+To review the unified list, run `bun run dev`, sign in and open **Analyst**.
+Under **Investigation findings**, each person has one row with their warning signs, evidence strength and any checker confirmation. The lead ranking uses the investigation evidence.
+On a confirmed row, **Team submission** opens the reasoning and links to the cited ledger entries. The team's explanation tags use the same category colours as the investigation.
+Use **J** and **K** to select a row and **Enter** to open its case or directory record. Expand **Show the other … flagged people** to include the remaining cases.
+Select a synthetic company in **Dataset** to see the same colours on its scheme tags.
+Synthetic verdicts have separate styling for proven findings and cases that need review.
+Open **Admin → Evaluation** to see the same category colours on the challenge results' warning signs.
+
 ## Files
 
 | File                                                                                 | What                                                                                                                                |
@@ -47,7 +54,6 @@ Each person in the private snapshot can also have an optional `explanationTags` 
 | `CasesScreen.tsx`                                                                    | `/app/cases` overview and `/app/cases/:id` case page (breadcrumbs, previous/next, case file, docked evidence, Found by, Your call). |
 | `ChatScreen.tsx`                                                                     | `/app/chat`: the guide. Case intros, story, Gemini questions. Explains and navigates only.                                          |
 | `guide.tsx`                                                                          | Shared: `storySteps()`, `StoryView` (story in the case page), `caseEvidencePack()` + `download()`, `sourceOf()`.                    |
-| `TestsScreen.tsx`                                                                    | `/app/tests`: Red flags.                                                                                                            |
 | `drawer.tsx`                                                                         | Evidence drawer: `open(source_id)`, docked or floating, "How this was computed".                                                    |
 | `data.tsx`                                                                           | `useWb` (GET, refetch on every decision), `useDecide` / `useUndo` (logged decisions with undo toast).                               |
 | `ui.tsx`, `format.ts`                                                                | Labels (`STATE_LABEL`, `STRENGTH_LABEL`), chips, buttons, dialogs, number formats.                                                  |

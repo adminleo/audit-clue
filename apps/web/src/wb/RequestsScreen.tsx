@@ -8,6 +8,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { Link, useNavigate, useParams } from "react-router";
 import { WbRequests, WbReturned, WbSent, type WbSuggestion } from "@audit-clue/contracts";
 import { api } from "../api.ts";
+import { useLlmEnabled, useLlmNextStep } from "../components/llm.ts";
 import { useDecide, useWb, useWbCtx } from "./data.tsx";
 import { PdfViewer } from "../pdf/PdfViewer.tsx";
 import { RowsTable } from "./drawer.tsx";
@@ -274,6 +275,9 @@ function SentRow({ r }: { r: WbSent }) {
 
 function RequestsList() {
   const { refresh, showToast } = useWbCtx();
+  const llmEnabled = useLlmEnabled();
+  const [llmTick, setLlmTick] = useState(0);
+  const llmNext = useLlmNextStep(llmEnabled, llmTick);
   const state = useWb(REQUESTS, WbRequests);
   const [confirming, setConfirming] = useState<WbSuggestion | null>(null);
   const [busy, setBusy] = useState(false);
@@ -297,6 +301,7 @@ function RequestsList() {
             ? { text: `Not sent: ${sent.error}`, decision_id: null, error: true }
             : { text: `Request ${modeLabel(sent.mode).toLowerCase()}: ${units(sent.units)}.`, decision_id: null },
       );
+      setLlmTick((t) => t + 1);
       refresh();
       setConfirming(null);
     } catch (err) {
@@ -324,6 +329,9 @@ function RequestsList() {
       </div>
     </motion.li>
   );
+  const matchedSuggestion = llmNext
+    ? open.find((s) => llmNext.primary_action.tx_ids.some((tx) => s.tx_ids.includes(tx)))
+    : undefined;
 
   return (
     <div className="mx-auto w-full max-w-[1200px] px-4 py-6 md:px-8 md:py-8">
@@ -353,6 +361,51 @@ function RequestsList() {
       <div className="mt-8">
         {state.error && !d && <ErrorLine error={state.error} />}
         {!d && !state.error && <Working>Reading the requests and what came back…</Working>}
+
+        {d && llmNext && (
+          <section className="mb-6 rounded-lg border border-accent/35 bg-panel p-4">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="min-w-0 flex-1 space-y-1">
+                <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-accent">
+                  Next planner step · {units(llmNext.cost_units)} · worded by Gemini
+                </p>
+                <p className="text-[15px] font-medium leading-snug">{llmNext.title}</p>
+                <p className="text-[13px] text-ink-2">{llmNext.why}</p>
+                <p className="flex flex-wrap items-center gap-x-2 text-[12px] text-muted">
+                  <span>Entry</span>
+                  {llmNext.primary_action.tx_ids.map((id) => (
+                    <Num key={id} source={`tx:${id}`}>
+                      {id}
+                    </Num>
+                  ))}
+                  <span>· chosen by deterministic planner</span>
+                </p>
+              </div>
+              <div className="shrink-0">
+                {matchedSuggestion ? (
+                  <Btn
+                    kind="primary"
+                    size="sm"
+                    disabled={d.used + matchedSuggestion.units > d.budget}
+                    onClick={() => {
+                      setError(undefined);
+                      setConfirming(matchedSuggestion);
+                    }}
+                  >
+                    {matchedSuggestion.label}
+                  </Btn>
+                ) : (
+                  <Link
+                    to="/app/planner"
+                    className="inline-flex items-center rounded-md border border-line-2 px-3 py-1.5 text-[13px] font-medium text-ink hover:border-ink-2"
+                  >
+                    Open in planner →
+                  </Link>
+                )}
+              </div>
+            </div>
+          </section>
+        )}
 
         {d && d.suggestions.length === 0 && d.sent.length === 0 && (
           <Empty>No requests yet. Cases that need a document will show one here.</Empty>

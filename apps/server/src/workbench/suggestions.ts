@@ -182,6 +182,58 @@ export function buildSuggestions(a: Analysis): SuggestionModel[] {
     });
   }
 
+  // Extra detector leads attributed to a person (e.g. split_po, year_end_reclass, revenue_cutoff_cn, policy_sql)
+  // that are not covered by the six core workbench tests above. Group by candidate entry so one request can settle
+  // multiple cases at once.
+  const COVERED_DETECTORS = new Set([
+    "expense_near_limit",
+    "self_approval",
+    "approval_over_limit",
+    "manual_wires",
+    "pay_spike",
+    "no_shipment",
+  ]);
+  const coveredPersonTx = new Set(out.flatMap((s) => s.settles.flatMap((c) => s.tx_ids.map((t) => `${c}|${t}`))));
+  const byExtraTx = new Map<
+    string,
+    { lead: Analysis["leads"][number]; first: Analysis["leads"][number]["candidate_tx"][number] }[]
+  >();
+  for (const l of a.leads) {
+    if (!l.person_id || l.status === "cleared" || !a.facts.people.has(l.person_id)) continue;
+    const det = l.signals[0]?.detector_id ?? "";
+    if (COVERED_DETECTORS.has(det)) continue;
+    const first = l.candidate_tx.find((c) => c.names_actor) ?? l.candidate_tx[0];
+    if (!first || coveredPersonTx.has(`${caseIdOf(l.person_id)}|${first.tx_id}`)) continue;
+    byExtraTx.set(first.tx_id, [...(byExtraTx.get(first.tx_id) ?? []), { lead: l, first }]);
+  }
+  for (const [txId, group] of [...byExtraTx.entries()].sort((x, y) => x[0].localeCompare(y[0]))) {
+    const ranked = [...group].sort(
+      (x, y) => y.lead.suspicion_score - x.lead.suspicion_score || x.lead.lead_id.localeCompare(y.lead.lead_id),
+    );
+    const primary = ranked[0]!;
+    const peopleIds = [...new Set(ranked.map((g) => g.lead.person_id))];
+    const peopleNames = peopleIds.map(name).join(", ");
+    const reason =
+      primary.first.reason.trim().length >= 10 ? primary.first.reason : `${primary.lead.hypothesis} (${txId})`;
+    out.push({
+      suggestion_id: `s-det-${primary.lead.lead_id}`,
+      label: "Request supporting docs",
+      purpose: peopleIds.length > 1 ? `Checks ${n(peopleIds.length)} leads (${peopleNames}): ${reason}` : reason,
+      tx_ids: [txId],
+      settles: peopleIds.map(caseIdOf),
+      outcomes: [
+        { if: "Documents show an unauthorised act or undisclosed tie", then: `${peopleNames}: Proven` },
+        {
+          if: "Documents show valid authorisation or routine business",
+          then: `${peopleNames}: cleared for this entry`,
+        },
+      ],
+      amount: ranked.reduce((acc, g) => acc + (behind.get(g.lead.lead_id) ?? 0), 0),
+      test_id: `det_${primary.lead.signals[0]?.detector_id ?? "lead"}`,
+      lead_id: primary.lead.lead_id,
+    });
+  }
+
   // A scheme request names one person, like a request on one case; ties go to the money behind it.
   return out
     .sort((x, y) => Math.max(y.settles.length, 1) - Math.max(x.settles.length, 1) || y.amount - x.amount)

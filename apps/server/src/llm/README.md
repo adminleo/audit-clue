@@ -16,11 +16,22 @@ curl -b cookies.txt -X POST localhost:8787/api/llm/ask -d '{"question":"Who appr
 | `POST /api/llm/ask`       | `{question, person_id?}` | `{sentences: [{text, sources: [{tx_id} \| {document_id, quote} \| {zip_path}]}], dropped, tools_used}` |
 
 - No key → 503; Gemini error/timeout → 502 with the reason. All routes sit behind the session guard.
-- `next-step`: `tx_ids`, `cost_units`, `reason` come unchanged from `planner/nextRequest`; Gemini only writes `title` and `why`. No candidate → no model call.
+- `next-step`: `tx_ids`, `cost_units`, `reason` come unchanged from `planner/nextRequest` (family round-robin + multi-lead value + settled-target stopping); Gemini only writes `title` and `why`, shown on `/app/requests` and `/app/planner` when Gemini is enabled. No candidate → no model call.
 - `ask`: tool loop (≤ 6 rounds) over read-only tools, then one structured-output call. A source counts only if it appeared in a tool result of that question (tx_id seen, zip_path seen, quote verbatim in an object carrying that document_id).
-- Tools (`tools.ts`): `list_leads, get_person, get_entry, get_evidence, planner_next`; `get_graph_path` and `get_shared_nodes` switch on when `toolDeps()` in `routes.ts` gets `graphPath` / `sharedNodes` from graph/ (WS-G). `buildTools` refuses any name outside `READ_ONLY_TOOLS`; no dependency can reach `/pbc` or `/accuse`.
+- Tools (`tools.ts`): `list_leads, get_person, get_entry, get_evidence, planner_next, get_graph_path, get_shared_nodes` (wired in `routes.ts` to `graph/queries.ts`). `buildTools` refuses any name outside `READ_ONLY_TOOLS`; no dependency can reach `/pbc` or `/accuse`.
+- Policy-to-SQL (`policy_sql.ts`): opt-in in `detectors/run.ts` (`policySql: "live" | "fixture"` or `AUDIT_CLUE_POLICY_SQL=1`); every SQL proposal passes read-only, attribution and ≤10% peer-prevalence gates before becoming a `policy_sql` lead.
 - Every call → chDB `llm_calls` (`purpose: "reasoning"`, tokens, latency, ok/error). Never prompts, never the key (scrubbed from error text too).
 - Env: `GEMINI_API_KEY`, `GEMINI_MODEL_REASON` (default `gemini-flash-latest`, an alias that follows Google's current Flash), `GEMINI_TIMEOUT_MS` (default 30000). Plain `fetch` on `generativelanguage.googleapis.com/v1beta`, no SDK dependency.
+
+## Second opinion (`second_opinion.ts`, served at `/api/wb/cases/:case_id/second-opinion`)
+
+The question an auditor has to answer about every case: knowing involvement, or an employee doing their job?
+
+1. `workbench/packet.ts` builds the case's **evidence packet** in code: person and records, could/did/gain, the innocent explanations checked, every red flag the person is on (acted or only keyed) with up to 15 entries, the **job baseline** (how many people with the same job title trip each flag; fewer than 3 with the title says nothing), the person's everyday work by ledger source (`activity:<person>`), the documents read, and the open requests that would settle it. Each item carries the `source_id` the evidence drawer opens.
+2. One structured-output call: Gemini, briefed as a sceptical senior auditor, writes the strongest case for each side (≤ 4 points, each with `source_ids`), what tips it, verdict (`knowing` · `doing_their_job` · `undecided`), confidence, what would change it, and at most one request from the plan.
+3. `checkOpinion` (pure, tested) keeps a point only with a source from the packet, turns a verdict with no surviving point into `undecided`, caps confidence at medium while no document has been read, and drops a request that is not on the plan.
+
+The opinion is stored with the packet's hash (`state/{dataset}/second_opinions.json`) and marked stale when the packet changes. It never changes a case; a request it suggests goes through the same confirm dialog and PBC client.
 
 ## UI components (mounting is the UI workstream's call)
 

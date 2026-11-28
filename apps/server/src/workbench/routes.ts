@@ -8,6 +8,8 @@ import type { Store } from "../store.ts";
 import { evaluationFor } from "../evaluation/index.ts";
 import { Workbench, WbError } from "./engine.ts";
 import { readPracticeResults } from "./practice-results.ts";
+import { LlmError } from "../llm/model.ts";
+import type { OpinionRunner } from "../llm/second_opinion.ts";
 
 type WbCtx = { cfg: Config; db: Db; pbc: PbcClient; store: Store };
 type Req = Request & { params: Record<string, string> };
@@ -20,6 +22,7 @@ const ProposedFlagBody = z.object({ title: z.string(), description: z.string() }
 export function workbenchRoutes(
   context: (req: Request) => Promise<WbCtx>,
   requireUser: (req: Request, role?: "admin") => Actor,
+  opinion: OpinionRunner | null = null,
 ) {
   const benches = new Map<string, Workbench>();
   const bench = async (req: Request) => {
@@ -70,6 +73,21 @@ export function workbenchRoutes(
       return json(await readPracticeResults(cfg, db, () => store.accusationLog()));
     },
     "/api/wb/cases/:case_id": async (req: Req) => json(await (await bench(req)).caseFile(req.params.case_id ?? "")),
+    // Second opinion (advisory): GET the last one, POST asks Gemini again. 503 without GEMINI_API_KEY.
+    "/api/wb/cases/:case_id/second-opinion": {
+      GET: async (req: Req) =>
+        json({ enabled: Boolean(opinion), ...(await (await bench(req)).secondOpinion(req.params.case_id ?? "")) }),
+      POST: async (req: Req) => {
+        actor(req);
+        if (!opinion) throw new WbError(503, "Gemini is not configured (GEMINI_API_KEY is empty)");
+        try {
+          return json(await (await bench(req)).askSecondOpinion(req.params.case_id ?? "", opinion));
+        } catch (err) {
+          if (err instanceof LlmError) throw new WbError(502, `Gemini call failed: ${err.message}`);
+          throw err;
+        }
+      },
+    },
 
     "/api/wb/requests": async (req: Req) => json(await (await bench(req)).requests()),
     "/api/wb/requests/:suggestion_id/send": {

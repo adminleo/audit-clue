@@ -20,12 +20,15 @@ import {
   type WbSourceView,
   type WbTest,
   type WbStep,
+  type JobBaseline,
+  type WbSecondOpinion,
 } from "@audit-clue/contracts";
 import type { Config } from "../config.ts";
 import type { Db } from "../db.ts";
 import { parseFile } from "../evidence/parse/index.ts";
 import { readReceived } from "../evidence/index.ts";
 import type { PbcClient } from "../pbc/client.ts";
+import { settledTargetsFromStore } from "../planner/index.ts";
 import type { Store } from "../store.ts";
 import { ensureDetectorLeads } from "../detectors/run.ts";
 import { latestVerdicts } from "../review/proof.ts";
@@ -39,6 +42,8 @@ import { conclusionText, decisionLogCsv, severity, workpaper } from "./report.ts
 import { actAlone, RULES, rulebook } from "./rules.ts";
 import { originalKind, resolveSource, SourceNotFound } from "./sources.ts";
 import { buildSuggestions, type SuggestionModel } from "./suggestions.ts";
+import { buildPacket, type Packet } from "./packet.ts";
+import type { OpinionRunner } from "../llm/second_opinion.ts";
 
 export class WbError extends Error {
   constructor(
@@ -162,6 +167,18 @@ export class Workbench {
     return s;
   }
 
+  /** Suggestions excluding unsent requests whose every target is already proven/settled by received evidence. */
+  private activeSuggestions(a: Analysis, sent: Set<string>): SuggestionModel[] {
+    const settled = settledTargetsFromStore(a.leads, this.store.evidence(), this.pbc.cachedResponses());
+    const provenCases = new Set([...settled].filter((id) => id.startsWith("p-")).map((id) => `c-${id}`));
+    return this.suggestions(a).filter((s) => {
+      if (s.tx_ids.every((t) => sent.has(t))) return true;
+      if (s.settles.length > 0 && s.settles.every((c) => provenCases.has(c))) return false;
+      if (s.settles.length === 0 && s.lead_id && settled.has(s.lead_id)) return false;
+      return true;
+    });
+  }
+
   /** Entries already asked for (live or dry run): a request for them is not suggested again. */
   private sentTx(): Set<string> {
     return new Set(this.pbc.log().flatMap((e) => (e.mode === "live" || e.mode === "dry_run" ? e.tx_ids : [])));
@@ -185,12 +202,13 @@ export class Workbench {
 
   private async caseCtx(): Promise<CaseContext> {
     const a = await this.analysis();
+    const sent = this.sentTx();
     return {
       a,
       decisions: this.decisions,
       evidence: this.store.evidence(),
-      suggestions: this.suggestions(a),
-      sentTx: this.sentTx(),
+      suggestions: this.activeSuggestions(a, sent),
+      sentTx: sent,
       testCalls: this.testCalls(),
     };
   }
@@ -494,6 +512,47 @@ export class Workbench {
     return file;
   }
 
+  // ---- second opinion (advisory: never changes a case) ---------------------------------------
+
+  private get opinionsPath() {
+    return join(this.cfg.stateDir, "second_opinions.json");
+  }
+
+  private savedOpinions(): Record<string, { hash: string; opinion: WbSecondOpinion }> {
+    if (!existsSync(this.opinionsPath)) return {};
+    return JSON.parse(readFileSync(this.opinionsPath, "utf8")) as Record<
+      string,
+      { hash: string; opinion: WbSecondOpinion }
+    >;
+  }
+
+  /** Everything the workbench knows about the case, each item with the source the drawer opens. */
+  async packet(caseId: string): Promise<Packet> {
+    const ctx = await this.caseCtx();
+    const file = caseFile(ctx, caseId);
+    if (!file) throw new WbError(404, `no case ${caseId}`);
+    return buildPacket(ctx, file);
+  }
+
+  /** The job baseline, and the last second opinion (stale when the packet changed since; null before the first). */
+  async secondOpinion(caseId: string): Promise<{ baseline: JobBaseline[]; opinion: WbSecondOpinion | null }> {
+    const packet = await this.packet(caseId);
+    const saved = this.savedOpinions()[caseId];
+    return {
+      baseline: packet.baseline,
+      opinion: saved ? { ...saved.opinion, stale: saved.hash !== packet.hash } : null,
+    };
+  }
+
+  async askSecondOpinion(caseId: string, run: OpinionRunner): Promise<WbSecondOpinion> {
+    const packet = await this.packet(caseId);
+    const opinion = await run(packet, { db: this.db, dataset: this.cfg.dataset });
+    mkdirSync(this.cfg.stateDir, { recursive: true });
+    const all = { ...this.savedOpinions(), [caseId]: { hash: packet.hash, opinion } };
+    writeFileSync(this.opinionsPath, JSON.stringify(all, null, 2) + "\n");
+    return opinion;
+  }
+
   // ---- requests -------------------------------------------------------------------------------
 
   private sentList(): WbSent[] {
@@ -525,7 +584,7 @@ export class Workbench {
     const sent = this.sentTx();
     const live = this.decisions.live();
     const cards = new Map((await this.cases()).map((c) => [c.case_id, c]));
-    const suggestions = this.suggestions(a)
+    const suggestions = this.activeSuggestions(a, sent)
       .filter((s) => !s.settles.length || s.settles.some((c) => cards.has(c)))
       .map((s, i) => {
         const skip = this.decisions.latest({ kind: "suggestion", id: s.suggestion_id }, ["skip"], live);

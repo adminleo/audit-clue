@@ -576,8 +576,9 @@ export function makeInvestigator(
       const proposedTxIds: string[] = [];
       const plan = typeof source === "object" ? planByScore(families) : planRequests(families);
       /**
-       * People the documents so far prove, and scheme-first leads (no person yet: a supplier or employee record)
-       * whose requested entry is already cited by a proven case: their remaining candidates are not worth a unit.
+       * People/subjects settled so far: either proven by the documents, or probed once with zero supporting
+       * evidence (refuted or clean look-alike). Their remaining candidates are skipped unless an unsettled lead
+       * also wants the entry.
        */
       const proved = new Set<string>();
       const who = (l: CandidateLead) => l.personId || l.leadId;
@@ -587,7 +588,7 @@ export function makeInvestigator(
         for (const tx of l.candidateTxIds) wanters.set(tx, (wanters.get(tx) ?? new Set()).add(who(l)));
       for (const { txId, lead } of plan) {
         if (oracle.unitsUsed() >= budget) break;
-        // Stop on a proven lead unless one not yet proven is also a candidate on this entry.
+        // Stop on a settled lead unless one not yet settled is also a candidate on this entry.
         if (planned && proved.has(who(lead)) && ![...(wanters.get(txId) ?? [])].some((p) => !proved.has(p))) continue;
         if (!lead.personId) askedFor.set(lead.leadId, [...(askedFor.get(lead.leadId) ?? []), txId]);
         proposedTxIds.push(txId);
@@ -600,16 +601,18 @@ export function makeInvestigator(
             txOfDoc.set(d.ref.document_id, (txOfDoc.get(d.ref.document_id) ?? new Set()).add(txId));
         docs.push(...read);
         const single = buildEvidence(read, { dataset: "practice", directory, entryOwners });
+        const singleSupports = single.evidence.filter((e) => e.stance === "supports").length;
         traces.push({
           txId,
           cached: res.cached,
           unitCharged: res.unitCharged,
           documentsRevealed: res.docs.length,
           evidenceItems: single.evidence.length,
-          supportingItems: single.evidence.filter((e) => e.stance === "supports").length,
+          supportingItems: singleSupports,
           refutingItems: single.evidence.filter((e) => e.stance === "refutes").length,
           graphEdges: single.edges.length,
         });
+        if (planned && singleSupports === 0) proved.add(who(lead));
         if (planned && read.length) {
           const sofar = buildEvidence(docs, { dataset: "practice", directory, entryOwners });
           const cited = new Set<string>();
