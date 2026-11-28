@@ -64,9 +64,11 @@ function UserMenu() {
           <Link to="/app/account" onClick={() => setOpen(false)} className={item}>
             Your account and passkeys
           </Link>
-          <Link to="/admin" onClick={() => setOpen(false)} className={item}>
-            Admin dashboard
-          </Link>
+          {user.role === "admin" && (
+            <Link to="/admin" onClick={() => setOpen(false)} className={item}>
+              Evaluation (admin)
+            </Link>
+          )}
           <button onClick={() => void logout()} className={`${item} w-full text-left`}>
             Log out
           </button>

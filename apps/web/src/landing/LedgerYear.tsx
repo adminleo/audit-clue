@@ -156,7 +156,7 @@ export function LedgerYear() {
             ))}
           </dl>
           <div className="mt-10">
-            <Link to="/admin" className={PILL_COAL}>
+            <Link to="/app/intake" className={PILL_COAL}>
               Explore the data <Arrow />
             </Link>
           </div>

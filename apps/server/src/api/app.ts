@@ -3,18 +3,14 @@ import { existsSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { z } from "zod";
 import {
-  type AdminFunnel,
   type Document,
-  DraftStatus,
   type EspressoStatus,
   type FigurePreset,
   FigureRequest,
-  LeadStatus,
   LlmCall,
   PbcRequestBody,
   ProofOverride,
 } from "@audit-clue/contracts";
-import { accounts, monthly, overview, people, records } from "../admin/index.ts";
 import { type Config, loadConfig, ROOT } from "../config.ts";
 import { type Db, openDb } from "../db.ts";
 import { ensureDetectorLeads } from "../detectors/run.ts";
@@ -25,7 +21,7 @@ import { FigureStore } from "../espresso/figures.ts";
 import { PRESETS } from "../espresso/presets.ts";
 import { ensureGraph, entries, personCase } from "../graph/index.ts";
 import { graphRoutes } from "../graph/routes.ts";
-import { ingest, RECORD_TABLES } from "../ingest/index.ts";
+import { ingest } from "../ingest/index.ts";
 import { PbcClient, type PbcDocument } from "../pbc/client.ts";
 import { nextRequest } from "../planner/index.ts";
 import { Store } from "../store.ts";
@@ -328,42 +324,6 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
         accusations: store.accusationLog(),
         llm: z.array(LlmCall).parse(llm),
       });
-    },
-
-    // Admin dashboard over the free data (read-only).
-    "/api/admin/overview": async (req) => Response.json(await overview((await context(req)).db)),
-    "/api/admin/monthly": async (req) => Response.json(await monthly((await context(req)).db)),
-    "/api/admin/people": async (req) => Response.json(await people((await context(req)).db)),
-    "/api/admin/accounts": async (req) => Response.json(await accounts((await context(req)).db)),
-
-    "/api/admin/records": () =>
-      Response.json(Object.entries(RECORD_TABLES).map(([table, zip_path]) => ({ table, zip_path }))),
-
-    "/api/admin/records/:table": async (req) => {
-      const table = param(req, "table");
-      if (!Object.hasOwn(RECORD_TABLES, table)) throw new HttpError(404, `no records table ${table}`);
-      return Response.json(await records((await context(req)).db, table as keyof typeof RECORD_TABLES));
-    },
-
-    "/api/admin/funnel": async (req) => {
-      const { cfg, pbc, store } = await context(req);
-      const count = <S extends string>(statuses: readonly S[], values: S[]) =>
-        Object.fromEntries(statuses.map((s) => [s, values.filter((v) => v === s).length])) as Record<S, number>;
-      const funnel: AdminFunnel = {
-        leads: count(
-          LeadStatus.options,
-          store.leads().map((l) => l.status),
-        ),
-        drafts: count(
-          DraftStatus.options,
-          store.drafts().map((d) => d.status),
-        ),
-        units_used: pbc.unitsUsed(),
-        budget: cfg.budget,
-        documents_received: pbc.receivedDocumentIds().size,
-        evidence_items: store.evidence().length,
-      };
-      return Response.json(funnel);
     },
 
     "/api/admin/espresso": async () => {
