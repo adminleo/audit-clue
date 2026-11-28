@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Outlet } from "react-router";
+import { Navigate, Outlet } from "react-router";
 import type { Loaded } from "./api.ts";
 import { NavPill } from "./components/NavPill.tsx";
 import { RequireSession, useSession } from "./session.tsx";
@@ -13,13 +13,8 @@ function Shell() {
         <NavPill />
       </header>
       <main className="mx-auto max-w-6xl px-4 py-6 md:px-8">
-        {user.role === "admin" ? (
-          <Outlet />
-        ) : (
-          <p className="text-[14px] text-ink-2">
-            Evaluation is for admins: it names the culprits, which would bias anyone working the cases.
-          </p>
-        )}
+        {/* Evaluation names the culprits, which would bias anyone working the cases: admins only. */}
+        {user.role === "admin" ? <Outlet /> : <Navigate to="/app/cases" replace />}
       </main>
     </div>
   );

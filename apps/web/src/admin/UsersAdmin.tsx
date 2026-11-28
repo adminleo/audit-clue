@@ -3,10 +3,14 @@ import { type FormEvent, useState } from "react";
 import { AuthEventsResponse, type Role, type User, UserResponse, UsersResponse } from "@audit-clue/contracts";
 import { api, useApi } from "../api.ts";
 import { useSession } from "../session.tsx";
+/** Two groups: Analyst (the auditor role) works the cases; Admin also sees Evaluation and Users. */
 const ROLES: { value: Role; label: string; what: string }[] = [
-  { value: "auditor", label: "Auditor", what: "runs requests, prepares accusations" },
-  { value: "viewer", label: "Viewer", what: "reads cases and evidence, e.g. a judge" },
-  { value: "admin", label: "Admin", what: "everything, plus user management" },
+  {
+    value: "auditor",
+    label: "Analyst",
+    what: "Analyst view and their own account: runs requests, prepares accusations",
+  },
+  { value: "admin", label: "Admin", what: "everything: Analyst, Evaluation and Users" },
 ];
 const EMPTY = { name: "", email: "", phone: "", role: "auditor" as Role, password: "" };
 const field =
@@ -64,7 +68,7 @@ function UserAdmin({ me }: { me: User }) {
   async function decide(u: User, action: "approve" | "reject") {
     setError(null);
     try {
-      const body = action === "approve" ? { role: pendingRole[u.user_id] ?? "viewer" } : {};
+      const body = action === "approve" ? { role: pendingRole[u.user_id] ?? "auditor" } : {};
       const { user } = await api(`/api/admin/users/${u.user_id}/${action}`, UserResponse, send("POST", body));
       setDecided(action === "approve" ? `${user.name} can log in now as ${user.role}.` : `${user.name} was rejected.`);
       reload();
@@ -115,7 +119,7 @@ function UserAdmin({ me }: { me: User }) {
                   <span className="ml-auto flex items-center gap-2">
                     <select
                       aria-label={`Role for ${u.name}`}
-                      value={pendingRole[u.user_id] ?? "viewer"}
+                      value={pendingRole[u.user_id] ?? "auditor"}
                       onChange={(e) => setPendingRole({ ...pendingRole, [u.user_id]: e.target.value as Role })}
                       className="rounded-md border border-line-2 bg-panel px-2 py-1 text-[13px]"
                     >

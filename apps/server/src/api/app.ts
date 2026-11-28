@@ -123,12 +123,31 @@ function param(req: { params: Record<string, string> }, name: string): string {
   return v;
 }
 
-/** Wraps every route so it needs a logged-in user (the `/api/*` 404 fallback included). */
-function protect(routes: Record<string, RouteValue>, requireUser: (req: Request) => unknown) {
-  return mapHandlers(routes, (h) => (req) => {
-    requireUser(req);
-    return h(req);
-  });
+/** Admin data and anything that reruns work: `/api/admin/*`, and POSTs under `/api/benchmarks/`. */
+export function adminOnly(path: string, method: string): boolean {
+  return path.startsWith("/api/admin/") || (path.startsWith("/api/benchmarks/") && method !== "GET");
+}
+
+/**
+ * Wraps every route so it needs a logged-in user (the `/api/*` 404 fallback included); admin routes
+ * (see `adminOnly`) need the admin role as well, whatever the handler checks itself.
+ */
+export function protect(routes: Record<string, RouteValue>, requireUser: (req: Request) => unknown) {
+  const guard =
+    (path: string, method: string, h: Handler): Handler =>
+    (req) => {
+      const user = requireUser(req) as { role?: string } | undefined;
+      if (adminOnly(path, method) && user?.role !== "admin") throw new HttpError(403, "admin only");
+      return h(req);
+    };
+  return Object.fromEntries(
+    Object.entries(routes).map(([path, v]) => [
+      path,
+      typeof v === "function"
+        ? guard(path, "ANY", v)
+        : Object.fromEntries(Object.entries(v).map(([m, h]) => [m, guard(path, m, h as Handler)])),
+    ]),
+  ) as Record<string, RouteValue>;
 }
 
 /** Applies `wrap` to every handler of a route map, plain or per method. */
