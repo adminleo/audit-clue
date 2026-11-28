@@ -47,6 +47,7 @@ export function docKind(doc: ParsedDoc): DocKind {
   if (/bank details on file|account holder/.test(titleLower)) return "account_holder";
   if (/personnel file/.test(titleLower)) return "personnel_file";
   if (/supplier bank detail change/.test(titleLower)) return "vendor_change_history";
+  if (/payroll bank detail change/.test(titleLower)) return "bank_change_history";
   if (/change history/.test(titleLower)) return "change_history";
   if (/contract file/.test(titleLower)) return "contract_file";
   if (/invoice/.test(titleLower)) return "invoice";
@@ -71,6 +72,7 @@ const PREFIX: Record<DocKind, string> = {
   personnel_file: "personnel",
   change_history: "change_history",
   vendor_change_history: "vendor_change_history",
+  bank_change_history: "bank_change_history",
   claim_form: "claim_form",
   expense_receipt: "expense_receipt",
   contract_file: "contract",
@@ -127,6 +129,7 @@ const LABELS: LabelRule[] = [
   { re: /^(order |invoice )?date$/i, name: "date", read: "date" },
   { re: /^accepted on$|^received on$/i, name: "accepted_on", read: "date" },
   { re: /^(supplier )?onboarded on$/i, name: "onboarded_on", read: "date" },
+  { re: /^leave date$/i, name: "leave_date", read: "date" },
 ];
 
 const DOC_NUMBER = new RegExp(`${ID.po.source}|${ID.invoice.source}|${ID.receipt.source}`);
@@ -134,7 +137,7 @@ const DOC_NUMBER = new RegExp(`${ID.po.source}|${ID.invoice.source}|${ID.receipt
 function subjectOf(doc: ParsedDoc, kind: DocKind): Subject {
   const get = (re: RegExp) => doc.fields.find((f) => re.test(f.label) && !isEmpty(f.value))?.value ?? null;
   const all = `${doc.title}\n${doc.fields.map((f) => f.value).join("\n")}`;
-  const isPersonDoc = kind === "personnel_file" || kind === "claim_form";
+  const isPersonDoc = kind === "personnel_file" || kind === "claim_form" || kind === "bank_change_history";
   const supplierName = isPersonDoc
     ? null
     : kind === "invoice"
@@ -392,23 +395,31 @@ function tableFacts(t: Table, prefix: string, subject: Subject): Fact[] {
     }
   }
 
-  // Supplier bank detail change notices table: Effective on | New remittance account | Reason given
+  // Supplier / Payroll bank detail change notices table
   const newRemitCol = col(/new remittance account|new account/i);
   if (newRemitCol >= 0) {
     const effCol = col(/^effective on$|^changed on$/i);
-    const reasonCol = col(/^reason/i);
+    const oldCol = col(/^old account$/i);
+    const reasonCol = col(/^reason|^request$/i);
+    const isPayroll = prefix === "bank_change_history";
     for (const r of t.rows) {
       const rawAcct = (r[newRemitCol] ?? "").trim();
       const acct = rawAcct.match(ID.account)?.[0];
       if (!acct) continue;
       facts.push({
-        field: `${prefix}.bank_change`,
+        field: isPayroll ? `${prefix}.payroll_bank_change` : `${prefix}.bank_change`,
         value: acct,
         quote: rawAcct,
         page: t.page,
-        relation: "paid_to_account",
+        relation: isPayroll ? "holds_account" : "paid_to_account",
         target: { kind: "bank_account", id: acct, label: acct },
-        detail: [effCol >= 0 ? r[effCol] : "", reasonCol >= 0 ? r[reasonCol] : ""].filter(Boolean).join(" | "),
+        detail: [
+          effCol >= 0 ? r[effCol] : "",
+          oldCol >= 0 && r[oldCol] && !isEmpty(r[oldCol]!) ? `${r[oldCol]} -> ${acct}` : "",
+          reasonCol >= 0 ? r[reasonCol] : "",
+        ]
+          .filter(Boolean)
+          .join(" | "),
       });
     }
   }
