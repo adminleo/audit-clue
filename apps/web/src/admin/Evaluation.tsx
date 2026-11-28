@@ -15,6 +15,7 @@ import {
 } from "@audit-clue/contracts";
 import { api, useApi } from "../api.ts";
 import { n, when } from "../wb/format.ts";
+import { PracticeScoreTable } from "../wb/PracticeScoreTable.tsx";
 import { ExplanationTag } from "../wb/tags.tsx";
 import { Btn, Dots, ErrorLine, Tick, Working } from "../wb/ui.tsx";
 
@@ -91,7 +92,8 @@ function DetectedStrip({ e }: { e: EvaluationData }) {
           <span className="h-3 w-3 rounded-sm bg-ink" /> culprit
         </span>
         <span className="flex items-center gap-1.5">
-          <span className="h-3 w-3 rounded-sm border border-line-2 bg-panel" /> not a culprit
+          <span className="h-3 w-3 rounded-sm border border-line-2 bg-panel" />
+          {e.dataset === "practice" ? "outside the checker reference" : "not a culprit"}
         </span>
         {off.length > 0 && (
           <span className="flex items-center gap-1.5">
@@ -185,9 +187,46 @@ function Section({ title, note, children }: { title: string; note?: string; chil
   );
 }
 
+export function PracticeScores({
+  e,
+}: {
+  e: Pick<EvaluationData, "culprits" | "detected" | "released" | "missed" | "live">;
+}) {
+  const confirmed = new Set(e.culprits.map((c) => c.person_id ?? `name:${c.name.trim().toLowerCase()}`));
+  const detected = new Set(e.detected.map((r) => r.person_id));
+  const matched = [...detected].filter((id) => confirmed.has(id)).length;
+  const challengeTotal = confirmed.size + e.missed;
+  return (
+    <section className="mt-8" aria-labelledby="admin-practice-evaluation">
+      <h2 id="admin-practice-evaluation" className="text-[22px] font-semibold tracking-[-0.02em]">
+        Practice evaluation
+      </h2>
+      {confirmed.size > 0 ? (
+        <PracticeScoreTable
+          total={confirmed.size}
+          detection={{ matched, reported: detected.size }}
+          proof={e.live ? { matched: e.live.proven_right, reported: e.live.proven_total } : undefined}
+        />
+      ) : (
+        <p className="mt-2 text-sm text-muted">The checker has not named any confirmed people yet.</p>
+      )}
+      {!e.released && (
+        <p className="mt-2 text-sm text-muted">Challenge-wide recall is pending the release of results.</p>
+      )}
+      {e.released && e.missed > 0 && (
+        <p className="mt-2 text-sm text-muted">
+          Across the full Practice challenge, the investigation detected {n(matched)} of {n(challengeTotal)} culprits (
+          {pct(matched / challengeTotal)} recall). The checker has yet to name {n(e.missed)}.
+        </p>
+      )}
+    </section>
+  );
+}
+
 function Report({ e }: { e: EvaluationData }) {
   const s = e.score;
   const live = e.live;
+  const practice = e.dataset === "practice";
   const found = e.culprits.length;
   const falsePositives = e.detected.filter((r) => !r.culprit);
   const wrong = e.accusations.filter((a) => a.correct === false);
@@ -201,18 +240,30 @@ function Report({ e }: { e: EvaluationData }) {
         : undefined;
   return (
     <>
-      <dl className="mt-8 grid grid-cols-2 gap-x-8 gap-y-6 border-y border-line py-6 md:grid-cols-4">
-        <Figure
-          label="Culprits on the Analyst page"
-          value={`${n(s.detected_culprits)} of ${n(s.culprits)}`}
-          detail={`recall ${pct(s.recall)}${e.missed ? ` · ${n(e.missed)} not yet found by us` : ""}`}
-        />
-        <Figure
-          label="Analyst page that is right"
-          value={`${n(s.detected_culprits)} of ${n(s.detected)}`}
-          detail={`precision ${pct(s.precision)} · ${n(s.top_hits)} in the first ${n(s.culprits)} rows`}
-        />
-        {live ? (
+      {practice && <PracticeScores e={e} />}
+      <dl
+        className={`mt-8 grid grid-cols-2 gap-x-8 gap-y-6 border-y border-line py-6 ${practice ? "md:grid-cols-3" : "md:grid-cols-4"}`}
+      >
+        {practice ? (
+          <Figure
+            label="Confirmed people in the top leads"
+            value={`${n(s.top_hits)} in the first ${n(s.culprits)} rows`}
+          />
+        ) : (
+          <>
+            <Figure
+              label="Culprits on the Analyst page"
+              value={`${n(s.detected_culprits)} of ${n(s.culprits)}`}
+              detail={`recall ${pct(s.recall)}${e.missed ? ` · ${n(e.missed)} not yet found by us` : ""}`}
+            />
+            <Figure
+              label="Analyst page that is right"
+              value={`${n(s.detected_culprits)} of ${n(s.detected)}`}
+              detail={`precision ${pct(s.precision)} · ${n(s.top_hits)} in the first ${n(s.culprits)} rows`}
+            />
+          </>
+        )}
+        {live && !practice ? (
           <Figure
             label="Proof gate (live code)"
             value={`${n(live.proven_right)} right · ${n(live.proven_wrong)} wrong`}
@@ -220,7 +271,7 @@ function Report({ e }: { e: EvaluationData }) {
           />
         ) : (
           <Figure
-            label="Accusations"
+            label={practice ? "Historical submissions" : "Accusations"}
             value={`${n(s.accusations_correct)} right`}
             detail={`${n(s.accusations_wrong)} wrong · ${n(e.accusations.length)} sent`}
           />
@@ -339,8 +390,12 @@ function Report({ e }: { e: EvaluationData }) {
 
       {falsePositives.length > 0 && (
         <Section
-          title="On the Analyst page, not a culprit"
-          note="Innocent people the app puts in front of an auditor. Each one is a rule that fires on routine work."
+          title={practice ? "Additional people flagged for investigation" : "On the Analyst page, not a culprit"}
+          note={
+            practice
+              ? "These people appear in the investigation leads and fall outside the checker’s named reference."
+              : "Innocent people the app puts in front of an auditor. Each one is a rule that fires on routine work."
+          }
         >
           <ul className="divide-y divide-line border-y border-line">
             {falsePositives.map((r) => (

@@ -55,7 +55,7 @@ test("each person appears once with both sources, including unranked and cardles
   const checked = confirmed("ranked");
   const checkedSecondary = confirmed("secondary");
   const noCard = confirmed("no/card");
-  const { primary, others, detectedCount } = analystPeople(
+  const { primary, others, detectedCount, detectedConfirmedCount } = analystPeople(
     [lowerCardForSamePerson, secondary, ordinary, ranked, ordinary],
     new Map(),
     [noCard, checkedSecondary, checked, checked],
@@ -72,6 +72,7 @@ test("each person appears once with both sources, including unranked and cardles
   expect(primary[2]?.confirmed).toBe(checkedSecondary);
   expect(others.map((row) => row.personId)).toEqual(["ordinary"]);
   expect(detectedCount).toBe(1);
+  expect(detectedConfirmedCount).toBe(1);
 });
 
 test("missing tests keep known case links and confirmations without publishing partial detections", () => {
@@ -84,5 +85,10 @@ test("missing tests keep known case links and confirmations without publishing p
   ]);
   expect(result.others).toEqual([]);
   expect(result.detectedCount).toBe(0);
-  expect(analystPeople([], undefined, [])).toEqual({ primary: [], others: [], detectedCount: 0 });
+  expect(analystPeople([], undefined, [])).toEqual({
+    primary: [],
+    others: [],
+    detectedCount: 0,
+    detectedConfirmedCount: 0,
+  });
 });
