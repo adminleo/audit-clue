@@ -15,7 +15,7 @@ const ACCUSATION: Record<RowAccusation, { word: string; tone: string }> = {
   drafted: { word: "Accusation drafted", tone: "bg-bg text-ink-2" },
 };
 
-const ROW_GRID =
+export const ROW_GRID =
   "grid grid-cols-[minmax(0,1fr)_auto_12px] gap-x-3 gap-y-2 px-3 md:grid-cols-[minmax(155px,1fr)_minmax(0,2fr)_110px_12px] md:gap-x-5 md:px-4";
 
 export function AnalystColumnLabels() {
