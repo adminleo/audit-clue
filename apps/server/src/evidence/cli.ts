@@ -33,6 +33,8 @@ if (fixture) {
   const { docs } = await readBundle(refs, {
     doclingUrl: Bun.env.DOCLING_URL || null,
     doclingCacheDir: join(cfg.stateDir, "docling-cache"),
+    // The folder the operator named on the command line is the only one read.
+    roots: [fixture],
   });
   const res = buildEvidence(docs, { dataset: cfg.dataset, directory: { persons: [], suppliers: [] } });
   for (const e of res.edges) console.log(`${e.source} —${e.relation}→ ${e.target}${e.stance ? ` [${e.stance}]` : ""}`);

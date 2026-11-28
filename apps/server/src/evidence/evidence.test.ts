@@ -37,7 +37,7 @@ const doclingServe = (answer: () => Response | Promise<Response>, calls: string[
   }) as unknown as typeof fetch;
 
 async function fieldGuide(payments?: Map<string, InvoicePayment>) {
-  const { docs, skipped } = await readBundle(fixtureRefs());
+  const { docs, skipped } = await readBundle(fixtureRefs(), { roots: [FIXTURES] });
   return {
     docs,
     skipped,
@@ -170,7 +170,7 @@ test("docling layout (recorded docling-serve response): quotes located on the pa
   const recorded = readFileSync(join(import.meta.dir, "fixtures", "docling-02-supplier-invoice.json"), "utf8");
   const http = doclingServe(() => new Response(recorded, { headers: { "Content-Type": "application/json" } }));
   const ref = fixtureRefs().find((r) => r.filename.endsWith(".pdf"))!;
-  const { docs } = await readBundle([ref], { doclingUrl: "http://docling:5001", http });
+  const { docs } = await readBundle([ref], { doclingUrl: "http://docling:5001", http, roots: [FIXTURES] });
   expect(docs[0]!.kind).toBe("invoice");
   const res = buildEvidence(docs, { dataset: "practice", directory: { persons: [], suppliers: [] } });
   const fields = res.evidence.map((e) => e.field);
@@ -236,7 +236,12 @@ test("bundle is read in parallel: docling calls overlap, results keep the input 
     open--;
     return Response.json({ document: { md_content: "", json_content: { texts: [], tables: [] } } });
   });
-  const { docs } = await readBundle(refs, { doclingUrl: "http://docling:5001", http: slow, concurrency: 3 });
+  const { docs } = await readBundle(refs, {
+    doclingUrl: "http://docling:5001",
+    http: slow,
+    concurrency: 3,
+    roots: [FIXTURES],
+  });
   expect(peak).toBe(3);
   expect(docs.map((d) => d.ref.zip_path)).toEqual(refs.map((r) => r.zip_path));
 });

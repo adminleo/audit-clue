@@ -22,10 +22,13 @@ export { parseFile } from "./parse/index.ts";
 /** Files read at once. docling-serve answers each file after a fixed ~5 s, so a bundle read in parallel takes ~5 s. */
 const CONCURRENCY = 8;
 
-/** Parses files (in parallel, results in input order) and reads their facts. Unreadable files are returned as skipped. */
+/**
+ * Parses files (in parallel, results in input order) and reads their facts. Unreadable files are returned as skipped.
+ * `roots` is required: a file is read only if it lies inside one of these folders (no path from input is trusted).
+ */
 export async function readBundle(
   refs: DocRef[],
-  opts: ParseOptions & { concurrency?: number; roots?: readonly string[] } = {},
+  opts: ParseOptions & { concurrency?: number; roots: readonly string[] },
 ): Promise<{ docs: DocFacts[]; skipped: DocRef[] }> {
   const parsed: (ParsedDoc | null)[] = Array.from({ length: refs.length }, () => null);
   let next = 0;
@@ -34,8 +37,8 @@ export async function readBundle(
       const i = next++;
       const ref = refs[i]!;
       // Received files are read only from the folders they were written to.
-      const path = opts.roots ? assertInside(opts.roots, ref.local_path) : ref.local_path;
-      parsed[i] = await parseFile(new Uint8Array(readFileSync(path)), ref.filename, ref.content_type, opts);
+      const bytes = new Uint8Array(readFileSync(assertInside(opts.roots, ref.local_path)));
+      parsed[i] = await parseFile(bytes, ref.filename, ref.content_type, opts);
     }
   };
   await Promise.all(
