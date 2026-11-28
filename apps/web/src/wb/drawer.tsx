@@ -302,7 +302,7 @@ function Landing({ children }: { children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => (ref.current ? land(ref.current) : undefined), []);
   return (
-    <div ref={ref} className="flex-1 overflow-y-auto px-5 pb-8">
+    <div ref={ref} className="relative flex-1 overflow-y-auto px-5 pb-8">
       {children}
     </div>
   );

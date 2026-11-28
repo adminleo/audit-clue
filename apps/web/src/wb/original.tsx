@@ -52,6 +52,7 @@ const FRAME_CSS = `
     animation: ac-sweep 700ms 620ms cubic-bezier(.2,.8,.2,1) forwards;
   }
   @keyframes ac-sweep { to { background-size: 100% 72%; } }
+  mark.ac-cited { animation: none; background-size: 100% 72%; }
   @media (prefers-reduced-motion: reduce) { mark.ac-quote { animation: none; background-size: 100% 72%; } }
 `;
 

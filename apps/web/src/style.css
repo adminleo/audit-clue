@@ -320,6 +320,26 @@
   transition: opacity 480ms ease-out;
   opacity: 0 !important;
 }
+/* Where the pen landed: its loop stays on the line, which keeps a highlight. */
+.wb-cite-loop {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  overflow: visible;
+  z-index: 5;
+}
+.wb-cited,
+tr.wb-cited > td {
+  background: var(--accent-soft) !important;
+}
+tr.wb-cited > td:first-child {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+mark.wb-quote.wb-cited {
+  animation: none;
+  background-size: 100% 72%;
+}
 .wb-paper-wait {
   opacity: 0;
 }
