@@ -215,14 +215,16 @@ function payeeProfile(a: Analysis, personId: string, hits: Hit[]): Profile {
         `${personId}:tax`,
         "Tax or government payment?",
         "unlikely",
-        `none of the ${n(payees.length)} payees is a tax authority`,
+        payees.length === 1
+          ? "the payee is not a tax authority"
+          : `none of the ${n(payees.length)} payees is a tax authority`,
         ref("test:payee_not_in_master", "ledger"),
       ),
       explanation(
         `${personId}:lease`,
         "Rent to a landlord on file?",
         "unlikely",
-        `none is among the ${n(a.facts.lessors.size)} lessors in the rent records`,
+        `${payees.length === 1 ? "it is not" : "none is"} among the ${n(a.facts.lessors.size)} lessors in the rent records`,
         ref("zip-folder:rent_schedule", "rent records"),
       ),
       explanation(
@@ -231,7 +233,7 @@ function payeeProfile(a: Analysis, personId: string, hits: Hit[]): Profile {
         declared.length === payees.length ? "explains" : declared.length ? "open" : "unlikely",
         declared.length
           ? `${declared.join(", ")} ${declared.length === 1 ? "is" : "are"} declared on the disclosures register`
-          : `none is on the disclosures register (${n(a.facts.disclosures.length)} entries)`,
+          : `${payees.length === 1 ? "it is not" : "none is"} on the disclosures register (${n(a.facts.disclosures.length)} entries)`,
         ref("zip:disclosures/all.csv", "disclosures"),
       ),
       explanation(
@@ -239,7 +241,7 @@ function payeeProfile(a: Analysis, personId: string, hits: Hit[]): Profile {
         "A listed supplier under another name?",
         lookalike.length ? "open" : "unlikely",
         lookalike.length
-          ? `${lookalike.join(", ")} share a name with a listed supplier`
+          ? `${lookalike.join(", ")} ${lookalike.length === 1 ? "shares" : "share"} a name with a listed supplier`
           : `no name close to the ${n(a.facts.suppliers.length)} listed suppliers`,
         ref("zip:company/supplier-list.csv", "supplier list"),
       ),
@@ -553,6 +555,15 @@ function build(ctx: CaseContext, m: CaseModel) {
     const d = decisions.latest({ kind: "explanation", id: e.explanation_id }, ["unlikely", "open", "explains"], live);
     return d ? { ...e, status: d.action as WbExplanation["status"], reason: d.reason ?? e.reason } : e;
   });
+  // Two red flags can ask the same question and get the same answer (both approval tests check delegations and the
+  // close week); the case says it once. Answers that differ stay, one per red flag.
+  const said = new Set<string>();
+  const unique = ruled.filter((e) => {
+    const key = `${e.question}\n${e.status}\n${e.reason}`;
+    if (said.has(key)) return false;
+    said.add(key);
+    return true;
+  });
   const conclusion = state === "concluded" ? ((stateDecision?.value as WbCaseCard["conclusion"]) ?? null) : null;
   const card: WbCaseCard = {
     case_id: m.case_id,
@@ -565,7 +576,7 @@ function build(ctx: CaseContext, m: CaseModel) {
     conclusion,
     decided: decided(decisions.latest(target, undefined, live) ?? pursued),
   };
-  return { m, card, primary, others, explanations: ruled, live };
+  return { m, card, primary, others, explanations: unique, live };
 }
 
 export function caseCards(ctx: CaseContext): WbCaseCard[] {

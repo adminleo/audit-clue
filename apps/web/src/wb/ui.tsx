@@ -76,22 +76,28 @@ export function StrengthChip({
   );
 }
 
-/** A source chip: opens the drawer on the rows or passage behind a claim. */
+/**
+ * A source chip: opens the drawer on the rows or passage behind a claim. The chip whose source is showing stays
+ * selected. Beside the docked panel (the case page) the switch is instant, like a tab: no pen flight, which only
+ * explains where a floating drawer's content came from and got in the way of clicking from chip to chip.
+ */
 export function SourceChip({ source, className = "" }: { source: WbSourceRef | null; className?: string }) {
-  const { open } = useDrawer();
+  const { open, stack, docked } = useDrawer();
   if (!source) return null;
+  const showing = stack.at(-1) === source.source_id;
   return (
     <button
       type="button"
+      aria-pressed={showing}
       onClick={(e) => {
         e.stopPropagation();
-        launchFlight(e.currentTarget);
+        if (!docked) launchFlight(e.currentTarget);
         open(source.source_id);
       }}
-      className={`inline-flex shrink-0 items-center gap-1 rounded-md border border-line-2 bg-panel px-2 py-0.5 text-[12px] text-ink-2 transition hover:border-ink-2 ${className}`}
-      title="Open the source"
+      className={`inline-flex shrink-0 select-none items-center gap-1 rounded-md border px-2 py-0.5 text-[12px] transition-colors ${showing ? "border-ink bg-ink text-white" : "border-line-2 bg-panel text-ink-2 hover:border-ink-2"} ${className}`}
+      title={showing ? "Showing beside" : "Open the source"}
     >
-      <svg viewBox="0 0 12 12" className="h-3 w-3 text-muted" aria-hidden>
+      <svg viewBox="0 0 12 12" className={`h-3 w-3 ${showing ? "text-white/70" : "text-muted"}`} aria-hidden>
         <path d="M2 2.5h8M2 6h8M2 9.5h5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
       </svg>
       {source.label}
@@ -109,7 +115,7 @@ export function Num({
   children: ReactNode;
   className?: string;
 }) {
-  const { open } = useDrawer();
+  const { open, docked } = useDrawer();
   const id = typeof source === "string" ? source : source?.source_id;
   if (!id) return <span className={`num ${className}`}>{children}</span>;
   return (
@@ -117,7 +123,7 @@ export function Num({
       type="button"
       onClick={(e) => {
         e.stopPropagation();
-        launchFlight(e.currentTarget);
+        if (!docked) launchFlight(e.currentTarget);
         open(id);
       }}
       className={`num cursor-pointer underline decoration-faint decoration-dotted underline-offset-[3px] hover:decoration-ink ${className}`}
