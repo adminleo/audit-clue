@@ -22,6 +22,7 @@ export function AnalystDatasets({ children }: { children: (dataset: string | und
         : "Current investigation";
   const selected = options.data?.find((option) => option.id === id);
   const unknown = id !== "" && !!options.data && !selected;
+  const current = !id ? liveName : (selected?.company_name ?? (unknown ? "Unknown example" : "Selected example"));
   function choose(value: string) {
     const next = new URLSearchParams(params);
     if (value) next.set("example", value);
@@ -32,10 +33,28 @@ export function AnalystDatasets({ children }: { children: (dataset: string | und
     <div className="mx-auto w-full max-w-5xl px-4 py-6 md:px-8 md:py-8">
       <header className="mb-7 flex flex-wrap items-end justify-between gap-4 border-b border-line pb-5">
         <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Analyst</h1>
-        <label className="flex flex-col gap-1 text-[12px] font-medium text-muted">
-          Dataset
+        {/* One control like the app's buttons, as wide as its value: "Dataset", the value and a chevron are drawn; the
+            native select lies transparent over all of it, so any click opens it and keyboard and screen readers get the
+            real control. Focus darkens the border with a faint halo (like the text fields), no heavy ring: Chrome counts
+            a mouse-picked select as focus-visible, so a ring would linger after every choice. */}
+        <label className="relative inline-flex h-9 max-w-full items-center gap-2 rounded-md border border-line-2 bg-panel pl-3 pr-2.5 text-[13px] transition-[border-color,box-shadow] duration-150 hover:border-ink-2 has-[select:focus-visible]:border-ink-2 has-[select:focus-visible]:shadow-[0_0_0_3px_rgba(14,15,17,0.07)]">
+          <span className="text-muted">Dataset</span>
+          <span className="truncate font-medium text-ink">{current}</span>
+          <svg
+            aria-hidden
+            viewBox="0 0 12 12"
+            className="h-3 w-3 shrink-0 text-muted"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M3 4.5 6 7.5 9 4.5" />
+          </svg>
           <select
-            className="max-w-full rounded-lg border border-line-2 bg-panel px-3 py-2 text-sm font-medium text-ink focus-visible:outline-accent"
+            aria-label="Dataset"
+            className="absolute inset-0 h-full w-full cursor-pointer appearance-none opacity-0"
             value={id}
             onChange={(event) => choose(event.target.value)}
           >

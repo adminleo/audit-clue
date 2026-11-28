@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
 import type { PersonFlag, WbCaseCard } from "@audit-clue/contracts";
-import { AnalystPersonRow, reasonLine } from "./AnalystPersonRow.tsx";
+import { AnalystPersonRow } from "./AnalystPersonRow.tsx";
 import type { AnalystPerson, ConfirmedPerson } from "./analyst-people.ts";
 
 const card: WbCaseCard = {
@@ -63,7 +63,7 @@ test("case strength alone cannot confer confirmation, and a checker-only row kee
   expect(onlyConfirmation).not.toContain(">Proven<");
 });
 
-test("every row says in one line why the person is there, and shows their accusation when one is drafted", () => {
+test("a row shows its accusation when one is drafted, and no reason line beside the tags", () => {
   const withReason = { ...card, reason: "Account exec · Jan pay 24×", amount: "194212" };
   const html = renderToStaticMarkup(
     <MemoryRouter>
@@ -75,10 +75,7 @@ test("every row says in one line why the person is there, and shows their accusa
       />
     </MemoryRouter>,
   );
-  expect(html).toContain("Account exec · Jan pay 24× · $194,212 at stake");
+  // The warning-sign tags (explained by the legend) say why the person is there; the case's reason is not repeated.
+  expect(html).not.toContain("Account exec · Jan pay 24×");
   expect(html).toContain("Accusation · proven");
-  // A reason that already names the money is kept as it is.
-  expect(reasonLine({ reason: "Finance manager · 82 unlisted payees · $1.6M", amount: "1600000" })).toBe(
-    "Finance manager · 82 unlisted payees · $1.6M",
-  );
 });
