@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { buildEvidence } from "../evidence/build.ts";
 import { readBundle } from "../evidence/index.ts";
 import { ALL_COMPONENTS_OFF, ALL_COMPONENTS_ON, createSwitchableInvestigator } from "./ablation.ts";
-import { DEFAULT_PROFILES, generateSyntheticCompany } from "./generator.ts";
+import { DEFAULT_PROFILES, generateSyntheticCompany, HARDENED_PROFILES } from "./generator.ts";
 import { evaluatePracticeReplay, evaluateSynthetic, PracticeCacheOracle } from "./oracle.ts";
 import { baselineV0Investigator, parsePolicyExpenseLimit } from "./runner.ts";
 import type { InvestigatorResult, VerifiedLabels } from "./types.ts";
@@ -287,11 +287,31 @@ test("switchable 5-component stack improves synthetic culprit recall dramaticall
     const onEval = evaluateSynthetic(wOn.profile, wOn.answerKey, onRes, wOn.oracle);
 
     expect(onEval.culpritsFound).toBeGreaterThan(offEval.culpritsFound);
-    expect(onEval.culpritsFound).toBeGreaterThanOrEqual(6);
-    expect(onEval.collusionCulpritsFound).toBeGreaterThanOrEqual(2);
+    expect(onEval.culpritsFound).toBe(9);
+    expect(onEval.collusionCulpritsFound).toBe(4);
+    expect(onEval.falseAccusations).toBe(0);
     expect(onEval.decoyAccusations).toBe(0);
   } finally {
     wOff.oracle.cleanup();
     wOn.oracle.cleanup();
   }
-});
+}, 15_000);
+
+test("switchable 5-component stack stays 100% accurate on hardened reworded-memo companies (11/11, 0 false accusations)", async () => {
+  const world = generateSyntheticCompany(HARDENED_PROFILES[0]!);
+  try {
+    const res = await createSwitchableInvestigator("all-5-hardened", ALL_COMPONENTS_ON).run(
+      world.freeRecords,
+      world.oracle,
+      25,
+    );
+    const ev = evaluateSynthetic(world.profile, world.answerKey, res, world.oracle);
+    expect(ev.culpritsFound).toBe(11);
+    expect(ev.falseAccusations).toBe(0);
+    expect(ev.decoyAccusations).toBe(0);
+    expect(ev.culpritPrecision).toBe(1);
+    expect(ev.entryPrecision).toBe(1);
+  } finally {
+    world.oracle.cleanup();
+  }
+}, 15_000);

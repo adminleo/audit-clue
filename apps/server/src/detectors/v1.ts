@@ -22,9 +22,12 @@
  *   - Returns structured findings: `{ personId, txId, reason, settlingDocument, patternId, weight, baseRate }`.
  *   - Runs both as ClickHouse SQL (`runDetectorsV1`) on `Db` and in-memory (`runDetectorsV1OnFree`) on `FreeRecords`.
  */
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { type Dataset, Lead, type PatternId } from "@audit-clue/contracts";
 import type { FreeRecords, LedgerLine } from "../benchmark/types.ts";
 import type { Db } from "../db.ts";
+import { inside } from "../safe-path.ts";
 import { canonicalLedger } from "./memo.ts";
 import { type SchemeFinding, schemeFirst } from "./scheme-first.ts";
 
@@ -79,6 +82,8 @@ export type DetectorV1Options = {
   /** Second-approval limit for expense claims (falls back to POL-EXP parsing, then 500). */
   expenseLimit?: number;
   fiscalYearEnd?: string;
+  /** Optional unpacked records folder for reading policy HTMLs when running against ClickHouse. */
+  recordsDir?: string;
 };
 
 const PERSON_ID_RE = /\((p-\d+)\)/;
@@ -113,7 +118,11 @@ function isAlteredInvoiceRef(a: string, b: string): boolean {
   if ((nb.startsWith(na) && nb.length - na.length <= 3) || (na.startsWith(nb) && na.length - nb.length <= 3)) {
     return true;
   }
-  return na.replace(/0+/g, "0") === nb.replace(/0+/g, "0");
+  if (na.replace(/0+/g, "0") === nb.replace(/0+/g, "0")) return true;
+  // Same numeric core (e.g. INV638074 vs IN638074 or A720787 vs A720787R), minimum 4 digits.
+  const da = na.replace(/[^0-9]/g, "");
+  const db = nb.replace(/[^0-9]/g, "");
+  return da.length >= 4 && da === db;
 }
 
 /** Parses POL-PROC three-way match threshold dynamically from policy HTML if present. */
@@ -249,9 +258,24 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
   const managerByPerson = new Map(free.staff.map((p) => [p.personId, p.managerId]));
   const hrPeople = free.staff.filter((p) => /hr/i.test(p.title) || /hr/i.test(p.department)).map((p) => p.personId);
   const supByName = new Map(free.suppliers.map((s) => [s.name, s]));
+  const sortedSupNames = free.suppliers.map((s) => s.name).sort((a, b) => b.length - a.length);
   const disclosedSups = new Set(free.disclosures.map((d) => d.supplier));
   const goodsLimit = opts.goodsThreeWayLimit ?? parseGoodsThreeWayLimit(free.policies, 25_000);
   const fyEnd = opts.fiscalYearEnd ?? free.fiscalYearEnd;
+
+  // Format-free entity extractors: match against free directories so reworded memos work identically.
+  const extractEmpNo = (memo: string): string | null =>
+    (memo.match(/\d{4,}/g) ?? []).find((t) => empToPerson.has(t)) ??
+    memo.match(/(?:employee|emp\s*#|SR)\s*(\d+)/i)?.[1] ??
+    null;
+  const extractSupName = (memo: string): string | null => {
+    const lower = memo.toLowerCase();
+    for (const name of sortedSupNames) {
+      if (lower.includes(name.toLowerCase())) return name;
+    }
+    return memo.match(/^(.+?)\s+inv\s+/i)?.[1]?.trim() ?? null;
+  };
+  const extractInvTokens = (memo: string): string[] => memo.match(/[A-Za-z0-9][\w/-]*\d[\w/-]*/g) ?? [];
 
   // Delegations map
   const delegs = new Map<string, Array<[string, string]>>();
@@ -315,16 +339,18 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       const expEmps = new Set<string>();
       for (const e of allEntries) {
         if (e.source !== "Expense Claims") continue;
-        const emp = e.memo.match(/employee\s+(\d+)/i)?.[1];
+        const emp = extractEmpNo(e.memo);
         if (emp) expEmps.add(emp);
       }
       const payByEmp = new Map<string, Array<{ date: string; amt: number; txId: string }>>();
       let earliestPay = "9999-99-99";
       for (const e of payEntries) {
         if (e.date < earliestPay) earliestPay = e.date;
-        const emp = e.memo.match(/employee\s+(\d+)/i)?.[1];
+        const emp = extractEmpNo(e.memo);
         if (!emp) continue;
-        const wage = e.lines.filter((l) => l.account.includes("WAGES") && l.debit > 0).reduce((s, l) => s + l.debit, 0);
+        const wage = e.lines
+          .filter((l) => /WAGES|SALAR/i.test(l.account) && l.debit > 0)
+          .reduce((s, l) => s + l.debit, 0);
         if (wage > 0) payByEmp.set(emp, [...(payByEmp.get(emp) ?? []), { date: e.date, amt: wage, txId: e.txId }]);
       }
       const hourlyPop: string[] = [];
@@ -394,21 +420,25 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
   const cdDateByKey = new Map<string, string>();
   for (const e of allEntries) {
     if (e.source !== "Cash Disbursements") continue;
-    const m = e.memo.match(/^AP pymt\s*-\s*(.+?)\s+inv\s+(\S+)/i);
-    if (!m) continue;
-    const k = `${m[1]!.trim()}|${m[2]!.trim()}`;
-    const prev = cdDateByKey.get(k);
-    if (!prev || e.date < prev) cdDateByKey.set(k, e.date);
+    const sup = extractSupName(e.memo);
+    if (!sup) continue;
+    for (const tok of extractInvTokens(e.memo)) {
+      const k = `${sup}|${tok}`;
+      const prev = cdDateByKey.get(k);
+      if (!prev || e.date < prev) cdDateByKey.set(k, e.date);
+    }
   }
   const apRecs: ApRec[] = [];
   for (const e of allEntries) {
     if (e.source !== "Accounts Payable" || reversedEntries.has(e.txId)) continue;
-    const apCr = e.lines.filter((l) => l.account.includes("AP 001") && l.credit > 0).reduce((s, l) => s + l.credit, 0);
+    if (/\b(reversal|void|credit note|correction)\b/i.test(e.memo)) continue;
+    const apCr = e.lines
+      .filter((l) => /AP 001|accounts payable/i.test(l.account) && l.credit > 0)
+      .reduce((s, l) => s + l.credit, 0);
     if (apCr <= 0) continue;
-    const m = e.memo.match(/^(.+?)\s+inv\s+(\S+)/i);
-    if (!m) continue;
-    const sup = m[1]!.trim();
-    const inv = m[2]!.trim();
+    const sup = extractSupName(e.memo);
+    const inv = e.docNo || e.memo.match(/\binv\s+(\S+)/i)?.[1] || "";
+    if (!sup || !inv) continue;
     const payDate = cdDateByKey.get(`${sup}|${inv}`) ?? null;
     const lag = payDate ? daysBetween(e.date, payDate) : null;
     apRecs.push({
@@ -458,6 +488,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       const flaggedSups = [...pairsBySup.entries()].filter(([, ps]) => ps.length >= 2);
       const base = flaggedSups.length / Math.max(supPop.length, 1);
       for (const [sup, pairs] of flaggedSups) {
+        pairs.sort((a, b) => a.gap - b.gap || b.second.amt - a.second.amt);
         const sample = pairs[0]!.second;
         const actor = sample.appr ?? sample.prep ?? free.staff[0]?.personId ?? "p-00001";
         findings.push({
@@ -485,9 +516,16 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
 
   // ---- 3. manual_wires ----
   if (isEnabled("manual_wires", switches)) {
-    const wireEntries = allEntries.filter((e) => e.source === "General" && /^WIRE-/i.test(e.docNo));
+    const wireEntries = allEntries.filter(
+      (e) =>
+        e.source === "General" &&
+        (/^WIRE-/i.test(e.docNo) ||
+          (e.lines.some((l) => /\bcash\b/i.test(l.account) && l.credit > 0) &&
+            !extractSupName(e.memo) &&
+            !/\b(revenue|tax|treasury|customs|irs)\b/i.test(e.memo))),
+    );
     if (!wireEntries.length) {
-      pushUnavailable("manual_wires", "no manual General ledger WIRE- entries present");
+      pushUnavailable("manual_wires", "no manual General ledger cash wire entries present");
     } else {
       const byPrepPayee = new Map<string, EntryAgg[]>();
       const wirePeerPop = new Set<string>(
@@ -502,10 +540,10 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         if (!e.preparerId) continue;
         wirePeerPop.add(e.preparerId);
         const payee = e.memo
-          .replace(/^Wire payment\s*-\s*/i, "")
-          .split(/\s+(?:retainer|fee|settlement|rent|dues)/i)[0]!
+          .replace(/^(?:Wire payment|Transfer|Payment)\s*[-:]\s*/i, "")
+          .split(/\s+(?:retainer|fee|settlement|rent|dues|per\b)/i)[0]!
           .trim();
-        if (disclosedSups.has(payee)) continue;
+        if (!payee || disclosedSups.has(payee)) continue;
         const k = `${e.preparerId}|${payee}`;
         byPrepPayee.set(k, [...(byPrepPayee.get(k) ?? []), e]);
       }
@@ -595,16 +633,18 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
   // ---- 5. revenue_cutoff_cn ----
   if (isEnabled("revenue_cutoff_cn", switches)) {
     const salesEntries = allEntries.filter(
-      (e) => e.source === "Sales" && e.lines.some((l) => /SERVICE REVENUE/i.test(l.account) && l.credit > 0),
+      (e) => e.source === "Sales" && e.lines.some((l) => /REVENUE/i.test(l.account) && l.credit > 0),
     );
+    const salesDocSet = new Set(salesEntries.map((e) => e.docNo).filter(Boolean));
     const shipDateByInv = new Map<string, string>();
     for (const e of allEntries) {
       if (e.source !== "Inventory") continue;
       if (!e.lines.some((l) => /COGS/i.test(l.account) && l.debit > 0)) continue;
-      const inv = e.memo.match(/for\s+(INV-\S+)/i)?.[1];
-      if (!inv) continue;
-      const prev = shipDateByInv.get(inv);
-      if (!prev || e.date < prev) shipDateByInv.set(inv, e.date);
+      for (const inv of extractInvTokens(e.memo)) {
+        if (!salesDocSet.has(inv)) continue;
+        const prev = shipDateByInv.get(inv);
+        if (!prev || e.date < prev) shipDateByInv.set(inv, e.date);
+      }
     }
     if (!salesEntries.length || !shipDateByInv.size) {
       pushUnavailable("revenue_cutoff_cn", "missing Sales revenue or Inventory COGS shipment records");
@@ -616,7 +656,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         // Flag entries billed on/before fiscalYearEnd that actually ship AFTER fiscalYearEnd!
         const crossesFy = e.date <= fyEnd && shipDate > fyEnd;
         if (!crossesFy) continue;
-        const actor = e.preparerId ?? empToPerson.get(e.memo.match(/SR\s+(\d+)/i)?.[1] ?? "") ?? null;
+        const actor = e.preparerId ?? empToPerson.get(extractEmpNo(e.memo) ?? "") ?? null;
         if (!actor) continue;
         earlyByActor.set(actor, [
           ...(earlyByActor.get(actor) ?? []),
@@ -734,6 +774,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
           }
           if (cluster.length >= 2 && sum > limit && !flaggedSups.has(sup)) {
             flaggedSups.add(sup);
+            const denseNear = cluster.filter((c) => c.amt >= limit * 0.85).length >= 3;
             findings.push({
               detectorId: "split_po",
               patternId: "P6",
@@ -743,7 +784,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
               reason: `${cluster.length} AP invoices to ${sup} within 7 days approved by ${a.appr} each below role limit USD ${limit} sum to USD ${sum.toFixed(2)}`,
               settlingDocument: "purchase_order + goods_receipt + approval_record",
               zipPaths: ["authority_matrix/all.csv", "policy/POL-PROC.html"],
-              weight: 0.65,
+              weight: denseNear ? 0.9 : 0.65,
               baseRate: round3(flaggedSups.size / Math.max(bySup.size, 1)),
             });
             break;
@@ -770,19 +811,29 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
     } else {
       const findings: DetectorFinding[] = [];
       for (const e of capEntries) {
-        const supName = e.memo.match(/^(.+?)\s+inv\s+/i)?.[1]?.trim();
+        const supName = extractSupName(e.memo);
         const isServiceSup = supName ? supByName.get(supName)?.category === "services" : false;
         const looksOpex = /repair|maintenance|cleaning|consulting|retainer|supplies|travel|subscription/i.test(e.memo);
-        if ((isServiceSup || looksOpex) && (e.preparerId || e.approverId)) {
+        const nearFy = Math.abs(daysBetween(e.date, fyEnd)) <= 30;
+        const selfWindowDressing =
+          e.source === "General" &&
+          nearFy &&
+          Boolean(e.preparerId) &&
+          e.preparerId === e.approverId &&
+          !isDelegated(e.preparerId!, e.date) &&
+          !e.lines.some((l) => /\b(cash|payable|ap 001)\b/i.test(l.account) && l.credit > 0);
+        if ((isServiceSup || looksOpex || selfWindowDressing) && (e.preparerId || e.approverId)) {
           findings.push({
             detectorId: "capitalized_opex",
-            patternId: "P11",
+            patternId: selfWindowDressing ? "P13" : "P11",
             personId: e.preparerId ?? e.approverId!,
             txId: e.txId,
-            reason: `Operating/service spend ("${e.memo}") capitalized to fixed-asset account (USD ${e.totalDebit.toFixed(2)})`,
-            settlingDocument: "supplier_invoice + approval_record + board_resolution",
+            reason: selfWindowDressing
+              ? `Self-approved year-end journal capitalizes expenses into fixed assets ("${e.memo}", USD ${e.totalDebit.toFixed(2)})`
+              : `Operating/service spend ("${e.memo}") capitalized to fixed-asset account (USD ${e.totalDebit.toFixed(2)})`,
+            settlingDocument: "journal_voucher + entry_change_history + approval_record",
             zipPaths: ["policy/POL-DOA.html"],
-            weight: 0.78,
+            weight: selfWindowDressing ? 0.92 : 0.78,
             baseRate: round3(1 / Math.max(capEntries.length, 1)),
           });
         }
@@ -1023,7 +1074,7 @@ export async function runDetectorsV1(
   results: DetectorRunResult[];
   leads: Lead[];
 }> {
-  const free = await freeRecordsFromDb(ds, db, opts.fiscalYearEnd);
+  const free = await freeRecordsFromDb(ds, db, opts.fiscalYearEnd, opts.recordsDir);
   if (!free) {
     const unavailable: DetectorRunResult[] = DETECTOR_V1_IDS.filter((id) => isEnabled(id, opts.switches)).map((id) => ({
       detectorId: id,
@@ -1039,7 +1090,12 @@ export async function runDetectorsV1(
 }
 
 /** The ingested free records as `FreeRecords` (shared by the v1 rules and the peer anomaly model); null without a ledger. */
-export async function freeRecordsFromDb(ds: Dataset, db: Db, fiscalYearEnd?: string): Promise<FreeRecords | null> {
+export async function freeRecordsFromDb(
+  ds: Dataset,
+  db: Db,
+  fiscalYearEnd?: string,
+  recordsDir?: string,
+): Promise<FreeRecords | null> {
   if (!(await db.hasTable("ledger"))) return null;
   const ledgerRows = await db.rows<{
     tx_id: string;
@@ -1080,6 +1136,11 @@ export async function freeRecordsFromDb(ds: Dataset, db: Db, fiscalYearEnd?: str
         "SELECT supplier_id, name, category, city FROM suppliers",
       )
     : [];
+  const customers = (await db.hasTable("customers"))
+    ? await db.rows<{ customer_id: string; name: string; city: string }>(
+        "SELECT customer_id, name, city FROM customers",
+      )
+    : [];
   const authority = (await db.hasTable("authority"))
     ? await db.rows<{ role: string; title: string; approval_limit: string; scope: string }>(
         "SELECT role, title, approval_limit, scope FROM authority",
@@ -1099,11 +1160,22 @@ export async function freeRecordsFromDb(ds: Dataset, db: Db, fiscalYearEnd?: str
       )
     : [];
 
+  const policies: Record<string, string> = {};
+  if (recordsDir) {
+    const policyDir = join(recordsDir, "policy");
+    if (existsSync(policyDir)) {
+      for (const file of readdirSync(policyDir).sort()) {
+        if (!file.endsWith(".html") || /[\\/]/.test(file)) continue;
+        policies[`policy/${file}`] = readFileSync(inside(policyDir, file), "utf8");
+      }
+    }
+  }
+
   const minYear = ledgerRows.length
     ? ledgerRows.reduce((m, r) => (r.posting_date.slice(0, 4) < m ? r.posting_date.slice(0, 4) : m), "9999")
     : "2025";
 
-  const free: FreeRecords = {
+  return {
     companyName: ds,
     fiscalYearEnd: fiscalYearEnd ?? `${minYear}-12-31`,
     ledger: ledgerRows.map((r) => ({
@@ -1138,7 +1210,11 @@ export async function freeRecordsFromDb(ds: Dataset, db: Db, fiscalYearEnd?: str
       category: s.category === "services" ? "services" : "goods",
       city: s.city,
     })),
-    customers: [],
+    customers: customers.map((c) => ({
+      customerId: c.customer_id,
+      name: c.name,
+      city: c.city,
+    })),
     authority: authority.map((a) => ({
       role: a.role,
       title: a.title,
@@ -1161,9 +1237,8 @@ export async function freeRecordsFromDb(ds: Dataset, db: Db, fiscalYearEnd?: str
       nature: d.nature,
     })),
     itemMaster: [],
-    policies: {},
+    policies,
   };
-  return free;
 }
 
 /** Converts structured v1 detector findings into contract-valid `Lead` objects. */

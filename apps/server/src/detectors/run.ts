@@ -6,6 +6,7 @@ import type { FreeRecords } from "../benchmark/types.ts";
 import type { Config } from "../config.ts";
 import type { Db } from "../db.ts";
 import { inside } from "../safe-path.ts";
+import { computePairPMI, type WorkflowPair } from "../graph/analytics.ts";
 import { runPeerAnomalyDetection } from "./anomaly.ts";
 import { attributeLeads, type ReceivedDoc } from "./attribution.ts";
 import { readControls } from "./controls.ts";
@@ -14,7 +15,7 @@ import { runDetectors } from "./v0.ts";
 import { type DetectorV1Switches, findingsToLeads, freeRecordsFromDb, runDetectorsV1OnFree } from "./v1.ts";
 
 /** Which detector families run; every family and every v1 rule defaults to on. */
-export type DetectSwitches = { v0?: boolean; v1?: boolean | DetectorV1Switches; anomaly?: boolean };
+export type DetectSwitches = { v0?: boolean; v1?: boolean | DetectorV1Switches; anomaly?: boolean; graphPmi?: boolean };
 
 const round3 = (v: number) => Math.round(v * 1000) / 1000;
 
@@ -109,7 +110,7 @@ export function mergeLeads(leads: Lead[]): Lead[] {
     .sort((a, b) => b.suspicion_score - a.suspicion_score);
 }
 
-/** Every detector on the free data: v0 controls, the 13 switchable v1 rules and the peer anomaly model. */
+/** Every detector on the free data: v0 controls, the 13 switchable v1 rules, peer anomaly, and bipartite PMI. */
 export async function runAllDetectors(
   ds: Dataset,
   db: Db,
@@ -117,13 +118,65 @@ export async function runAllDetectors(
   switches: DetectSwitches = {},
 ): Promise<Lead[]> {
   const leads: Lead[] = switches.v0 === false ? [] : await runDetectors(ds, db, recordsDir);
-  const free = switches.v1 === false && switches.anomaly === false ? null : await freeRecordsFromDb(ds, db);
+  const controls = await readControls(recordsDir);
+  const fyEnd = controls.closes[0]?.day;
+  const needFree = switches.v1 !== false || switches.anomaly !== false || switches.graphPmi !== false;
+  const free = needFree ? await freeRecordsFromDb(ds, db, fyEnd, recordsDir) : null;
   if (free && switches.v1 !== false) {
-    const expenseLimit = (await readControls(recordsDir)).expense?.amount;
+    const expenseLimit = controls.expense?.amount;
     const sub = typeof switches.v1 === "object" ? switches.v1 : undefined;
-    leads.push(...findingsToLeads(ds, runDetectorsV1OnFree(free, { switches: sub, expenseLimit })));
+    leads.push(
+      ...findingsToLeads(ds, runDetectorsV1OnFree(free, { switches: sub, expenseLimit, fiscalYearEnd: fyEnd })),
+    );
   }
   if (free && switches.anomaly !== false) leads.push(...anomalyLeads(ds, free));
+  if (free && switches.graphPmi !== false && leads.length > 0) {
+    const riskyTx = new Set(leads.flatMap((l) => l.signals.flatMap((s) => s.tx_ids)));
+    const pairs: WorkflowPair[] = [];
+    const seenEntry = new Set<string>();
+    for (const l of free.ledger) {
+      if (seenEntry.has(l.entryNumber)) continue;
+      seenEntry.add(l.entryNumber);
+      if (l.preparerId && l.approverId && l.preparerId !== l.approverId) {
+        pairs.push({
+          leftId: l.preparerId,
+          rightId: l.approverId,
+          highRisk: riskyTx.has(l.entryNumber),
+          txId: l.entryNumber,
+        });
+      }
+    }
+    const pmiHits = computePairPMI(pairs, "preparer_approver", { minHighRiskCount: 2 }).filter((p) => p.pmi > 1.5);
+    for (const hit of pmiHits.slice(0, 3)) {
+      const score = round3(Math.min(1, 0.5 + hit.pmi * 0.08));
+      const summary = `High-risk pair with ${hit.rightId}: PMI=${hit.pmi}, lift=${hit.lift}× (${hit.highRiskCount} risky vs ${hit.normalCount} normal)`;
+      leads.push(
+        Lead.parse({
+          lead_id: `pmi-${hit.leftId}-${hit.rightId}`,
+          dataset: ds,
+          person_id: hit.leftId,
+          pattern_id: "PX",
+          hypothesis: summary,
+          signals: [
+            {
+              detector_id: "graph_pmi",
+              pattern_id: "PX",
+              summary,
+              tx_ids: hit.sampleTxIds.slice(0, 3),
+              weight: score,
+              base_rate: 0.05,
+            },
+          ],
+          suspicion_score: score,
+          candidate_tx: hit.sampleTxIds.slice(0, 2).map((tx_id) => ({
+            tx_id,
+            reason: `Check correspondence and approvals between ${hit.leftId} and ${hit.rightId} on this entry.`,
+            expected_value: score,
+          })),
+        }),
+      );
+    }
+  }
   return mergeLeads(free ? schemeFirstLeads(leads, free) : leads);
 }
 

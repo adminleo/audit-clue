@@ -613,7 +613,7 @@ export function makeInvestigator(
       const misstated = dressing.flatMap((lead) => {
         const txIds = lead.candidateTxIds.filter((t) => requested.has(t));
         const documentIds = [...txOfDoc].filter(([, txs]) => txIds.some((t) => txs.has(t))).map(([d]) => d);
-        if (!txIds.length || verdicts.some((v) => v.personId === lead.personId)) return [];
+        if (!txIds.length || proven.some((v) => v.personId === lead.personId)) return [];
         const verdict = checkProof(
           { person_id: lead.personId, transaction_ids: txIds, document_ids: documentIds, reasoning: "" },
           built,

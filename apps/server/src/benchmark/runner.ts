@@ -32,7 +32,7 @@ const PERSON_ID_RE = /\((p-\d+)\)/;
 /** Reads the company's POL-EXP second-approval threshold dynamically from free policy HTML. */
 export function parsePolicyExpenseLimit(policies: Record<string, string>, fallback = 500): number {
   const html = policies["policy/POL-EXP.html"] ?? "";
-  const m = html.match(/Second approval from[\s\S]{0,80}?USD\s*([\d,]+(?:\.\d+)?)/i);
+  const m = html.match(/Second approval[\s\S]{0,120}?(?:USD|EUR|GBP|[$€£])\s*([\d,]+(?:\.\d+)?)/i);
   if (!m) return fallback;
   const parsed = Number(m[1]!.replaceAll(",", ""));
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
@@ -71,35 +71,59 @@ export function runBaselineV0Detectors(free: FreeRecords): CandidateLead[] {
   const claimTotals = new Map<string, { empNo: string; amt: number; tx: string }>();
   for (const line of free.ledger) {
     if (line.source !== "Expense Claims" || line.debit <= 0) continue;
-    const empNo = line.memo.match(/employee\s+(\d+)/i)?.[1];
+    const empNo =
+      (line.memo.match(/\d{4,}/g) ?? []).find((t) => personByEmpNo.has(t)) ??
+      line.memo.match(/(?:employee|emp\s*#)\s*(\d+)/i)?.[1];
     if (!empNo) continue;
     const key = `${empNo}|${line.documentNumber}`;
     const cur = claimTotals.get(key) ?? { empNo, amt: 0, tx: line.entryNumber };
     cur.amt += line.debit;
     claimTotals.set(key, cur);
   }
-  const expByPerson = new Map<string, { n: number; nearTxs: string[] }>();
+  const expByPerson = new Map<string, { n: number; nearTxs: string[]; nonWholeNearTxs: string[] }>();
+  let totalClaims = 0;
+  let totalNonWholeNear = 0;
   for (const c of claimTotals.values()) {
     const pid = personByEmpNo.get(c.empNo);
     if (!pid) continue;
-    const st = expByPerson.get(pid) ?? { n: 0, nearTxs: [] };
+    const st = expByPerson.get(pid) ?? { n: 0, nearTxs: [], nonWholeNearTxs: [] };
     st.n += 1;
-    if (c.amt >= lo && c.amt < expLimit) st.nearTxs.push(c.tx);
+    totalClaims += 1;
+    if (c.amt >= lo && c.amt < expLimit) {
+      st.nearTxs.push(c.tx);
+      if (Math.round(c.amt * 100) % 100 !== 0) {
+        st.nonWholeNearTxs.push(c.tx);
+        totalNonWholeNear += 1;
+      }
+    }
     expByPerson.set(pid, st);
   }
+  const nonWholeBase = totalNonWholeNear / Math.max(totalClaims, 1);
+  const binomialZ = (k: number, n: number, p: number) =>
+    n > 0 && p > 0 && p < 1 ? (k - n * p) / Math.sqrt(n * p * (1 - p)) : 0;
   const expPop = [...expByPerson.entries()].filter(([, s]) => s.n >= 10).map(([p]) => p);
-  const expFlagged = new Set(expPop.filter((p) => expByPerson.get(p)!.nearTxs.length / expByPerson.get(p)!.n >= 0.25));
+  const expFlagged = new Set(
+    expPop.filter((p) => {
+      const s = expByPerson.get(p)!;
+      return (
+        s.nearTxs.length / s.n >= 0.25 ||
+        (s.nonWholeNearTxs.length >= 4 && binomialZ(s.nonWholeNearTxs.length, s.n, nonWholeBase) >= 3)
+      );
+    }),
+  );
   for (const pid of expFlagged) {
     const s = expByPerson.get(pid)!;
-    const weight = Math.min(1, (s.nearTxs.length / s.n) * 1.2);
+    const z = binomialZ(s.nonWholeNearTxs.length, s.n, nonWholeBase);
+    const weight = Math.min(1, Math.max((s.nearTxs.length / s.n) * 1.2, z / 10));
     const base = peerRate(expFlagged, expPop, titleByPerson, pid);
+    const sampleTxs = (s.nonWholeNearTxs.length ? s.nonWholeNearTxs : s.nearTxs).slice(0, 3);
     leads.push({
       leadId: `v0-exp-${pid}`,
       personId: pid,
       patternId: "P3",
       score: Math.round(weight * (1 - base) * 1000) / 1000,
-      reason: `${s.nearTxs.length}/${s.n} claims in [${lo.toFixed(0)}, ${expLimit})`,
-      candidateTxIds: s.nearTxs.slice(0, 3),
+      reason: `${s.nearTxs.length}/${s.n} claims in [${lo.toFixed(0)}, ${expLimit}) (${s.nonWholeNearTxs.length} non-whole, z=${z.toFixed(1)})`,
+      candidateTxIds: sampleTxs,
     });
   }
 
@@ -257,6 +281,7 @@ export const baselineV0Investigator: Investigator = {
 
 const DECISIVE_INVARIANT_FIELDS = new Set([
   "change_history.forged_approval",
+  "change_history.self_approval",
   "payee_setup.keyed_address",
   "account_holder.holder_address",
   "claim_form.line",
@@ -282,7 +307,7 @@ export function buildAccusationsFromEvidence(leads: CandidateLead[], evidence: E
 
   const byPerson = new Map<string, EvidenceItem[]>();
   for (const item of evidence) {
-    if (!item.person_id || ghostTargetIds.has(item.person_id)) continue;
+    if (!item.person_id || !/^p-\d{5}$/.test(item.person_id) || ghostTargetIds.has(item.person_id)) continue;
     byPerson.set(item.person_id, [...(byPerson.get(item.person_id) ?? []), item]);
   }
   const leadByPerson = new Map<string, CandidateLead>();
