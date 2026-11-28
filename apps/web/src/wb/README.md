@@ -48,16 +48,16 @@ Open **Admin → Evaluation** to see the same category colours on the challenge 
 
 ## Files
 
-| File                                                                                 | What                                                                                                                                |
-| ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `Shell.tsx`                                                                          | Header (three tabs, dataset badge, requests pill, user menu), providers, floating drawer, toast.                                    |
-| `CasesScreen.tsx`                                                                    | `/app/cases` overview and `/app/cases/:id` case page (breadcrumbs, previous/next, case file, docked evidence, Found by, Your call). |
-| `ChatScreen.tsx`                                                                     | `/app/chat`: the guide. Case intros, story, Gemini questions. Explains and navigates only.                                          |
-| `guide.tsx`                                                                          | Shared: `storySteps()`, `StoryView` (story in the case page), `caseEvidencePack()` + `download()`, `sourceOf()`.                    |
-| `drawer.tsx`                                                                         | Evidence drawer: `open(source_id)`, docked or floating, "How this was computed".                                                    |
-| `data.tsx`                                                                           | `useWb` (GET, refetch on every decision), `useDecide` / `useUndo` (logged decisions with undo toast).                               |
-| `ui.tsx`, `format.ts`                                                                | Labels (`STATE_LABEL`, `STRENGTH_LABEL`), chips, buttons, dialogs, number formats.                                                  |
-| `IntakeScreen`, `RulesScreen`, `RequestsScreen`, `ReportScreen`, `AccusationsScreen` | Workflow screens behind the user menu.                                                                                              |
+| File                                                                                  | What                                                                                                                                |
+| ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `Shell.tsx`                                                                           | Header (three tabs, dataset badge, requests pill, user menu), providers, floating drawer, toast.                                    |
+| `CasesScreen.tsx`                                                                     | `/app/cases` overview and `/app/cases/:id` case page (breadcrumbs, previous/next, case file, docked evidence, Found by, Your call). |
+| ~~`ChatScreen.tsx`~~ (removed)                                                        | `/app/chat`: the guide. Case intros, story, Gemini questions. Explains and navigates only.                                          |
+| `guide.tsx`                                                                           | Shared: `storySteps()`, `StoryView` (story in the case page), `caseEvidencePack()` + `download()`, `sourceOf()`.                    |
+| `drawer.tsx`                                                                          | Evidence drawer: `open(source_id)`, docked or floating, "How this was computed".                                                    |
+| `data.tsx`                                                                            | `useWb` (GET, refetch on every decision), `useDecide` / `useUndo` (logged decisions with undo toast).                               |
+| `ui.tsx`, `format.ts`                                                                 | Labels (`STATE_LABEL`, `STRENGTH_LABEL`), chips, buttons, dialogs, number formats.                                                  |
+| `IntakeScreen`, `RulesScreen`, `RequestsScreen`, `AccusationsScreen` (Report removed) | Workflow screens behind the user menu.                                                                                              |
 
 ## Rules (keep them)
 

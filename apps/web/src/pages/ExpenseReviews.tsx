@@ -107,7 +107,7 @@ function CaseDetail({ review: r }: { review: Review }) {
         documentLabels={{ [r.claim_doc_id]: "Claim form", [r.receipt_doc_id]: "Merchant receipt" }}
       />
       <p className="mt-5 text-[14px]">
-        <Link to={`/app/report/accusations/${encodeURIComponent(r.draft.draft_id)}`} className="font-medium">
+        <Link to={`/app/accusations/${encodeURIComponent(r.draft.draft_id)}`} className="font-medium">
           Next: the accusation and Freigeben →
         </Link>
       </p>
