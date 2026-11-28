@@ -1,0 +1,104 @@
+/** /api/llm/* routes. Registered in api/app.ts behind the session guard; 503 when GEMINI_API_KEY is missing. */
+import { z } from "zod";
+import type { Config } from "../config.ts";
+import type { Db } from "../db.ts";
+import { entries, personCase } from "../graph/index.ts";
+import type { PbcClient } from "../pbc/client.ts";
+import { nextRequest } from "../planner/index.ts";
+import type { Store } from "../store.ts";
+import { ask, AskBody, explainNextStep } from "./guide.ts";
+import { chdbLog, type LlmLog, loggedModel } from "./log.ts";
+import { geminiModel, type LlmConfig, LlmError, loadLlmConfig, type Model } from "./model.ts";
+import { buildTools, type ToolDeps } from "./tools.ts";
+
+export type LlmCtx = {
+  cfg: Config;
+  db: Db;
+  store: Store;
+  pbc: Pick<PbcClient, "requestedIds" | "cached">;
+  /** Received document IDs per transaction (from the PBC cache). */
+  docIds: (txId: string) => string[];
+};
+
+export type LlmRouteOptions = {
+  llm?: LlmConfig;
+  /** Injected in tests; defaults to Gemini over fetch. */
+  model?: Model;
+  log?: (ctx: LlmCtx) => LlmLog;
+};
+
+export function toolDeps(ctx: LlmCtx): ToolDeps {
+  const requested = ctx.pbc.requestedIds();
+  const done = (t: string) => requested.has(t) || ctx.pbc.cached(t) !== null;
+  return {
+    leads: () => ctx.store.leads(),
+    person: async (personId) => {
+      const found = await personCase(ctx.db, personId, ctx.docIds);
+      return found && { ...found, leads: ctx.store.leads().filter((l) => l.person_id === personId) };
+    },
+    entry: async (txId) => (await entries(ctx.db, [txId], ctx.docIds))[0] ?? null,
+    evidence: () => ctx.store.evidence(),
+    plannerNext: (leadId) =>
+      nextRequest(
+        ctx.store.leads().filter((l) => !leadId || l.lead_id === leadId),
+        done,
+      ),
+    // graphPath / sharedNodes: add here once graph/ exports them (WS-G).
+  };
+}
+
+const NextStepBody = z.object({ lead_id: z.string().optional() }).default({});
+
+const fail = (status: number, error: string) => Response.json({ error }, { status });
+
+export function llmRoutes(resolve: (req: Request) => Promise<LlmCtx>, opts: LlmRouteOptions = {}) {
+  const llm = opts.llm ?? loadLlmConfig();
+  const enabled = Boolean(opts.model ?? llm.apiKey);
+  const base = enabled ? (opts.model ?? geminiModel(llm)) : null;
+  const logFor = opts.log ?? ((ctx: LlmCtx) => chdbLog(ctx.db));
+
+  /** Runs `fn` with a logged model; maps model failures to a clear 502. */
+  async function withModel(req: Request, leadId: string | null, fn: (model: Model, ctx: LlmCtx) => Promise<unknown>) {
+    if (!base) return fail(503, "Gemini is not configured (GEMINI_API_KEY is empty)");
+    const ctx = await resolve(req);
+    const model = loggedModel(
+      base,
+      logFor(ctx),
+      { dataset: ctx.cfg.dataset, purpose: "reasoning", lead_id: leadId },
+      llm.apiKey,
+    );
+    try {
+      return Response.json(await fn(model, ctx));
+    } catch (err) {
+      if (err instanceof LlmError) return fail(502, `Gemini call failed: ${err.message}`);
+      throw err;
+    }
+  }
+
+  return {
+    "/api/llm/status": () => Response.json({ enabled, model: enabled ? llm.modelReason : null }),
+
+    "/api/llm/next-step": {
+      POST: async (req: Request) => {
+        const { lead_id } = NextStepBody.parse(await req.json().catch(() => ({})));
+        return withModel(req, lead_id ?? null, async (model, ctx) => {
+          const deps = toolDeps(ctx);
+          const next = deps.plannerNext(lead_id);
+          // Nothing to explain: no model call, no tokens.
+          if (!next) return { next: null };
+          const lead = deps.leads().find((l) => l.lead_id === next.lead_id) ?? null;
+          return { next: await explainNextStep(model, llm.modelReason, next, lead) };
+        });
+      },
+    },
+
+    "/api/llm/ask": {
+      POST: async (req: Request) => {
+        const body = AskBody.parse(await req.json());
+        return withModel(req, null, (model, ctx) =>
+          ask(model, llm.modelReason, buildTools(toolDeps(ctx)), body.question, body.person_id),
+        );
+      },
+    },
+  };
+}

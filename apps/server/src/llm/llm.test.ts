@@ -1,0 +1,166 @@
+import { expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type EvidenceItem, Lead, type LlmCall } from "@audit-clue/contracts";
+import { loadConfig } from "../config.ts";
+import { openDb } from "../db.ts";
+import { ask, explainNextStep } from "./guide.ts";
+import { type GenerateRequest, geminiModel, loadLlmConfig, type Model, type Part } from "./model.ts";
+import { llmRoutes, type LlmCtx } from "./routes.ts";
+import { buildTools, READ_ONLY_TOOLS, type ToolDeps } from "./tools.ts";
+
+const TX = "GJ-2025-0000001";
+const TX2 = "GJ-2025-0000002";
+
+const lead = Lead.parse({
+  lead_id: "L-1",
+  dataset: "practice",
+  person_id: "p-00001",
+  pattern_id: "P1",
+  hypothesis: "Keys invoices for a supplier that shares her bank account.",
+  suspicion_score: 0.8,
+  candidate_tx: [{ tx_id: TX, reason: "invoice to the shared-account supplier", expected_value: 0.9 }],
+});
+
+const evidence: EvidenceItem = {
+  evidence_id: "E-1",
+  dataset: "practice",
+  lead_id: "L-1",
+  person_id: "p-00001",
+  source: "pbc",
+  document_id: "D-1",
+  zip_path: null,
+  tx_id: TX,
+  field: "invoice.bank_account",
+  extracted_value: "DE00 1234",
+  compared_to: null,
+  stance: "supports",
+  quote: "Please pay to IBAN DE00 1234 5678 by 30 June",
+  extractor: "rule",
+  confidence: 1,
+  page: 1,
+};
+
+const deps: ToolDeps = {
+  leads: () => [lead],
+  person: async () => null,
+  entry: async () => null,
+  evidence: () => [evidence],
+  plannerNext: () => ({
+    tx_ids: [TX],
+    lead_id: "L-1",
+    reason: "invoice to the shared-account supplier",
+    expected_value: 0.9,
+    units: 1,
+  }),
+};
+
+/** A scripted fake model: returns the next canned parts per call and records requests. */
+function scripted(...turns: Part[][]) {
+  const requests: GenerateRequest[] = [];
+  const model: Model = async (req) => {
+    requests.push(req);
+    const parts = turns.shift();
+    if (!parts) throw new Error("no more turns");
+    return { parts, inputTokens: 10, outputTokens: 5 };
+  };
+  return { model, requests };
+}
+
+const json = (v: unknown): Part[] => [{ text: JSON.stringify(v) }];
+
+test("tool list is read-only: no write, request or accuse tools", () => {
+  const all = buildTools({ ...deps, graphPath: async () => null, sharedNodes: async () => ({ nodes: [], edges: [] }) });
+  const names = all.map((t) => t.name);
+  expect(names.every((n) => (READ_ONLY_TOOLS as readonly string[]).includes(n))).toBe(true);
+  for (const n of names) expect(n).not.toMatch(/pbc|accuse|approve|send|write|create|update|delete|request_doc/i);
+  expect(buildTools(deps).map((t) => t.name)).not.toContain("get_graph_path");
+});
+
+test("ask drops unsourced sentences and sources not seen in tool results", async () => {
+  const { model, requests } = scripted(
+    [{ functionCall: { name: "get_evidence", args: { lead_id: "L-1" } } }],
+    [{ text: "done" }],
+    json({
+      sentences: [
+        {
+          text: "The invoice names IBAN DE00 1234.",
+          sources: [{ document_id: "D-1", quote: "pay to IBAN DE00 1234" }],
+        },
+        { text: "The entry is in the ledger.", sources: [{ tx_id: TX }] },
+        { text: "She is clearly guilty.", sources: [] },
+        { text: "Another entry exists.", sources: [{ tx_id: TX2 }] },
+        { text: "Invented quote.", sources: [{ document_id: "D-1", quote: "transfer to Cayman islands" }] },
+      ],
+    }),
+  );
+  const answer = await ask(model, "m", buildTools(deps), "Which bank account is on the invoice?");
+  expect(answer.sentences.map((s) => s.text)).toEqual([
+    "The invoice names IBAN DE00 1234.",
+    "The entry is in the ledger.",
+  ]);
+  expect(answer.dropped).toBe(3);
+  expect(answer.tools_used).toEqual(["get_evidence"]);
+  expect(requests[0]?.tools?.map((t) => t.name)).toEqual(buildTools(deps).map((t) => t.name));
+  // The final formatting call has no tools, only the structured-output schema.
+  expect(requests.at(-1)?.tools).toBeUndefined();
+  expect(requests.at(-1)?.responseJsonSchema).toBeDefined();
+});
+
+test("next step: planner fields pass through unchanged, Gemini only words it", async () => {
+  const { model } = scripted(json({ title: "Request the invoice", why: "It shows who gets paid.", cost_units: 99 }));
+  const next = deps.plannerNext();
+  if (!next) throw new Error("planner");
+  const step = await explainNextStep(model, "m", next, lead);
+  expect(step).toEqual({
+    title: "Request the invoice",
+    why: "It shows who gets paid.",
+    cost_units: 1,
+    primary_action: { kind: "request_documents", tx_ids: [TX], lead_id: "L-1", reason: next.reason },
+  });
+});
+
+test("a failed call is logged and returns a clear error; the key never reaches the log", async () => {
+  const root = mkdtempSync(join(tmpdir(), "llm-"));
+  const cfg = loadConfig("practice", {}, root);
+  const db = await openDb(cfg);
+  const key = "test-key-123";
+  const http = (async () =>
+    Response.json({ error: { message: `quota exceeded for ${key}` } }, { status: 429 })) as unknown as typeof fetch;
+  const llm = loadLlmConfig({ GEMINI_API_KEY: key });
+  const ctx: LlmCtx = {
+    cfg,
+    db,
+    store: { leads: () => [lead], evidence: () => [] } as unknown as LlmCtx["store"],
+    pbc: { requestedIds: () => new Set<string>(), cached: () => null },
+    docIds: () => [],
+  };
+  const routes = llmRoutes(async () => ctx, { model: geminiModel(llm, http), llm });
+  const res = await routes["/api/llm/next-step"].POST(
+    new Request("http://t/api/llm/next-step", { method: "POST", body: JSON.stringify({ lead_id: "L-1" }) }),
+  );
+  expect(res.status).toBe(502);
+  const body = (await res.json()) as { error: string };
+  expect(body.error).toContain("HTTP 429");
+  expect(body.error).not.toContain(key);
+  const rows = await db.rows<LlmCall>("SELECT * FROM llm_calls");
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ ok: false, purpose: "reasoning", lead_id: "L-1", input_tokens: 0 });
+  expect(JSON.stringify(rows)).not.toContain(key);
+  db.close();
+});
+
+test("without a key the endpoints answer 503 and status says disabled", async () => {
+  const routes = llmRoutes(
+    async () => {
+      throw new Error("context must not be opened");
+    },
+    { llm: loadLlmConfig({}) },
+  );
+  expect(await routes["/api/llm/status"]().json()).toEqual({ enabled: false, model: null });
+  const res = await routes["/api/llm/ask"].POST(
+    new Request("http://t/api/llm/ask", { method: "POST", body: JSON.stringify({ question: "Who keyed TX?" }) }),
+  );
+  expect(res.status).toBe(503);
+});

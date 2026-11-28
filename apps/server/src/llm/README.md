@@ -1,0 +1,31 @@
+# llm/ — Gemini layer (WS-L)
+
+Gemini sits in the core path but never decides: the planner picks the next request, Gemini explains it; "ask the case" answers only from our own API data and code drops every sentence without a verified source.
+
+```bash
+bun test apps/server/src/llm        # mocked model, no network, no units
+# with GEMINI_API_KEY in .env, after `bun run dev` and login:
+curl -b cookies.txt -X POST localhost:8787/api/llm/next-step -d '{}'
+curl -b cookies.txt -X POST localhost:8787/api/llm/ask -d '{"question":"Who approved GJ-2025-0000001?","person_id":"p-00001"}'
+```
+
+| Route                     | Body                     | Response                                                                                               |
+| ------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------ |
+| `GET /api/llm/status`     | –                        | `{enabled, model}` (UI hides the features when `enabled` is false)                                     |
+| `POST /api/llm/next-step` | `{lead_id?}`             | `{next: null}` or `{next: {title, why, cost_units, primary_action: {kind, tx_ids, lead_id, reason}}}`  |
+| `POST /api/llm/ask`       | `{question, person_id?}` | `{sentences: [{text, sources: [{tx_id} \| {document_id, quote} \| {zip_path}]}], dropped, tools_used}` |
+
+- No key → 503; Gemini error/timeout → 502 with the reason. All routes sit behind the session guard.
+- `next-step`: `tx_ids`, `cost_units`, `reason` come unchanged from `planner/nextRequest`; Gemini only writes `title` and `why`. No candidate → no model call.
+- `ask`: tool loop (≤ 6 rounds) over read-only tools, then one structured-output call. A source counts only if it appeared in a tool result of that question (tx_id seen, zip_path seen, quote verbatim in an object carrying that document_id).
+- Tools (`tools.ts`): `list_leads, get_person, get_entry, get_evidence, planner_next`; `get_graph_path` and `get_shared_nodes` switch on when `toolDeps()` in `routes.ts` gets `graphPath` / `sharedNodes` from graph/ (WS-G). `buildTools` refuses any name outside `READ_ONLY_TOOLS`; no dependency can reach `/pbc` or `/accuse`.
+- Every call → chDB `llm_calls` (`purpose: "reasoning"`, tokens, latency, ok/error). Never prompts, never the key (scrubbed from error text too).
+- Env: `GEMINI_API_KEY`, `GEMINI_MODEL_REASON` (default `gemini-2.5-flash`), `GEMINI_TIMEOUT_MS` (default 30000). Plain `fetch` on `generativelanguage.googleapis.com/v1beta`, no SDK dependency.
+
+## UI components (mounting is the UI workstream's call)
+
+- `apps/web/src/components/NextStepCard.tsx` — `<NextStepCard leadId?: string onRequested?: (r: PbcLogEntry) => void />`. One primary button; the auditor's click sends the planner's request via `POST /api/pbc` (PbcClient: cache, budget, dry-run). Renders nothing when Gemini is off. Fits the lead board or the top of the case file.
+- `apps/web/src/components/AskPanel.tsx` — `<AskPanel personId?: string />`. Question box; each sentence with its sources as links (`/app/entry/:tx`, `/app/doc/:id`, `/app/zip/*`). Renders nothing when Gemini is off. Fits the case file (`PersonCaseFile`, pass `person.person_id`).
+- Also exported: `useLlmEnabled()` and the `LlmStatus` schema from `NextStepCard.tsx`.
+
+Open: the `/api/llm/*` response shapes live locally in `guide.ts` and the two components; moving them into `packages/contracts` is a lead decision. Streaming for `ask` is not done (sentences are filtered after the full answer).
