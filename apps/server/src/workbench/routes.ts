@@ -78,6 +78,9 @@ export function workbenchRoutes(
     "/api/wb/rules": async (req: Req) => json(await (await bench(req)).rulebook()),
     "/api/wb/people": async (req: Req) => json(await (await bench(req)).people(query(req, "q"))),
     "/api/wb/people/:person_id": async (req: Req) => json(await (await bench(req)).person(req.params.person_id ?? "")),
+    // Who is around a case (processors, people who could have acted) and who requested or approved, read-only.
+    "/api/wb/people/:person_id/around": async (req: Req) =>
+      json(await (await bench(req)).around(req.params.person_id ?? "")),
 
     "/api/wb/tests": async (req: Req) => json(await (await bench(req)).tests()),
     // Red flags asked for in plain words; they wait for a detector (see apps/server/src/detectors/README.md).

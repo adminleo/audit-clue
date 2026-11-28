@@ -1,10 +1,11 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { useSearchParams } from "react-router";
 import { ConfigResponse, SyntheticDataset, SyntheticEvaluation } from "@audit-clue/contracts";
 import { useApi } from "../api.ts";
 import { n, when } from "./format.ts";
 import { ProofScorecard } from "./ProofScorecard.tsx";
-import { ExplanationTag } from "./tags.tsx";
+import { AnalystColumnLabels } from "./AnalystPersonRow.tsx";
+import { SyntheticRow, syntheticOrder } from "./SyntheticCase.tsx";
 import { ErrorLine, PageWorking } from "./ui.tsx";
 
 const catalog = SyntheticDataset.array();
@@ -84,68 +85,6 @@ export function AnalystDatasets({ children }: { children: (dataset: string | und
   );
 }
 
-type ResultPerson = SyntheticEvaluation["people"][number];
-
-function PersonResult({ person }: { person: ResultPerson }) {
-  const verdict = person.false_positive
-    ? "Incorrect attribution"
-    : person.proven
-      ? "Proven"
-      : person.planted
-        ? "Missed at proof stage"
-        : "Flagged for review";
-  const verdictStyle =
-    verdict === "Proven" ? "border-checked bg-checked-soft text-checked" : "border-open bg-open-soft text-open";
-  return (
-    <details className="group border-b border-line py-3">
-      <summary className="cursor-pointer text-[15px]">
-        <span className="font-semibold">{person.name}</span>
-        <span className="ml-2 text-sm text-muted">{person.title}</span>
-        <span className="mt-1.5 flex flex-wrap gap-1.5 pl-4">
-          <span className={`rounded border px-2 py-0.5 text-xs font-semibold ${verdictStyle}`}>{verdict}</span>
-          {person.tags.map((tag) => (
-            <ExplanationTag key={tag} label={tag} />
-          ))}
-        </span>
-      </summary>
-      <div className="mt-3 space-y-3 pl-4 text-sm text-ink-2">
-        {person.schemes.length > 0 && (
-          <div>
-            <p className="font-semibold">What was planted</p>
-            {person.schemes.map((reason) => (
-              <p key={reason}>{reason}</p>
-            ))}
-          </div>
-        )}
-        <div>
-          <p className="font-semibold">What the investigator found</p>
-          {person.findings.length > 0 ? (
-            <ul className="list-disc space-y-1 pl-5">
-              {person.findings.map((reason) => (
-                <li key={reason}>{reason}</li>
-              ))}
-            </ul>
-          ) : (
-            <p>
-              {person.detected ? "A lead named this person." : "The investigator found no lead naming this person."}
-            </p>
-          )}
-        </div>
-        {person.cited_entries.length > 0 && (
-          <p>
-            <strong>Cited entries</strong> · {person.cited_entries.join(", ")}
-          </p>
-        )}
-        {person.document_ids.length > 0 && (
-          <p className="break-words">
-            <strong>Supporting documents</strong> · {person.document_ids.join(", ")}
-          </p>
-        )}
-      </div>
-    </details>
-  );
-}
-
 function BenchmarkResults({ company }: { company: SyntheticDataset }) {
   const path = `/api/benchmarks/synthetic/${encodeURIComponent(company.id)}`;
   const { data, error } = useApi(path, SyntheticEvaluation);
@@ -175,8 +114,8 @@ function BenchmarkResults({ company }: { company: SyntheticDataset }) {
 
 function BenchmarkReport({ data }: { data: SyntheticEvaluation }) {
   const { metrics, people, staff_count, ledger_lines, budget } = data;
-  const scored = people.filter((p) => p.planted || p.false_positive);
-  const otherLeads = people.filter((p) => p.detected && !p.planted && !p.false_positive);
+  const { scored, others: otherLeads } = syntheticOrder(people);
+  const [showOthers, setShowOthers] = useState(false);
   return (
     <>
       <p className="mt-1 text-sm text-muted">
@@ -195,18 +134,31 @@ function BenchmarkReport({ data }: { data: SyntheticEvaluation }) {
         needs documentary proof naming the person and a cited entry from their planted scheme.
       </p>
       <h3 className="text-base font-semibold">Results by person</h3>
-      {scored.map((person) => (
-        <PersonResult key={person.person_id} person={person} />
-      ))}
+      <div className="mt-2 border-t border-line">
+        <AnalystColumnLabels />
+        {scored.map((person) => (
+          <SyntheticRow key={person.person_id} company={data.dataset.id} person={person} />
+        ))}
+      </div>
       {otherLeads.length > 0 && (
-        <details className="mt-5">
-          <summary className="cursor-pointer text-sm font-medium text-accent">
-            Other people flagged for review ({n(otherLeads.length)})
-          </summary>
-          {otherLeads.map((person) => (
-            <PersonResult key={person.person_id} person={person} />
-          ))}
-        </details>
+        <section className="mt-6" aria-label="Also flagged">
+          <button
+            type="button"
+            aria-expanded={showOthers}
+            onClick={() => setShowOthers((v) => !v)}
+            className="px-4 text-[13px] font-medium text-accent hover:underline"
+          >
+            {showOthers ? "Hide" : "Show"} the other {n(otherLeads.length)} flagged{" "}
+            {otherLeads.length === 1 ? "person" : "people"}
+          </button>
+          {showOthers && (
+            <div className="mt-2 border-t border-line opacity-80">
+              {otherLeads.map((person) => (
+                <SyntheticRow key={person.person_id} company={data.dataset.id} person={person} />
+              ))}
+            </div>
+          )}
+        </section>
       )}
     </>
   );

@@ -20,9 +20,10 @@ import { MOVE, Reveal, rowExit } from "../motion.tsx";
 import { useWb } from "./data.tsx";
 import { DrawerContent, useDrawer } from "./drawer.tsx";
 import { AuditReplay } from "./replay.tsx";
-import { AccusationsLine, CaseAccusation, useAccusationStates } from "./CaseAccusation.tsx";
+import { AccusationsLine, CaseAccusation, CaseAround, useAccusationStates } from "./CaseAccusation.tsx";
 import { caseShown, leaveCase } from "./morph.ts";
 import { AnalystDatasets } from "./AnalystDatasets.tsx";
+import { parseSyntheticCaseId, SyntheticCase } from "./SyntheticCase.tsx";
 import { PracticeEvaluation } from "./PracticeEvaluation.tsx";
 import { analystPeople, type AnalystPerson } from "./analyst-people.ts";
 import { AnalystColumnLabels, AnalystPersonRow } from "./AnalystPersonRow.tsx";
@@ -270,6 +271,9 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
             {i >= 0 && <AuditReplay caseId={caseId} />}
             <div className={i >= 0 ? "mt-10" : ""}>
               <CaseAccusation personId={personId} />
+              <div className="mt-6">
+                <CaseAround personId={personId} />
+              </div>
             </div>
           </div>
         </div>
@@ -295,6 +299,8 @@ function LiveCaseDetail({ caseId }: { caseId: string }) {
 
 export function CasesScreen() {
   const { caseId } = useParams();
+  // A synthetic company's person opens the same kind of case card (x-<company>~<person>).
+  if (caseId && parseSyntheticCaseId(caseId)) return <SyntheticCase key={caseId} caseId={caseId} />;
   if (caseId) return <LiveCaseDetail caseId={caseId} />;
   return <AnalystDatasets>{(dataset) => <CasesOverview dataset={dataset} />}</AnalystDatasets>;
 }
