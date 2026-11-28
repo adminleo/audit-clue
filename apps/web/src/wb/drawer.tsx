@@ -261,6 +261,9 @@ function KeyRows({ rows }: { rows: WbRows }) {
   );
 }
 
+/** Source views read this page session: a source seen before shows at once while it is read again. */
+const seenSources = new Map<string, WbSourceView>();
+
 /**
  * The source as its original, nothing else: a document as itself (PDF pages, the HTML page, a CSV sheet), a ledger
  * entry as the documents received for it and its lines, a set of lines (what a red flag hit, a payroll history) as
@@ -269,8 +272,11 @@ function KeyRows({ rows }: { rows: WbRows }) {
 function SourceBody({ id }: { id: string }) {
   const { push } = useDrawer();
   const state = useWb(`/api/wb/source?id=${encodeURIComponent(id)}`, WbSourceView);
-  const v = state.data?.source_id === id ? state.data : undefined;
-  if (state.error) return <p className="mt-6 text-[13px] text-ink-2">Could not read this source: {state.error}</p>;
+  const fresh = state.data?.source_id === id ? state.data : undefined;
+  if (fresh) seenSources.set(id, fresh);
+  const v = fresh ?? seenSources.get(id);
+  if (state.error && !v)
+    return <p className="mt-6 text-[13px] text-ink-2">Could not read this source: {state.error}</p>;
   if (!v) return <p className="mt-6 text-[13px] text-muted">Reading {id.split(":")[0]} records…</p>;
   const pdf = !v.original ? v.passage?.pdf_url : null;
   const sheetName = `${v.title.replace(/^Source · /, "")} · ${v.scope}`;

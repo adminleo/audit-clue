@@ -80,10 +80,11 @@ export function AuditReplay({ caseId }: { caseId: string }) {
       title: `${flags.length || "No"} warning sign${flags.length === 1 ? "" : "s"} pointed at ${f.card.name}`,
       tone: "flag",
       body: flags.length ? (
+        // One row per sign: the sign on the left, its source chip in a right-aligned column.
         <ul className="mt-1 space-y-1">
           {flags.map((t) => (
-            <li key={t.test_id} className="flex flex-wrap items-baseline gap-x-2">
-              <span>{t.title}</span>
+            <li key={t.test_id} className="flex items-baseline justify-between gap-4">
+              <span className="min-w-0">{t.title}</span>
               <SourceChip source={t.source} />
             </li>
           ))}
