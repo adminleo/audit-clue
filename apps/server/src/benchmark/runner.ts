@@ -226,7 +226,7 @@ export const baselineV0Investigator: Investigator = {
         });
         continue;
       }
-      const { docs } = await readBundle(res.docs, { doclingUrl: null });
+      const { docs } = await readBundle(res.docs, { doclingUrl: null, roots: [oracle.documentRoot] });
       allDocs.push(...docs);
       const single = buildEvidence(docs, { dataset: "practice", directory });
       traces.push({

@@ -55,7 +55,8 @@ test("DoclingClient routes PDF files to sidecar and keeps CSV/HTML in-process", 
 
   const sidecarCalls: Array<{ path: string; mode: string }> = [];
   const mockFetch: FetchLike = async (_url, init) => {
-    const body = JSON.parse(String(init?.body ?? "{}")) as { path: string; mode: string };
+    if (typeof init?.body !== "string") throw new Error("Expected a JSON request body");
+    const body = JSON.parse(init.body) as { path: string; mode: string };
     sidecarCalls.push(body);
     return Response.json({
       text: "Invoice INV-194077 Payment terms 30 days USD 2,524.28",
