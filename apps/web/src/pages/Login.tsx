@@ -25,8 +25,11 @@ const post = (body: unknown): RequestInit => ({
 export function Login() {
   const navigate = useNavigate();
   const destination = useLocation().state?.returnTo;
-  const afterLogin =
-    typeof destination === "string" && /^\/(?:app|admin)(?:\/|\?|$)/.test(destination) ? destination : "/app";
+  const approved = useCallback(() => {
+    const path =
+      typeof destination === "string" && /^\/(?:app|admin)(?:\/|\?|$)/.test(destination) ? destination : "/app";
+    void navigate(path, { replace: true });
+  }, [destination, navigate]);
   const [step, setStep] = useState<Step>({ kind: "password" });
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -66,7 +69,6 @@ export function Login() {
     }
   }
 
-  const approved = useCallback(() => void navigate(afterLogin, { replace: true }), [navigate, afterLogin]);
   const restart = useCallback((message: string) => {
     setStep({ kind: "password" });
     setError(message);
