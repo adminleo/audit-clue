@@ -1,7 +1,7 @@
 /**
  * Component 1 — Independently switchable Deterministic ClickHouse Detectors (v1).
  *
- * Implements 10 generic forensic detectors beyond v0:
+ * Implements 13 generic forensic detectors beyond v0:
  *   1. ghost_payroll               — mid-year hourly hires with zero pay variance & zero expenses
  *   2. duplicate_ap_altered        — same (supplier, amount) within 3–30 d under altered invoice numbers (excl. reversals)
  *   3. manual_wires                — manual GL WIRE- journals to undisclosed single payees / self-approved outside delegation
@@ -12,6 +12,9 @@
  *   8. capitalized_opex            — operating/service spend booked directly to Fixed Asset / Building / Land accounts
  *   9. stock_count_outliers        — INVENTORY ADJ variance spikes > median + 2.5 * MAD vs. peers
  *  10. parent_line_splits          — non-reversal entries where line_id != parent_line_id
+ *  11. expense_near_limit          — many non-whole claims just under the expense policy's second-approval limit
+ *  12. payroll_peer_outlier        — pay far above the title median, or a mid-year hire with no other footprint
+ *  13. year_end_reclass            — self-approved year-end journals moving expense into assets, outside delegations
  *
  * Every detector:
  *   - Can be switched ON/OFF independently via `DetectorV1Switches`.
@@ -22,6 +25,7 @@
 import { type Dataset, Lead, type PatternId } from "@audit-clue/contracts";
 import type { FreeRecords, LedgerLine } from "../benchmark/types.ts";
 import type { Db } from "../db.ts";
+import { canonicalLedger } from "./memo.ts";
 
 export const DETECTOR_V1_IDS = [
   "ghost_payroll",
@@ -34,6 +38,9 @@ export const DETECTOR_V1_IDS = [
   "capitalized_opex",
   "stock_count_outliers",
   "parent_line_splits",
+  "expense_near_limit",
+  "payroll_peer_outlier",
+  "year_end_reclass",
 ] as const;
 
 export type DetectorV1Id = (typeof DETECTOR_V1_IDS)[number];
@@ -68,6 +75,8 @@ export type DetectorV1Options = {
   switches?: DetectorV1Switches;
   /** Optional policy-derived thresholds (fall back to policy HTML parsing or defaults). */
   goodsThreeWayLimit?: number;
+  /** Second-approval limit for expense claims (falls back to POL-EXP parsing, then 500). */
+  expenseLimit?: number;
   fiscalYearEnd?: string;
 };
 
@@ -115,7 +124,19 @@ export function parseGoodsThreeWayLimit(policies: Record<string, string>, fallba
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-/** Reference ClickHouse SQL templates for each of the 10 v1 detectors (all strictly read-only). */
+/** Expense second-approval limit from the expense policy HTML ("Second approval from … USD n"). */
+export function parseExpenseLimit(policies: Record<string, string>, fallback = 500): number {
+  const html = Object.entries(policies).find(([k]) => /POL-EXP/i.test(k))?.[1] ?? "";
+  const m = html.match(/Second approval from[\s\S]{0,80}?USD\s*([\d,]+(?:\.\d+)?)/i);
+  const parsed = Number(m?.[1]?.replaceAll(",", ""));
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+/** How many standard deviations `k` of `n` lies above a base rate `p` (binomial normal approximation). */
+const zScore = (k: number, n: number, p: number) =>
+  n && p > 0 && p < 1 ? (k - n * p) / Math.sqrt(n * p * (1 - p)) : 0;
+
+/** Reference ClickHouse SQL templates for each of the 13 v1 detectors (all strictly read-only). */
 export const DETECTOR_SQL_TEMPLATES: Record<DetectorV1Id, string> = {
   ghost_payroll: `WITH pay AS (
     SELECT extract(memo, 'employee ([0-9]+)') AS emp, count() AS n, min(posting_date) AS first_d,
@@ -190,6 +211,23 @@ export const DETECTOR_SQL_TEMPLATES: Record<DetectorV1Id, string> = {
   parent_line_splits: `SELECT tx_id, min(posting_date) AS dt, any(source) AS source, any(memo) AS memo,
     any(preparer_id) AS prep, any(approver_id) AS appr, countIf(line_id != parent_line_id) AS split_lines
   FROM ledger GROUP BY tx_id HAVING split_lines > 0`,
+
+  expense_near_limit: `SELECT extract(memo, 'employee ([0-9]+)') AS emp, count() AS claims,
+    countIf(amt >= 0.9 * {limit:Float64} AND amt < {limit:Float64} AND round(amt * 100) % 100 != 0) AS near
+  FROM (SELECT tx_id, any(memo) AS memo, sum(toFloat64(debit)) AS amt FROM ledger
+        WHERE source = 'Expense Claims' GROUP BY tx_id)
+  GROUP BY emp`,
+
+  payroll_peer_outlier: `SELECT extract(memo, 'employee ([0-9]+)') AS emp, avg(amt) AS avg_pay, min(dt) AS first_pay
+  FROM (SELECT tx_id, min(posting_date) AS dt, any(memo) AS memo, sum(toFloat64(debit)) AS amt FROM ledger
+        WHERE source = 'Payroll' GROUP BY tx_id)
+  GROUP BY emp`,
+
+  year_end_reclass: `SELECT tx_id, min(posting_date) AS dt, any(preparer_id) AS prep, any(approver_id) AS appr,
+    groupArrayIf(account, debit > 0) AS dr, groupArrayIf(account, credit > 0) AS cr
+  FROM ledger GROUP BY tx_id
+  HAVING prep = appr AND abs(dateDiff('day', dt, toDate({fiscal_year_end:String}))) <= 30
+    AND arrayExists(a -> a ILIKE '%asset%', dr) AND NOT arrayExists(a -> a ILIKE '%cash%' OR a ILIKE '%payable%', cr)`,
 };
 
 function peerRate(flagged: Set<string>, pop: string[], titles: Map<string, string>, pid: string): number {
@@ -200,7 +238,9 @@ function peerRate(flagged: Set<string>, pop: string[], titles: Map<string, strin
 }
 
 /** Runs all enabled deterministic v1 detectors directly on in-memory `FreeRecords` (used by benchmark & tests). */
-export function runDetectorsV1OnFree(free: FreeRecords, opts: DetectorV1Options = {}): DetectorRunResult[] {
+export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Options = {}): DetectorRunResult[] {
+  // Memos in the one wording the rules below read, whatever wording the company uses.
+  const free: FreeRecords = { ...records, ledger: canonicalLedger(records) };
   const switches = opts.switches;
   const results: DetectorRunResult[] = [];
   const titles = new Map(free.staff.map((p) => [p.personId, p.title]));
@@ -829,6 +869,143 @@ export function runDetectorsV1OnFree(free: FreeRecords, opts: DetectorV1Options 
     }
   }
 
+  // ---- 11. expense_near_limit ----
+  if (isEnabled("expense_near_limit", switches)) {
+    const limit = opts.expenseLimit ?? parseExpenseLimit(free.policies, 500);
+    const claims = allEntries
+      .filter((e) => e.source === "Expense Claims")
+      .map((e) => ({ e, emp: e.memo.match(/employee\s+(\d+)/i)?.[1] ?? null, amt: e.totalDebit }))
+      .filter((c): c is { e: EntryAgg; emp: string; amt: number } => !!c.emp);
+    if (!claims.length) {
+      pushUnavailable("expense_near_limit", "no Expense Claims entries naming an employee");
+    } else {
+      // Whole amounts just under the limit are allowances; a fabricated claim is cut to the cent.
+      const near = (amt: number) => amt >= 0.9 * limit && amt < limit && Math.round(amt * 100) % 100 !== 0;
+      const base = claims.filter((c) => near(c.amt)).length / claims.length;
+      const byEmp = new Map<string, typeof claims>();
+      for (const c of claims) byEmp.set(c.emp, [...(byEmp.get(c.emp) ?? []), c]);
+      const findings: DetectorFinding[] = [];
+      for (const [emp, cs] of byEmp) {
+        const hits = cs.filter((c) => near(c.amt)).sort((a, b) => b.amt - a.amt);
+        const z = zScore(hits.length, cs.length, base);
+        const pid = empToPerson.get(emp);
+        if (!pid || z < 3 || hits.length < 4) continue;
+        findings.push({
+          detectorId: "expense_near_limit",
+          patternId: "P3",
+          personId: pid,
+          txId: hits[0]!.e.txId,
+          additionalTxIds: hits.slice(1, 3).map((h) => h.e.txId),
+          reason: `${hits.length} of ${cs.length} claims just under the ${limit} second-approval limit (non-whole), z=${z.toFixed(1)}`,
+          settlingDocument: "expense claim + receipts",
+          zipPaths: ["policy/POL-EXP.html"],
+          weight: round3(clamp(z / 10)),
+          baseRate: round3(base),
+        });
+      }
+      results.push({
+        detectorId: "expense_near_limit",
+        available: true,
+        unavailableReason: null,
+        findings,
+        sqlTemplate: DETECTOR_SQL_TEMPLATES.expense_near_limit,
+      });
+    }
+  }
+
+  // ---- 12. payroll_peer_outlier ----
+  if (isEnabled("payroll_peer_outlier", switches)) {
+    const pay = allEntries
+      .filter((e) => e.source === "Payroll")
+      .map((e) => ({ e, emp: e.memo.match(/employee\s+(\d+)/i)?.[1] ?? null }))
+      .filter((p): p is { e: EntryAgg; emp: string } => !!p.emp && empToPerson.has(p.emp));
+    if (!pay.length) {
+      pushUnavailable("payroll_peer_outlier", "no Payroll entries naming a staff employee number");
+    } else {
+      const firstPeriod = pay
+        .map((p) => p.e.date)
+        .sort()[0]!
+        .slice(0, 7);
+      const byEmp = new Map<string, EntryAgg[]>();
+      for (const p of pay) byEmp.set(p.emp, [...(byEmp.get(p.emp) ?? []), p.e]);
+      const avg = new Map([...byEmp].map(([emp, es]) => [emp, es.reduce((s, e) => s + e.totalDebit, 0) / es.length]));
+      const titleOf = (emp: string) => titles.get(empToPerson.get(emp)!) ?? "";
+      const titleMedian = new Map<string, number>();
+      for (const t of new Set([...byEmp.keys()].map(titleOf)))
+        titleMedian.set(t, median([...avg].filter(([emp]) => titleOf(emp) === t).map(([, v]) => v)));
+      const active = new Set(allEntries.flatMap((e) => [e.preparerId, e.approverId]).filter(Boolean));
+      const claimants = new Set(
+        allEntries.filter((e) => e.source === "Expense Claims").map((e) => e.memo.match(/employee\s+(\d+)/i)?.[1]),
+      );
+      const findings: DetectorFinding[] = [];
+      for (const [emp, es] of byEmp) {
+        const pid = empToPerson.get(emp)!;
+        const ratio = avg.get(emp)! / Math.max(titleMedian.get(titleOf(emp)) ?? 0, 1);
+        const sorted = [...es].sort((a, b) => a.date.localeCompare(b.date));
+        const lateHire = sorted[0]!.date.slice(0, 7) > firstPeriod;
+        const noFootprint = !active.has(pid) && !claimants.has(emp);
+        if (!(ratio >= 1.5 || (lateHire && noFootprint && ratio >= 1.2))) continue;
+        findings.push({
+          detectorId: "payroll_peer_outlier",
+          patternId: "P5",
+          personId: pid,
+          txId: sorted[0]!.txId,
+          reason: `Pay ${ratio.toFixed(2)}x the ${titleOf(emp) || "title"} median${lateHire ? ", mid-year hire" : ""}${noFootprint ? ", no other footprint" : ""}`,
+          settlingDocument: "personnel file (hire record, bank details) + HR action",
+          zipPaths: [],
+          weight: round3(clamp(0.3 + (ratio - 1) / 3 + (lateHire && noFootprint ? 0.2 : 0))),
+          baseRate: round3(1 / Math.max(byEmp.size, 1)),
+        });
+      }
+      results.push({
+        detectorId: "payroll_peer_outlier",
+        available: true,
+        unavailableReason: null,
+        findings,
+        sqlTemplate: DETECTOR_SQL_TEMPLATES.payroll_peer_outlier,
+      });
+    }
+  }
+
+  // ---- 13. year_end_reclass ----
+  if (isEnabled("year_end_reclass", switches)) {
+    const fye = Date.parse(`${fyEnd}T00:00:00Z`);
+    if (!Number.isFinite(fye)) {
+      pushUnavailable("year_end_reclass", "no fiscal year end");
+    } else {
+      const hits = allEntries.filter(
+        (e) =>
+          e.preparerId &&
+          e.approverId === e.preparerId &&
+          Math.abs(daysBetween(fyEnd, e.date)) <= 30 &&
+          e.lines.some((l) => l.debit > 0 && /asset/i.test(l.account)) &&
+          !e.lines.some((l) => l.credit > 0 && /cash|payable/i.test(l.account)) &&
+          !isDelegated(e.preparerId, e.date),
+      );
+      const byPrep = new Map<string, EntryAgg[]>();
+      for (const e of hits) byPrep.set(e.preparerId!, [...(byPrep.get(e.preparerId!) ?? []), e]);
+      const findings: DetectorFinding[] = [...byPrep].map(([pid, es]) => ({
+        detectorId: "year_end_reclass" as const,
+        patternId: "P13" as const,
+        personId: pid,
+        txId: es[0]!.txId,
+        additionalTxIds: es.slice(1, 3).map((e) => e.txId),
+        reason: `${es.length} self-approved journals within 30 days of year end moving expense into assets, outside any delegation`,
+        settlingDocument: "journal voucher (approval route) + delegation register",
+        zipPaths: ["policy/POL-DOA.html", "delegations/all.csv"],
+        weight: round3(clamp(0.4 + 0.1 * es.length)),
+        baseRate: round3(byPrep.size / Math.max(new Set(allEntries.map((e) => e.preparerId)).size, 1)),
+      }));
+      results.push({
+        detectorId: "year_end_reclass",
+        available: true,
+        unavailableReason: null,
+        findings,
+        sqlTemplate: DETECTOR_SQL_TEMPLATES.year_end_reclass,
+      });
+    }
+  }
+
   return results;
 }
 
@@ -844,8 +1021,8 @@ export async function runDetectorsV1(
   results: DetectorRunResult[];
   leads: Lead[];
 }> {
-  const hasLedger = await db.hasTable("ledger");
-  if (!hasLedger) {
+  const free = await freeRecordsFromDb(ds, db, opts.fiscalYearEnd);
+  if (!free) {
     const unavailable: DetectorRunResult[] = DETECTOR_V1_IDS.filter((id) => isEnabled(id, opts.switches)).map((id) => ({
       detectorId: id,
       available: false,
@@ -855,7 +1032,13 @@ export async function runDetectorsV1(
     }));
     return { results: unavailable, leads: [] };
   }
+  const results = runDetectorsV1OnFree(free, opts);
+  return { results, leads: findingsToLeads(ds, results) };
+}
 
+/** The ingested free records as `FreeRecords` (shared by the v1 rules and the peer anomaly model); null without a ledger. */
+export async function freeRecordsFromDb(ds: Dataset, db: Db, fiscalYearEnd?: string): Promise<FreeRecords | null> {
+  if (!(await db.hasTable("ledger"))) return null;
   const ledgerRows = await db.rows<{
     tx_id: string;
     line: number;
@@ -917,7 +1100,7 @@ export async function runDetectorsV1(
 
   const free: FreeRecords = {
     companyName: ds,
-    fiscalYearEnd: opts.fiscalYearEnd ?? `${minYear}-12-31`,
+    fiscalYearEnd: fiscalYearEnd ?? `${minYear}-12-31`,
     ledger: ledgerRows.map((r) => ({
       entryNumber: r.tx_id,
       line: Number(r.line),
@@ -975,9 +1158,7 @@ export async function runDetectorsV1(
     itemMaster: [],
     policies: {},
   };
-
-  const results = runDetectorsV1OnFree(free, opts);
-  return { results, leads: findingsToLeads(ds, results) };
+  return free;
 }
 
 /** Converts structured v1 detector findings into contract-valid `Lead` objects. */

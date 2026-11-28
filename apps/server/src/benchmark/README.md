@@ -72,3 +72,19 @@ Three more seeds with other limits and fiscal year-ends, **11 culprits** each: t
 The two misses everywhere are the revenue cut-off pair (#23's `release_hold` cover rule, see above).
 
 `detectorFamilies(free)` returns every detector's leads by name; on the real Practice free data its candidate entries include exact accused entries of 3 of the 6 confirmed culprits (expense claims, manual payments, ghost hires).
+
+## `detect-pipeline` investigator (plans from `bun run detect`)
+
+`--investigator pipeline` plans requests from the shipped detect pipeline instead of its own families: the v0 controls, the 13 v1 rules (with `memo.ts`, so other memo wording still reads) and the peer anomaly model. Requests are ranked by expected value per detector family, an entry that is a candidate for several people goes first, and once the proof check calls a person proven their remaining entries are skipped (unless someone not yet proven also wants the entry). Accusations still come only from the documents, gated on `proven`.
+
+All six companies (3 default + 3 hardened, 60 culprits), budget 25:
+
+| Investigator           | Found | Wrong | Look-alikes | Units  | Units per culprit found |
+| :--------------------- | :---: | :---: | :---------: | :----: | :---------------------: |
+| baseline-v0            | 12/60 |   0   |      0      |   56   |          4.67           |
+| answer-key-v1 (proven) | 48/60 |   0   |      0      |  102   |          2.13           |
+| detect-pipeline        | 48/60 |   0   |      0      | **77** |        **1.60**         |
+| …without `memo.ts`     | 34/60 |   0   |      0      |   57   |          1.68           |
+| …without the stop rule | 48/60 |   0   |      0      |  102   |          2.13           |
+
+The stop rule saves the units; `memo.ts` keeps the two reworded companies at 9/11 (2/11 without it).
