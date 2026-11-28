@@ -154,6 +154,9 @@ function CasesOverview({ list }: { list: WbCaseCard[] }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [visible, cursor, navigate]);
+  // Who counts as detected depends on the red flags; until they arrive, every row would wrongly read "Nobody yet".
+  if (tests.error) return <ErrorLine error={tests.error} />;
+  if (!tests.data) return <PageWorking>Counting the red flags for each person…</PageWorking>;
   const p = progress.data;
   const row = (c: WbCaseCard) => (
     <CaseRow
