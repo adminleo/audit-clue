@@ -1,50 +1,68 @@
 # PAGES
 
-Six working pages under `/app`, plus a landing page at `/` (workbench or admin) and an admin dashboard at `/admin`. Every conclusion links back to a ledger entry and a document in at most two clicks.
-Demo path (target < 60 s): **Lead board → Person case file → entry → Document viewer → Accusation review**.
-A header on every page shows: dataset badge (PRACTICE grey / FINAL red), dry-run flag, unit meter `used / limit`.
+The auditor workbench lives under `/app` in six steps; the admin dashboard under `/admin`. Every conclusion links back to the ledger rows or the document passage behind it in one click.
+Demo path (target < 60 s): **Cases → a case file → its evidence in the drawer → Request → Report**.
 
-## (a) Lead board — `/app`
+## Shell (every `/app` screen)
 
-- **Purpose:** see which people the free data points at, and how strongly, before spending units.
-- **Reads:** `GET /api/leads`, `GET /api/config`.
-- **Shows:** one row per lead: person name + title, pattern (P-code + label), suspicion score bar, status chip, top signal summary, # evidence, base-rate hint ("12 % of AP staff show this" for routine signals).
-- **Actions:** filter by status/pattern, sort, open the person case file, mark a lead cleared with a reason (writes a `human` EvidenceItem).
+- **Top bar:** engagement ("Anron Manufacturing · FY2025"), "Checked for you: 107,930 ledger lines · 88 record files", the accent-outlined pill "Requests used: N" (links to Requests), "Ask anything…" (people, cases, entries, files, rules as you type; Gemini answers on Enter when `GEMINI_API_KEY` is set, each sentence with its source), user menu (Admin dashboard, Log out).
+- **Stepper:** Intake · How it should work · Tests · Cases · Requests · Report. Finished steps get a green tick and can be reopened; the current one is bold with an accent underline; later ones are greyed.
+- **Evidence drawer:** every source chip and every clickable number opens it: the exact ledger rows or the document passage, highlighted, a small chart only where the shape is the story (pay over time, claims bunching under a limit), and a collapsed "How this was computed" (the rule + the query). Slides in from the right (≈200 ms), a third of the width; Esc closes it.
+- **Reads:** `GET /api/wb/progress`, `GET /api/wb/search?q=`, `GET /api/wb/source?id=`.
 
-## (b) Person case file — `/app/person/{person_id}`
+## Visual and interaction rules
 
-- **Purpose:** the full story for one person: what links them, what they touched, and why their neighbours are not to blame.
-- **Reads:** `GET /api/persons/{person_id}`.
-- **Shows:** header (Person), the person's leads with status; a **graph** (person ↔ suppliers/customers/bank accounts/entries/documents; each edge labelled with its source record); an **entries table** (tx_id, date, source, memo, amount, role: preparer/approver/memo/document); the evidence list grouped supports/refutes; **neighbours** with "why not to blame" (e.g. "AP clerk keyed it: it is their job"; "interest declared on disclosures/all.csv").
-- **Actions:** click an entry → entry drawer (lines, linked people, cached documents); click an edge or evidence → Document viewer; "Plan next request" → Request planner pre-filtered to this lead; "Draft accusation" (enabled only when the lead is `proven`).
+- Calm and document-like; accent only for actions waiting on the auditor. Green = checked, amber = open question, red = only a case the auditor concluded is fraud (the AI never produces red).
+- Dashed = AI draft, solid = the auditor's decision; hovering a solid item shows who decided and when (cards, chips and statuses alike).
+- Sans for text, monospace for IDs, account codes and amounts; numbers right-aligned with equal-width digits; always the total ("11 of 5,566").
+- Same words everywhere: case states Lead · Investigating · Supported · Concluded · Cleared; evidence strength Indication · Supported · Proven.
+- Every auditor action is logged with its reason (`state/{dataset}/decisions.jsonl`) and can be undone from the toast; only sending a request can't (it spends units).
+- Confirmation dialogs only for sending a request and concluding fraud. Empty states say what comes next. Never a bare spinner. Keyboard on Cases: ↑/↓ move, Enter opens, Esc closes the drawer.
 
-## (c) Document viewer — `/app/doc/{document_id}` and `/app/zip/{zip_path}`
+## (1) Intake — `/app/intake`, `/app/intake/{file_id}`
 
-- **Purpose:** show the original record with the fields that matter highlighted, so a judge can check the quote themselves.
-- **Reads:** `GET /api/documents/{id}` (+ `/raw`), `GET /api/zip/{path}`.
-- **Shows:** the file (PDF/image/HTML/CSV rendered) on the left; on the right the EvidenceItems from this document: field, extracted value, compared-to value, stance colour (supports green / refutes red / neutral grey), verbatim quote; quotes are highlighted in the rendered file. Linked tx_ids and the PBC request that delivered it (from the log).
-- **Actions:** jump to entry / person; add or correct an EvidenceItem by hand (extractor `human`).
+- **Shows:** every file we were given (the ledger + the records zip) with "Read ✓" or "Check my reading" and why. A file opens a split view: the original on the left, the extracted fields on the right; hovering a field highlights where it came from.
+- **Actions:** Confirm my reading. **Reads:** `GET /api/wb/intake`, `GET /api/wb/intake/file?id=`.
 
-## (d) Request planner — `/app/planner`
+## (2) How it should work — `/app/rules`, `/app/rules/people`, `/app/rules/people/{person_id}`
 
-- **Purpose:** spend units only with a written reason; show what each request is expected to settle.
-- **Reads:** `GET /api/planner/next`, `GET /api/config`, `GET /api/log`.
-- **Shows:** a **unit budget meter** (used / limit, per dataset); the next suggested request: tx_ids, lead, "next request because …", expected value, units; queue of further candidates; already-requested IDs greyed out (never re-requestable).
-- **Actions:** edit the reason, **Request** (POST `/api/pbc`), skip, toggle dry-run (display only, the real switch is config). Blocked requests show why (budget / repeat).
+- **People:** searchable list; a person's page merges staff directory, authority matrix, access rights, delegations and disclosures.
+- **Rulebook:** one card per rule: the plain-language test, the policy quote linking to the PDF, whether the ledger can test it; Accept / Edit / Reject ("edited by auditor"). Below: "Where one person can act alone" (job titles whose rights cover a whole money flow).
+- **Reads:** `GET /api/wb/rules`, `GET /api/wb/people?q=`, `GET /api/wb/people/{person_id}`.
 
-## (e) Accusation review — `/app/accuse` and `/app/accuse/{draft_id}`
+## (3) Tests — `/app/tests`
 
-- **Purpose:** the gate. Nothing is sent without seeing the evidence; nothing on Final without "Freigeben".
-- **Reads:** `GET /api/drafts`, the draft's evidence, documents and entries.
-- **Shows:** name, employee_id, person_id; cited transaction_ids (each linking to its entry), cited document_ids (each linking to the Document viewer), zip paths; reasoning text (editable while `draft`), char count 50–4000; neighbours cleared; checks: all docs received ✓, ≥1 tx in supporting evidence ✓, no refuting evidence ✓.
-- **Actions:** edit reasoning → `ready`; **Practice:** "Send" after one confirm. **Final:** text field that must contain exactly `Freigeben` + approver name → `approved`, then a second "Send to FINAL" confirm → `sent`. Withdraw (Final, DELETE). Reject.
+- **Shows:** one row per exception group: rule, "504 of 4,416 lines", amount, people involved, a thin bar splitting explained (by the data itself: delegations, service revenue, tax payees…) from unexplained. Expanding shows the ledger lines.
+- **Actions:** Pursue / Dismiss (with reason) / Note, with checkboxes for bulk. Pursuing moves its cases to Investigating; dismissing (or rejecting the rule) takes its hits out of the cases. **Reads:** `GET /api/wb/tests`, `GET /api/wb/source?id=test-lines:{test_id}`.
 
-## (f) Audit log — `/app/log`
+## (4) Cases — `/app/cases/{case_id}` (the main screen)
 
-- **Purpose:** a complete, replayable record of every unit spent and every accusation made.
-- **Reads:** `GET /api/log`.
-- **Shows:** PBC log (ts, dataset, tx_ids, reason, lead, mode, units, budget after, request_id, documents, unavailable) and accusation log (draft, approval phrase + by + at, response, correct). Totals: units used, unique IDs, accusations sent / correct / wrong / withdrawn.
-- **Actions:** filter by dataset/lead; export CSV/JSON (for the README and the demo).
+- **Columns:** case list (≈25 %), case file (≈40 %), evidence drawer docked and open (≈35 %).
+- **Case list:** groups Investigating, Leads, Concluded · Cleared ("Only the auditor moves cases here"), sorted by money at stake; card = name, reason line ("Account exec · Jan pay 24×"), strength dots. Dashed while the AI placed it, solid once the auditor acted, accent when selected.
+- **Case file:** header (name, role · department · manager, strength chip "●●○ Supported" dashed until confirmed); three boxes _Could they?_ · _Did they?_ · _Did they gain?_ (finding + number + source chip, or "Nothing found"); innocent explanations checked (Unlikely muted, Open amber, Explains it green → suggested for clearing); Done for you (counted checks); Your call: one main action with its consequence ("Request commission calc" / "settles 5 cases · 1 request"), plus Mark supported and Dismiss….
+- **Reads:** `GET /api/wb/cases`, `GET /api/wb/cases/{case_id}`.
+
+## (5) Requests — `/app/requests`, `/app/requests/sent/{key}`
+
+- **Shows:** ranked suggestions (purpose, the cases each settles, what each possible answer would mean); sent requests. Returned documents open side by side with their checks and ledger lines; checks tick in one by one, contradictions flagged; hovering a check marks its quote on the page.
+- **Actions:** Request (confirmation dialog with the count after this request), Skip (with reason). **Reads:** `GET /api/wb/requests`, `POST /api/wb/requests/{id}/send`, `GET /api/wb/requests/returned/{key}`.
+
+## (6) Report — `/app/report`
+
+- **Shows:** table of cases: person, conclusion, severity, amount, evidence strength, requests used; rows link back to the case file. Below it, **Accusations to release** (`GET /api/drafts`): each draft opens at `/app/report/accusations/{draft_id}` with its entries and documents (drawer chips), reasoning, cleared neighbours and the release gate ("Freigeben" + phone step-up bound to that draft).
+- **Actions:** export the workpaper (HTML) and the decision log (CSV). **Reads:** `GET /api/wb/report`, `/api/wb/report/workpaper.html`, `/api/wb/report/decisions.csv`.
+
+## PDFs
+
+Every PDF original (intake files, policy PDFs in the drawer, returned documents) is shown by the MuPDF viewer (`apps/web/src/pdf/`, WASM in a Web Worker): the real pages, rendered lazily at screen resolution, with the read values marked on the page by text search. The text as read stays one click away.
+
+## Your account — `/app/account`
+
+Your passkeys for every role; admins also manage users and approve signups here (same page as `/admin/users`). `/app/users` redirects here.
+
+## Evidence graph — `/app/graph`
+
+The stored evidence graph (shared accounts, clusters, paths); edge sources open the evidence drawer.
 
 ## (g) Admin dashboard — `/admin` and `/admin/records/{table}`
 

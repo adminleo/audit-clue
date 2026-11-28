@@ -16,6 +16,13 @@
   --refutes: #c2410c;
   --refutes-soft: #fdf1ea;
   --final: #b91c1c;
+  /* Workbench: each colour means one thing. Green = checked, amber = open question, red = concluded fraud only. */
+  --checked: #15803d;
+  --checked-soft: #ecf7ef;
+  --open: #a15c07;
+  --open-soft: #fdf5e6;
+  --fraud: #b91c1c;
+  --fraud-soft: #fdeeee;
 }
 
 @theme inline {
@@ -34,6 +41,12 @@
   --color-refutes: var(--refutes);
   --color-refutes-soft: var(--refutes-soft);
   --color-final: var(--final);
+  --color-checked: var(--checked);
+  --color-checked-soft: var(--checked-soft);
+  --color-open: var(--open);
+  --color-open-soft: var(--open-soft);
+  --color-fraud: var(--fraud);
+  --color-fraud-soft: var(--fraud-soft);
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
 }
@@ -538,5 +551,47 @@
 @media (max-width: 800px) {
   .admin .figure-detail {
     grid-template-columns: 1fr;
+  }
+}
+
+/* ---- auditor workbench: motion only where it explains something ------------------------------- */
+
+/* The evidence drawer slides in from the right (200 ms, easing out). */
+.wb-drawer {
+  animation: wb-slide-in 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes wb-slide-in {
+  from {
+    transform: translateX(100%);
+  }
+}
+
+/* Checks tick in one by one while a document is verified: give each item `--i` (its index). */
+.wb-tick-in {
+  animation: wb-tick-in 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation-delay: calc(var(--i, 0) * 450ms);
+}
+@keyframes wb-tick-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+/* "Reading POL-EXP…": a quiet dot next to the words that say what is happening. */
+.wb-pulse {
+  animation: wb-pulse 1.2s ease-in-out infinite;
+}
+@keyframes wb-pulse {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-drawer,
+  .wb-tick-in,
+  .wb-pulse {
+    animation: none;
   }
 }
