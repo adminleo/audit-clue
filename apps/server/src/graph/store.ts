@@ -106,11 +106,7 @@ const now = () => {
 
 async function insertJson(db: Db, table: string, rows: Record<string, unknown>[]) {
   for (let i = 0; i < rows.length; i += CHUNK) {
-    const body = rows
-      .slice(i, i + CHUNK)
-      .map((r) => JSON.stringify(r))
-      .join("\n");
-    await db.exec(`INSERT INTO ${table} FORMAT JSONEachRow ${body}`);
+    await db.insertJson(table, rows.slice(i, i + CHUNK));
   }
 }
 

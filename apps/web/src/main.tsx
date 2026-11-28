@@ -6,9 +6,12 @@ import { AdminRecords } from "./admin/AdminRecords.tsx";
 import { FigureDetail } from "./admin/FigureDetail.tsx";
 import { FiguresPage } from "./admin/FiguresPage.tsx";
 import { Layout } from "./Layout.tsx";
+import { Accusations } from "./pages/Accusations.tsx";
 import { GraphExplorer } from "./pages/GraphExplorer.tsx";
 import { Landing } from "./pages/Landing.tsx";
+import { Legal } from "./pages/Legal.tsx";
 import { Login } from "./pages/Login.tsx";
+import { Signup } from "./pages/Signup.tsx";
 import { Users } from "./pages/Users.tsx";
 import { CasesScreen } from "./wb/CasesScreen.tsx";
 import { IntakeScreen } from "./wb/IntakeScreen.tsx";
@@ -25,6 +28,8 @@ createRoot(document.getElementById("root")!).render(
       <Routes>
         <Route index element={<Landing />} />
         <Route path="login" element={<Login />} />
+        <Route path="signup" element={<Signup />} />
+        <Route path="legal" element={<Legal />} />
         <Route path="app" element={<WorkbenchShell />}>
           <Route index element={<Navigate to="cases" replace />} />
           <Route path="intake/*" element={<IntakeScreen />} />
@@ -34,6 +39,15 @@ createRoot(document.getElementById("root")!).render(
           <Route path="requests" element={<RequestsScreen />} />
           <Route path="requests/sent/:key" element={<RequestsScreen />} />
           <Route path="report" element={<ReportScreen />} />
+          <Route
+            path="accuse/:draftId?"
+            element={
+              <div className="workbench mx-auto w-full max-w-6xl px-8 py-8">
+                <Accusations />
+              </div>
+            }
+          />
+          <Route path="users" element={<Navigate to="/admin/users" replace />} />
           <Route
             path="graph"
             element={
