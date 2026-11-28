@@ -139,7 +139,7 @@ export class Workbench {
     const a = await this.analysis();
     return {
       leads: leads.length,
-      people: new Set(leads.map((l) => l.person_id)).size,
+      people: new Set(leads.flatMap((l) => (l.person_id ? [l.person_id] : []))).size,
       red_flags: a.runs.filter((r) => r.hits.some((h) => !h.explained)).length,
     };
   }

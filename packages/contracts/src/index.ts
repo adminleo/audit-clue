@@ -78,10 +78,22 @@ export const Neighbour = z.object({
   why_not_to_blame: z.string().nullable().default(null),
 });
 
+/**
+ * What a scheme-first lead is about before any document names a person: the supplier, employee record or payee
+ * account the scheme runs through. The people who only keyed its entries are neighbours with relation "processor".
+ */
+export const LeadSubject = z.object({
+  kind: z.enum(["supplier", "employee_record", "account"]),
+  id: z.string(),
+  label: z.string(),
+});
+
 export const Lead = z.object({
   lead_id: z.string(),
   dataset: Dataset,
+  /** The suspect; empty on a scheme-first lead until a document names who acted (see `subject`). */
   person_id: z.string(),
+  subject: LeadSubject.nullable().default(null),
   pattern_id: PatternId,
   hypothesis: z.string(),
   signals: z.array(Signal).default([]),
@@ -560,6 +572,7 @@ export type LeadStatus = z.infer<typeof LeadStatus>;
 export type Person = z.infer<typeof Person>;
 export type Signal = z.infer<typeof Signal>;
 export type Lead = z.infer<typeof Lead>;
+export type LeadSubject = z.infer<typeof LeadSubject>;
 export type EvidenceItem = z.infer<typeof EvidenceItem>;
 export type Bbox = z.infer<typeof Bbox>;
 export type Document = z.infer<typeof Document>;
