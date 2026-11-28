@@ -11,6 +11,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from
 import { join } from "node:path";
 import type { z } from "zod";
 import { PbcLogEntry, TxId, type Unavailable } from "@audit-clue/contracts";
+import { appendTrail, trailPath } from "../audit/trail.ts";
 import type { Config } from "../config.ts";
 import { assertSafeId, inside, safeFileName } from "../safe-path.ts";
 
@@ -90,6 +91,7 @@ export class PbcClient {
   private append(entry: z.input<typeof PbcLogEntry>): PbcLogEntry {
     const parsed = PbcLogEntry.parse(entry);
     appendFileSync(this.logPath, JSON.stringify(parsed) + "\n");
+    appendTrail(trailPath(this.cfg.logDir), `pbc_${parsed.mode}`, parsed as unknown as Record<string, unknown>);
     return parsed;
   }
 
@@ -235,6 +237,13 @@ export class PbcClient {
       throw new Error(`checksum mismatch for ${doc.document_id}`);
     }
     await Bun.write(path, body);
+    appendTrail(trailPath(this.cfg.logDir), "document", {
+      document_id: doc.document_id,
+      filename: doc.filename,
+      path,
+      sha256: new Bun.CryptoHasher("sha256").update(body).digest("hex"),
+      server_sha256: expected,
+    });
     return path;
   }
 

@@ -12,8 +12,10 @@
     "user:clear-passkeys": "bun --env-file=../../.env src/auth/cli.ts clear-passkeys",
     "detect": "bun --env-file=../../.env src/detectors/cli.ts",
     "evidence": "bun --env-file=../../.env src/evidence/cli.ts",
+    "proof:golden": "bun --env-file=../../.env src/evidence/golden-cli.ts",
     "docling:bench": "bun --env-file=../../.env src/evidence/bench.ts",
-    "graph": "bun --env-file=../../.env src/graph/cli.ts"
+    "graph": "bun --env-file=../../.env src/graph/cli.ts",
+    "verify-trail": "bun --env-file=../../.env src/audit/cli.ts"
   },
   "dependencies": {
     "@audit-clue/contracts": "workspace:*",
