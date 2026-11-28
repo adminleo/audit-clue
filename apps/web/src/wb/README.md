@@ -38,6 +38,12 @@ $labels = New-Item -ItemType Directory -Force -Path state/practice/labels
 
 Each person in the private snapshot can also have an optional `explanationTags` array of short descriptions from the team's accepted submission. These labels appear alongside the cited ledger sources and expand into the submitted reasoning. The Analyst dataset selector also opens the seeded company evaluations. Each synthetic report shows the proof-stage precision and recall, the planted schemes and the evidence the investigator found.
 
+To check the tag colours, run `bun run dev`, sign in and open **Analyst**.
+Under **Confirmed fraud in Practice**, explanation tags use the category colours in the Analyst warning-sign key.
+Select a synthetic company in **Dataset** to see the same colours on its scheme tags.
+Synthetic verdicts have separate styling for proven findings and cases that need review.
+Open **Admin → Evaluation** to see the same category colours on the challenge results' warning signs.
+
 ## Files
 
 | File                                                                                 | What                                                                                                                                |

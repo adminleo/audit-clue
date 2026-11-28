@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router";
 import { ConfigResponse, SyntheticDataset, SyntheticEvaluation } from "@audit-clue/contracts";
 import { useApi } from "../api.ts";
 import { n } from "./format.ts";
+import { ExplanationTag } from "./tags.tsx";
 import { ErrorLine, PageWorking } from "./ui.tsx";
 
 const catalog = SyntheticDataset.array();
@@ -76,17 +77,17 @@ function PersonResult({ person }: { person: ResultPerson }) {
       : person.planted
         ? "Missed at proof stage"
         : "Flagged for review";
+  const verdictStyle =
+    verdict === "Proven" ? "border-checked bg-checked-soft text-checked" : "border-open bg-open-soft text-open";
   return (
     <details className="group border-b border-line py-3">
       <summary className="cursor-pointer text-[15px]">
         <span className="font-semibold">{person.name}</span>
         <span className="ml-2 text-sm text-muted">{person.title}</span>
         <span className="mt-1.5 flex flex-wrap gap-1.5 pl-4">
-          <span className="rounded border border-line-2 bg-panel px-2 py-0.5 text-xs font-semibold">{verdict}</span>
+          <span className={`rounded border px-2 py-0.5 text-xs font-semibold ${verdictStyle}`}>{verdict}</span>
           {person.tags.map((tag) => (
-            <span key={tag} className="rounded border border-line bg-bg px-2 py-0.5 text-xs text-ink-2">
-              {tag}
-            </span>
+            <ExplanationTag key={tag} label={tag} />
           ))}
         </span>
       </summary>
