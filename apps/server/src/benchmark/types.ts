@@ -181,12 +181,11 @@ export type OracleRequestRecord = {
 
 /** Information-hiding interface exposed to investigators during a benchmark run. */
 export interface BenchmarkOracle {
+  readonly documentRoot: string;
   request(txId: string, reason: string, leadId?: string | null): OracleRequestResult;
   unitsUsed(): number;
   requestedTxIds(): string[];
   history(): OracleRequestRecord[];
-  /** Folders revealed documents are written to; readers read only inside these (path guard, #24). */
-  documentRoots(): readonly string[];
 }
 
 export type ProposedAccusation = {
