@@ -12,6 +12,7 @@
     "user:clear-passkeys": "bun --env-file=../../.env src/auth/cli.ts clear-passkeys",
     "detect": "bun --env-file=../../.env src/detectors/cli.ts",
     "evidence": "bun --env-file=../../.env src/evidence/cli.ts",
+    "docling:bench": "bun --env-file=../../.env src/evidence/bench.ts",
     "graph": "bun --env-file=../../.env src/graph/cli.ts"
   },
   "dependencies": {

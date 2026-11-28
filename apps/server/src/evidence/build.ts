@@ -5,6 +5,7 @@
  */
 import type { Dataset, EvidenceItem, GraphEdge, GraphNode } from "@audit-clue/contracts";
 import type { Bbox, DocFacts, Fact, PartyRef, TextBox } from "./types.ts";
+import { verifyQuote } from "./quote.ts";
 
 type Stance = EvidenceItem["stance"];
 
@@ -137,7 +138,7 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
         stance: "neutral",
         quote: f.quote.slice(0, 500),
         extractor: "rule",
-        confidence: f.confidence ?? 1,
+        confidence: verifyQuote(f.quote, d.text, f.confidence ?? 1).confidence,
         page: f.page,
       };
       drafts.push({ item, fact: f, doc: d, party, subject: subj?.id ?? null });

@@ -13,6 +13,7 @@ export const ID = {
   po: /\bPO-\d+\b/,
   invoice: /\bINV-\d+\b/,
   receipt: /\bGR-\d+\b/,
+  entry: /\bGJ-\d{4}-\d{7}\b/,
 };
 
 const EMPTY = new Set(["", "-", "none", "none recorded", "n/a"]);
@@ -295,5 +296,8 @@ export function readFacts(doc: ParsedDoc, ref: DocRef): DocFacts {
         });
     }
   }
+  // Ledger entries a document names (e.g. a change history about an entry) link it to the ledger (pattern from #6).
+  for (const entry of new Set(doc.text.match(new RegExp(ID.entry.source, "g")) ?? []))
+    facts.push({ field: `${prefix}.entry_ref`, value: entry, quote: entry, page: null });
   return { ref, kind, title: doc.title, text: doc.text, subject, facts, ...(doc.boxes ? { boxes: doc.boxes } : {}) };
 }

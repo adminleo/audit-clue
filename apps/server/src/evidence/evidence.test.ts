@@ -8,7 +8,9 @@ import type { Db } from "../db.ts";
 import { PbcClient } from "../pbc/client.ts";
 import { buildEvidence, type InvoicePayment, normName } from "./build.ts";
 import { readBundle, readReceived } from "./index.ts";
+import { readFacts } from "./facts.ts";
 import { parseFile } from "./parse/index.ts";
+import { verifyQuote } from "./quote.ts";
 import type { DocRef } from "./types.ts";
 
 const FIXTURES = join(import.meta.dir, "fixtures", "field-guide");
@@ -290,6 +292,34 @@ test("text-native PDFs skip OCR, images get it; servers without the async API ge
     { url: "http://docling:5001/v1/convert/file/async", ocr: "true" },
     { url: "http://docling:5001/v1/convert/file", ocr: "true" },
   ]);
+});
+
+test("quote gate (#6): verbatim across line breaks keeps confidence, anything else is capped at 0.3", () => {
+  const docText = "Payment terms:\n   30 days   |   Total due USD 2,524.28";
+  expect(verifyQuote("Payment terms: 30 days", docText, 0.95)).toEqual({ verified: true, confidence: 0.95 });
+  expect(verifyQuote("Payment terms: 60 days", docText, 0.95)).toEqual({ verified: false, confidence: 0.3 });
+  expect(verifyQuote("", docText, 1).verified).toBe(false);
+});
+
+test("a document naming ledger entries links to them; every rule quote passes the gate", async () => {
+  const csv = [
+    "Record,Change history about a ledger entry",
+    'Source,"Exemplar Manufacturing, Inc."',
+    "Journal entry,GJ-2025-0008743",
+    "",
+    "Changed at,Changed by,Record,Field,Old value,New value",
+    "2025-02-13 09:00,Zara K. Pemwood (p-00031),supplier-00004,bank,ACCT-111111,ACCT-222222",
+  ].join("\n");
+  const parsed = await parseFile(new TextEncoder().encode(csv), "history.csv", "text/csv");
+  const ref = { ...fixtureRefs()[0]!, filename: "history.csv", zip_path: "history.csv" };
+  const facts = readFacts(parsed!, ref);
+  expect(facts.facts.filter((f) => f.field.endsWith(".entry_ref")).map((f) => f.value)).toEqual(["GJ-2025-0008743"]);
+
+  const { docs } = await readBundle(fixtureRefs(), { roots: [FIXTURES] });
+  const res = buildEvidence(docs, { dataset: "practice", directory: { persons: [], suppliers: [] } });
+  // Rule quotes are cut from the document text, so the gate must not cap any of them.
+  expect(res.evidence.length).toBeGreaterThan(30);
+  expect(res.evidence.filter((e) => e.confidence <= 0.3)).toEqual([]);
 });
 
 test("the parallel reader keeps the path guard: files outside the allowed folders are refused", async () => {
