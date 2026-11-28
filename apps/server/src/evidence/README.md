@@ -45,3 +45,7 @@ docker run --rm -p 5001:5001 ghcr.io/docling-project/docling-serve-cpu:latest
 ```
 
 Delete the cache folder after changing the request options (`do_ocr`, `to_formats`); mapping changes need no flush.
+
+## Offline CPU benchmark
+
+The standalone [CPU extraction benchmark](../../../../services/docling/README.md) reproduces the original measurements for tiered extraction. The workbench uses the byte-upload `docling-serve` integration described above.

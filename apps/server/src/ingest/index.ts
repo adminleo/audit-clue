@@ -89,9 +89,14 @@ async function download(cfg: Config, rawDir: string, recordsDir: string) {
 
 export async function ingest(cfg: Config, db: Db, { force = false } = {}): Promise<void> {
   if (!force && (await db.hasTable("ledger"))) return;
+  await download(cfg, join(cfg.dataDir, "raw"), join(cfg.dataDir, "records"));
+  await ingestLocalFiles(cfg, db);
+}
+
+/** Load the ledger and extracted records already on disk. Used by the offline preview. */
+export async function ingestLocalFiles(cfg: Config, db: Db): Promise<void> {
   const rawDir = join(cfg.dataDir, "raw");
   const recordsDir = join(cfg.dataDir, "records");
-  await download(cfg, rawDir, recordsDir);
 
   await db.exec("DROP TABLE IF EXISTS ledger");
   await db.exec(LEDGER_TABLE);
