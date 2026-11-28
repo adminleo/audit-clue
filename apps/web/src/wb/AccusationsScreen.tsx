@@ -4,7 +4,7 @@
  * only way out. The AI never releases; this screen only reads drafts.
  */
 import { useState } from "react";
-import { Link, useParams } from "react-router";
+import { Link, Navigate, useParams } from "react-router";
 import { z } from "zod";
 import { AccusationDraft, WbProgress } from "@audit-clue/contracts";
 import { DraftCheck } from "../components/DraftCheck.tsx";
@@ -48,7 +48,7 @@ export function AccusationList() {
               {drafts.map((d) => (
                 <li key={d.draft_id}>
                   <Link
-                    to={`/app/report/accusations/${encodeURIComponent(d.draft_id)}`}
+                    to={`/app/accusations/${encodeURIComponent(d.draft_id)}`}
                     className="flex items-center justify-between gap-4 rounded-lg border border-line bg-panel px-4 py-3 hover:border-ink-2"
                   >
                     <span className="font-medium">{d.name}</span>
@@ -69,6 +69,12 @@ export function AccusationList() {
   );
 }
 
+/** Links from before the Report page was removed (/app/report/accusations/:id, /app/accuse/:id). */
+export function OldAccusationLink() {
+  const { draftId } = useParams();
+  return <Navigate to={`/app/accusations/${encodeURIComponent(draftId ?? "")}`} replace />;
+}
+
 /** One draft: what it says, what backs it, and the release gate. */
 export function AccusationScreen() {
   const { draftId } = useParams();
@@ -84,8 +90,11 @@ export function AccusationScreen() {
       : (progress.data?.proof.find((p) => p.draft_id === draftId)?.verdict ?? null);
   return (
     <div className="mx-auto w-full max-w-[900px] px-4 py-6 md:px-8 md:py-8">
-      <Link to="/app/report" className="text-[13px] text-muted hover:text-ink">
-        ← Report
+      <Link
+        to={draft ? `/app/cases/c-${draft.person_id}` : "/app/cases"}
+        className="text-[13px] text-muted hover:text-ink"
+      >
+        ← {draft ? `Case · ${draft.name}` : "Analyst"}
       </Link>
       {state.error && !state.data && <ErrorLine error={state.error} />}
       {!state.data && !state.error && <Working>Reading the accusation draft…</Working>}

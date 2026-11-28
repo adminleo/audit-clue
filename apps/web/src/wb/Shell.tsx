@@ -1,5 +1,5 @@
 /**
- * The app shell: one floating pill nav, like fentlig.se's: the logo, two tabs (Analyst, Chat), the dataset badge
+ * The app shell: one floating pill nav, like fentlig.se's: the logo, the Analyst tab, the dataset badge
  * and, last, the profile menu (Account, Admin portal for admins, Log out). ⌘K opens Jump from any screen.
  */
 import { useEffect, useRef, useState } from "react";
@@ -107,14 +107,6 @@ function Header({ progress }: { progress: WbProgress | undefined }) {
             <>
               {isActive && <TabIndicator id="main-tab" className="inset-0 rounded-full bg-bg" />}
               <span className="relative z-10">Analyst</span>
-            </>
-          )}
-        </NavLink>
-        <NavLink to="/app/chat" className={tab}>
-          {({ isActive }) => (
-            <>
-              {isActive && <TabIndicator id="main-tab" className="inset-0 rounded-full bg-bg" />}
-              <span className="relative z-10">Chat</span>
             </>
           )}
         </NavLink>

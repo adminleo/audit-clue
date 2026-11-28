@@ -4,7 +4,7 @@
  * sweeps in once the sheet has landed. Only files already received or in the records zip are read: nothing here
  * requests a document.
  */
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { type WbOriginal, WbSourceView } from "@audit-clue/contracts";
 import { TabIndicator } from "../motion.tsx";
 import { PdfViewer } from "../pdf/PdfViewer.tsx";
@@ -225,6 +225,23 @@ function CsvOriginal({ original }: { original: WbOriginal }) {
 }
 
 // ---- the sheet ---------------------------------------------------------------------------------
+
+/** Lines read from a sheet (the ledger, payroll, a records CSV) on the same paper as an original. */
+export function SheetFrame({ name, children }: { name: string; children: ReactNode }) {
+  return (
+    <figure className="wb-paper mt-5">
+      <figcaption className="flex items-center gap-2 border-b border-[#ece6da] px-3.5 py-2 text-[12px]">
+        <span className="rounded bg-[#f3efe6] px-1.5 py-px text-[10.5px] font-medium uppercase tracking-[0.06em] text-ink-2">
+          Sheet
+        </span>
+        <span className="min-w-0 flex-1 truncate text-ink-2" title={name}>
+          {name}
+        </span>
+      </figcaption>
+      {children}
+    </figure>
+  );
+}
 
 /** One original on paper: a small file tab on top, the file itself below, a link to open it alone. */
 export function OriginalView({ original }: { original: WbOriginal }) {

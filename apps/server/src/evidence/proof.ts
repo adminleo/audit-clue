@@ -29,7 +29,8 @@ export type ProofContext = {
   delegations: Map<string, [string, string][]>;
 };
 
-export type ProofCheck = { id: string; ok: boolean; detail: string; evidence_ids: string[] };
+/** `document_ids`: the cited documents the check rests on, so each check can open its document. */
+export type ProofCheck = { id: string; ok: boolean; detail: string; evidence_ids: string[]; document_ids: string[] };
 
 export type ProofVerdict = {
   person_id: string;
@@ -107,7 +108,13 @@ export function checkProof(draft: Draft, built: BuildResult, ctx: ProofContext):
   const checks: ProofCheck[] = [];
   const missing: string[] = [];
   const push = (id: string, ok: boolean, detail: string, found: EvidenceItem[] = []) =>
-    checks.push({ id, ok, detail, evidence_ids: [...new Set(found.map((i) => i.evidence_id))] });
+    checks.push({
+      id,
+      ok,
+      detail,
+      evidence_ids: [...new Set(found.map((i) => i.evidence_id))],
+      document_ids: [...new Set(found.flatMap((i) => (i.document_id ? [i.document_id] : [])))],
+    });
 
   // ---- citations: entries exist, documents were received, quotes are verbatim ----
   const unknownTx = draft.transaction_ids.filter((t) => !ctx.entryDate.has(t));

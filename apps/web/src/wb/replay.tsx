@@ -5,12 +5,10 @@
  * Read-only: nothing here requests documents or records a decision.
  */
 import { type ReactNode, useEffect, useState } from "react";
-import { Link } from "react-router";
 import { z } from "zod";
-import { WbCaseFile, WbProgress, type WbSourceRef, WbSourceView, WbTest } from "@audit-clue/contracts";
+import { WbCaseFile, WbProgress, type WbSourceRef, WbTest } from "@audit-clue/contracts";
 import { useWb } from "./data.tsx";
 import { RelatedReviews } from "../pages/ExpenseReviews.tsx";
-import { useDrawer } from "./drawer.tsx";
 import { n, usd } from "./format.ts";
 import { Btn, SourceChip, STATE_LABEL, STRENGTH_LABEL, Working } from "./ui.tsx";
 
@@ -46,40 +44,7 @@ const EXPLANATION: Record<string, { word: string; tone: Step["tone"] }> = {
   explains: { word: "Explains it", tone: "clear" },
 };
 
-const VERDICT: Record<string, { word: string; tone: string }> = {
-  proven: { word: "Proven", tone: "text-checked" },
-  strong: { word: "Strong, not proven", tone: "text-[#b45309]" },
-  insufficient: { word: "Not enough yet", tone: "text-fraud" },
-};
-
-/**
- * The proof check (#26) for this person's accusation drafts, with the way on to the draft and Freigeben. Only
- * "proven" unlocks Freigeben.
- */
-function ProofLine({ personId, proof }: { personId: string; proof: WbProgress["proof"] }) {
-  const mine = proof.filter((d) => d.person_id === personId);
-  if (!mine.length) return <p className="mt-2 text-[13px] text-muted">No accusation drafted for this person yet.</p>;
-  return (
-    <ul className="mt-2 space-y-1 text-[14px]">
-      {mine.map((d) => {
-        const v = d.verdict ? VERDICT[d.verdict] : null;
-        return (
-          <li key={d.draft_id}>
-            Proof check: <span className={`font-medium ${v?.tone ?? "text-muted"}`}>{v?.word ?? "not run yet"}</span> ·{" "}
-            <Link
-              to={`/app/report/accusations/${encodeURIComponent(d.draft_id)}`}
-              className="font-medium underline decoration-faint underline-offset-[3px]"
-            >
-              {d.verdict === "proven" ? "Review the accusation and Freigeben →" : "Check the accusation →"}
-            </Link>
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
-
-export function AuditReplay({ caseId, onDecide }: { caseId: string; onDecide: () => void }) {
+export function AuditReplay({ caseId }: { caseId: string }) {
   const state = useWb(`/api/wb/cases/${caseId}`, WbCaseFile);
   const tests = useWb("/api/wb/tests", Tests);
   const progress = useWb("/api/wb/progress", WbProgress);
@@ -157,16 +122,7 @@ export function AuditReplay({ caseId, onDecide }: { caseId: string; onDecide: ()
             {STATE_LABEL[f.card.state]} · {STRENGTH_LABEL[f.card.strength].toLowerCase()} · {usd(f.card.amount)} at
             stake{f.card.decided ? "" : " · placed by the AI, your call"}.
           </p>
-          <p className="mt-1">
-            Next: <span className="font-medium">{f.your_call.label}</span>. {f.your_call.consequence}
-          </p>
-          <ProofLine personId={f.card.person_id} proof={p?.proof ?? []} />
           <RelatedReviews personId={f.card.person_id} />
-          <div className="mt-3">
-            <Btn size="sm" kind="primary" onClick={onDecide}>
-              Make the call
-            </Btn>
-          </div>
         </>
       ),
     });
@@ -240,25 +196,5 @@ export function AuditReplay({ caseId, onDecide }: { caseId: string; onDecide: ()
         <p className="mt-4 text-[13px] text-muted">Tap any evidence chip to see the rows or document behind it.</p>
       )}
     </section>
-  );
-}
-
-/**
- * "Ask about this in Chat": one link, no second chat. It opens the Chat tab on this person with a question about
- * the evidence that is open already filled in; the auditor edits or sends it there.
- */
-export function AskInChat({ caseId }: { caseId: string }) {
-  const { stack } = useDrawer();
-  const id = stack.at(-1) ?? null;
-  const view = useWb(id ? `/api/wb/source?id=${encodeURIComponent(id)}` : null, WbSourceView);
-  const title = view.data?.source_id === id ? view.data.title.replace(/^Source · /, "") : null;
-  const ask = title ? `What does “${title}” tell us, and what is still missing?` : "";
-  const to = `/app/chat?case=${encodeURIComponent(caseId)}${ask ? `&ask=${encodeURIComponent(ask)}` : ""}`;
-  return (
-    <div className="border-t border-line bg-bg/60 px-5 py-3 text-[14px]">
-      <Link to={to} className="font-medium text-ink underline-offset-4 hover:underline">
-        {title ? `Ask about “${title}” in Chat →` : "Ask about this person in Chat →"}
-      </Link>
-    </div>
   );
 }
