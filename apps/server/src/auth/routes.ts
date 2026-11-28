@@ -5,13 +5,36 @@
  * Second factor: one Verify request per challenge runs the configured fallback chain (e.g. WhatsApp tap → SMS →
  * voice). A tap arrives as a signed Vonage callback; a typed SMS/voice code goes through /api/auth/verify. The
  * browser polls our own /api/auth/challenge/:id, never Vonage.
+ *
+ * Self-signup: the phone is verified with the same chain before anything is stored as a user; the account then
+ * waits as `pending` until an admin approves it with a role (or rejects it). Only `active` users get sessions.
  */
 import { z } from "zod";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
-import { type LoginResponse, type Role, Role as RoleSchema, type StepUpStatus } from "@audit-clue/contracts";
+import {
+  ApproveBody,
+  type LoginResponse,
+  type Role,
+  Role as RoleSchema,
+  SignupRequest,
+  type SignupResponse,
+  type StepUpStatus,
+} from "@audit-clue/contracts";
 import { type CallbackOutcome, outcome, VerifyCallback, verifySignedCallback } from "./callback.ts";
 import { Passkeys, relyingPartyFromEnv } from "./passkey.ts";
-import { AuthStore, type ChallengeRow, checkPassword, publicUser, SESSION_TTL_MS, STEP_UP_TTL_MS } from "./store.ts";
+import {
+  AuthStore,
+  type ChallengeRow,
+  checkPassword,
+  hashPassword,
+  publicUser,
+  SESSION_TTL_MS,
+  SIGNUP_LIMIT_IP,
+  SIGNUP_LIMIT_PHONE,
+  type SignupRow,
+  STEP_UP_TTL_MS,
+  type UserRow,
+} from "./store.ts";
 import { type Verifier, verifierFromEnv } from "./verify.ts";
 
 export const COOKIE = "ac_session";
@@ -38,11 +61,14 @@ const NewUser = z.object({
   password: z.string().min(12).max(256),
 });
 const ActiveBody = z.object({ active: z.boolean() });
+const SignupCode = z.object({ code: z.string().regex(/^\d{6}$/) });
 
 /** Roles that may release an accusation (with step-up). */
 const APPROVER_ROLES: readonly Role[] = ["admin", "auditor"];
 
 type Req = Request & { cookies?: Map<string, string> | { get(name: string): string | null | undefined } };
+/** Bun passes the server as second argument to route handlers; tests may leave it out. */
+type Srv = { requestIP(req: Request): { address: string } | null } | undefined;
 type Params<K extends string> = Req & { params: Record<K, string> };
 
 function cookie(req: Req): string | null {
@@ -57,9 +83,16 @@ export type AuthHooks = {
   draftExists?: (req: Request, draftId: string) => Promise<boolean>;
 };
 
+/** Pending and rejected accounts get a clear message and never a session; disabled ones the generic refusal. */
+function refuseInactive(user: UserRow) {
+  if (user.status === "pending") throw new AuthError(403, "your account is waiting for an admin to approve it");
+  if (user.status === "rejected") throw new AuthError(403, "your signup was not approved");
+}
+
 export function createAuth(store: AuthStore, env: Record<string, string | undefined> = Bun.env, hooks: AuthHooks = {}) {
   const secure = (env.AUDIT_CLUE_ENV ?? "local") !== "local";
   const passkeyLogin2fa = env.AUTH_PASSKEY_2FA === "on";
+  const trustProxy = env.AUTH_TRUST_PROXY === "on";
   const passkeys = new Passkeys(store, relyingPartyFromEnv(env));
   let verifier: Verifier | null = null;
   const getVerifier = () => (verifier ??= verifierFromEnv(env));
@@ -132,15 +165,83 @@ export function createAuth(store: AuthStore, env: Record<string, string | undefi
     return ch;
   }
 
+  /** Client IP for the signup limit: the socket, or behind our Caddy the last X-Forwarded-For hop it appended. */
+  function clientIp(req: Req, server: Srv): string {
+    if (trustProxy) {
+      const hops = (req.headers.get("x-forwarded-for") ?? "")
+        .split(",")
+        .map((h) => h.trim())
+        .filter(Boolean);
+      if (hops.length) return hops.at(-1)!;
+    }
+    return server?.requestIP(req)?.address ?? "unknown";
+  }
+
+  function ownSignup(signupId: string): SignupRow {
+    const su = store.signup(signupId);
+    if (!su) throw new AuthError(404, "unknown signup");
+    return su;
+  }
+
+  /** Where a signup stands; a verified password signup is turned into a pending account on first look. */
+  function signupStatus(su: SignupRow) {
+    if (su.status !== "approved") return su.status;
+    if (su.done) return "submitted";
+    if (su.method === "passkey") return "phone_verified";
+    completeSignup(su);
+    return "submitted";
+  }
+
+  function passkeySignup(signupId: string): SignupRow {
+    const su = ownSignup(signupId);
+    if (su.method !== "passkey" || su.status !== "approved" || su.done)
+      throw new AuthError(409, "verify your phone first");
+    return su;
+  }
+
+  /**
+   * Verified phone → pending account (once). A taken email ends here without a trace in the users table, so the
+   * person signing up sees the same "waiting for approval" either way; the sign-in log notes it for admins.
+   */
+  function completeSignup(
+    su: SignupRow,
+    credential?: { credentialId: string; publicKey: Uint8Array; counter: number; transports: string[] },
+  ) {
+    if (!store.finishSignup(su.signup_id)) return;
+    if (su.duplicate || store.userByEmail(su.email)) {
+      store.log(null, su.email, "signup_duplicate", "email exists, nothing created");
+      return;
+    }
+    store.insertUser({
+      userId: su.planned_user_id,
+      email: su.email,
+      name: su.name,
+      role: "viewer",
+      phone: su.phone,
+      pwHash: su.pw_hash ?? "",
+      status: "pending",
+      createdBy: "signup",
+      organisation: su.organisation,
+      consentAt: su.consent_at,
+      consentVersion: su.consent_version,
+    });
+    if (credential) store.addPasskey({ userId: su.planned_user_id, ...credential });
+    store.log(su.planned_user_id, su.email, "signup_pending", `${su.organisation}; waiting for an admin`);
+  }
+
   const routes = {
     "/api/auth/login": {
       POST: async (req: Req) => {
         const body = LoginBody.parse(await req.json());
         const user = store.userByEmail(body.email);
         // Same answer for unknown user, wrong password and disabled account.
-        if (!user || !user.active || !checkPassword(body.password, user.pw_hash)) {
+        if (!user || user.status === "disabled" || !checkPassword(body.password, user.pw_hash)) {
           store.log(user?.user_id ?? null, body.email, "login_failed", "password");
           throw new AuthError(401, "email or password is wrong");
+        }
+        if (!user.active) {
+          store.log(user.user_id, body.email, "login_failed", user.status);
+          refuseInactive(user);
         }
         // A registered passkey replaces the password as first factor.
         if (store.passkeys(user.user_id).length) {
@@ -201,8 +302,11 @@ export function createAuth(store: AuthStore, env: Record<string, string | undefi
         }
         const parsed = VerifyCallback.safeParse(JSON.parse(raw));
         if (parsed.success) {
+          const result = outcome(parsed.data);
           const ch = store.challengeByVerifyId(parsed.data.request_id);
-          if (ch) settle(ch, outcome(parsed.data), parsed.data.channel ?? null);
+          if (ch) settle(ch, result, parsed.data.channel ?? null);
+          const su = ch ? null : store.signupByVerifyId(parsed.data.request_id);
+          if (su && result) store.settleSignup(su.signup_id, result, parsed.data.channel ?? null);
         }
         return new Response(null, { status: 204 });
       },
@@ -213,8 +317,10 @@ export function createAuth(store: AuthStore, env: Record<string, string | undefi
       POST: async (req: Req) => {
         if (!getVerifier().mock) throw new AuthError(404, "no such endpoint");
         const body = MockBody.parse(await req.json());
-        const ch = ownChallenge(req, store.challenge(body.challenge_id));
-        settle(ch, body.decision === "approve" ? "approved" : "rejected", "mock_tap");
+        const decision = body.decision === "approve" ? "approved" : "rejected";
+        const su = store.signup(body.challenge_id);
+        if (su) store.settleSignup(su.signup_id, decision, "mock_tap");
+        else settle(ownChallenge(req, store.challenge(body.challenge_id)), decision, "mock_tap");
         return Response.json({ ok: true });
       },
     },
@@ -271,7 +377,11 @@ export function createAuth(store: AuthStore, env: Record<string, string | undefi
           throw new AuthError(401, "passkey not accepted");
         }
         const user = store.user(userId);
-        if (!user?.active) throw new AuthError(401, "passkey not accepted");
+        if (!user || user.status === "disabled") throw new AuthError(401, "passkey not accepted");
+        if (!user.active) {
+          store.log(user.user_id, user.email, "login_failed", `passkey, ${user.status}`);
+          refuseInactive(user);
+        }
         if (passkeyLogin2fa) return Response.json({ user: null, challenge: await startChallenge(user, "login") });
         const token = store.createSession(user.user_id);
         store.log(user.user_id, user.email, "login_ok", "passkey");
@@ -292,6 +402,112 @@ export function createAuth(store: AuthStore, env: Record<string, string | undefi
         if (!store.deletePasskey(user.user_id, req.params.credential_id)) throw new AuthError(404, "unknown passkey");
         store.log(user.user_id, user.email, "passkey_removed");
         return Response.json({ passkeys: myPasskeys(user.user_id) });
+      },
+    },
+
+    /** Public signup: validates, rate-limits, then sends the phone verification. Same answer for a taken email. */
+    "/api/auth/signup": {
+      POST: async (req: Req, server?: Srv) => {
+        const body = SignupRequest.parse(await req.json());
+        if (body.method === "password" && !body.password)
+          throw new AuthError(400, "a password (min. 12 characters) is required");
+        const ip = clientIp(req, server);
+        const recent = store.recentSignups(ip, body.phone);
+        if (recent.ip >= SIGNUP_LIMIT_IP || recent.phone >= SIGNUP_LIMIT_PHONE) {
+          store.log(null, body.email, "signup_limited", recent.ip >= SIGNUP_LIMIT_IP ? "ip" : "phone");
+          throw new AuthError(429, "too many signups, try again in an hour");
+        }
+        const duplicate = Boolean(store.userByEmail(body.email));
+        const v = getVerifier();
+        let verifyId: string;
+        try {
+          verifyId = await v.start(body.phone);
+        } catch (e) {
+          store.log(null, body.email, "2fa_unavailable", (e as Error).message);
+          throw new AuthError(503, "phone verification unavailable");
+        }
+        const signupId = store.createSignup({
+          email: body.email,
+          name: body.name,
+          organisation: body.organisation,
+          phone: body.phone,
+          pwHash: body.method === "password" ? hashPassword(body.password!) : null,
+          method: body.method,
+          ip,
+          duplicate,
+          verifyId,
+        });
+        store.log(null, body.email, "signup_started", duplicate ? "email exists" : body.method);
+        const res: SignupResponse = {
+          signup_id: signupId,
+          phone_hint: "•••" + body.phone.slice(-3),
+          channels: [...v.workflow],
+          mock: v.mock,
+        };
+        return Response.json(res);
+      },
+    },
+
+    /** Polled during the phone verification; a verified password signup becomes a pending account here. */
+    "/api/auth/signup/:signup_id": {
+      GET: (req: Params<"signup_id">) => Response.json({ status: signupStatus(ownSignup(req.params.signup_id)) }),
+    },
+
+    "/api/auth/signup/:signup_id/verify": {
+      POST: async (req: Params<"signup_id">) => {
+        const { code } = SignupCode.parse(await req.json());
+        const su = store.useSignup(req.params.signup_id);
+        if (!su) throw new AuthError(401, "code expired or too many attempts, start again");
+        if (!(await getVerifier().check(su.verify_id, code))) throw new AuthError(401, "code is wrong");
+        store.settleSignup(su.signup_id, "approved", "code");
+        return Response.json({ status: signupStatus(ownSignup(su.signup_id)) });
+      },
+    },
+
+    "/api/auth/signup/:signup_id/passkey/options": {
+      POST: async (req: Params<"signup_id">) => {
+        const su = passkeySignup(req.params.signup_id);
+        return Response.json(
+          await passkeys.registrationOptions({ user_id: su.planned_user_id, email: su.email, name: su.name }),
+        );
+      },
+    },
+
+    "/api/auth/signup/:signup_id/passkey": {
+      POST: async (req: Params<"signup_id">) => {
+        const su = passkeySignup(req.params.signup_id);
+        const body = WebauthnBody.parse(await req.json());
+        let credential: Awaited<ReturnType<typeof passkeys.verifyRegistration>>;
+        try {
+          credential = await passkeys.verifyRegistration(
+            su.planned_user_id,
+            body.ticket,
+            body.response as unknown as RegistrationResponseJSON,
+          );
+        } catch (e) {
+          throw new AuthError(400, (e as Error).message);
+        }
+        completeSignup(su, credential);
+        return Response.json({ status: "submitted" });
+      },
+    },
+
+    "/api/admin/users/:user_id/approve": {
+      POST: async (req: Params<"user_id">) => {
+        const admin = requireUser(req, "admin");
+        const { role } = ApproveBody.parse(await req.json());
+        const user = store.decide(req.params.user_id, { approve: true, role }, admin.email);
+        if (!user) throw new AuthError(409, "this user is not waiting for approval");
+        return Response.json({ user });
+      },
+    },
+
+    "/api/admin/users/:user_id/reject": {
+      POST: (req: Params<"user_id">) => {
+        const admin = requireUser(req, "admin");
+        const user = store.decide(req.params.user_id, { approve: false }, admin.email);
+        if (!user) throw new AuthError(409, "this user is not waiting for approval");
+        return Response.json({ user });
       },
     },
 
@@ -325,6 +541,8 @@ export function createAuth(store: AuthStore, env: Record<string, string | undefi
         const { active } = ActiveBody.parse(await req.json());
         const target = store.user(req.params.user_id);
         if (!target) throw new AuthError(404, "unknown user");
+        if (target.status === "pending" || target.status === "rejected")
+          throw new AuthError(409, "approve or reject this signup instead");
         if (!active && target.user_id === admin.user_id) throw new AuthError(409, "you cannot disable yourself");
         if (!active && target.role === "admin" && store.activeAdmins() <= 1)
           throw new AuthError(409, "the last active admin cannot be disabled");
