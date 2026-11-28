@@ -5,7 +5,6 @@ import type { AnalystPerson, ConfirmedPerson } from "./analyst-people.ts";
 import { CriterionTag, ExplanationTag } from "./tags.tsx";
 import { decidedTitle, Dots, STRENGTH_LABEL } from "./ui.tsx";
 import { openCase, rowShown } from "./morph.ts";
-import { usd } from "./format.ts";
 
 /** An accusation's state on a row: the proof verdict, or "drafted" before the proof is checked. */
 export type RowAccusation = "proven" | "strong" | "insufficient" | "drafted";
@@ -15,15 +14,6 @@ const ACCUSATION: Record<RowAccusation, { word: string; tone: string }> = {
   insufficient: { word: "Accusation · not enough yet", tone: "bg-fraud-soft text-fraud" },
   drafted: { word: "Accusation drafted", tone: "bg-bg text-ink-2" },
 };
-
-/**
- * Why this person is on the list, in one plain line: the case's own reason ("Finance manager · 82 unlisted payees ·
- * $1.6M"), with the money at stake added when the reason does not already say it.
- */
-export function reasonLine(card: { reason: string; amount: string }): string {
-  const money = Number(card.amount);
-  return /\$/.test(card.reason) || !money ? card.reason : `${card.reason} · ${usd(money)} at stake`;
-}
 
 const ROW_GRID =
   "grid grid-cols-[minmax(0,1fr)_auto_12px] gap-x-3 gap-y-2 px-3 md:grid-cols-[minmax(155px,1fr)_minmax(0,2fr)_110px_12px] md:gap-x-5 md:px-4";
@@ -146,7 +136,6 @@ export function AnalystPersonRow({
               ))}
             </span>
           )}
-          {card?.reason && <span className="text-[13px] text-ink-2">{reasonLine(card)}</span>}
           {accusation && (
             <span className={`w-fit rounded-full px-2 py-0.5 text-[12px] font-medium ${ACCUSATION[accusation].tone}`}>
               {ACCUSATION[accusation].word}

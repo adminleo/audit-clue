@@ -32,10 +32,12 @@ export function AnalystDatasets({ children }: { children: ReactNode }) {
     <div className="mx-auto w-full max-w-5xl px-4 py-6 md:px-8 md:py-8">
       <header className="mb-7 flex flex-wrap items-end justify-between gap-4 border-b border-line pb-5">
         <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Analyst</h1>
-        <label className="flex flex-col gap-1 text-[12px] font-medium text-muted">
-          Dataset
+        {/* One control like the app's buttons: the muted label inside, the value after it, our chevron. The select
+            itself covers the whole control, so any click opens it and the keyboard and screen readers get the native one. */}
+        <label className="relative inline-flex h-9 items-center rounded-md border border-line-2 bg-panel text-[13px] transition-colors hover:border-ink-2 has-[select:focus-visible]:outline-2 has-[select:focus-visible]:outline-offset-2 has-[select:focus-visible]:outline-accent">
+          <span className="pointer-events-none absolute left-3 text-muted">Dataset</span>
           <select
-            className="max-w-full rounded-lg border border-line-2 bg-panel px-3 py-2 text-sm font-medium text-ink focus-visible:outline-accent"
+            className="h-full max-w-[280px] cursor-pointer appearance-none truncate rounded-md bg-transparent pl-[70px] pr-8 font-medium text-ink outline-none"
             value={id}
             onChange={(event) => choose(event.target.value)}
           >
@@ -51,6 +53,18 @@ export function AnalystDatasets({ children }: { children: ReactNode }) {
               ))}
             </optgroup>
           </select>
+          <svg
+            aria-hidden
+            viewBox="0 0 12 12"
+            className="pointer-events-none absolute right-3 h-3 w-3 text-muted"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M3 4.5 6 7.5 9 4.5" />
+          </svg>
         </label>
       </header>
       {options.error && <ErrorLine error={`Could not load synthetic datasets. ${options.error}`} />}
