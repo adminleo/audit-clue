@@ -1,13 +1,20 @@
 /** Gemini over plain fetch (generateContent, v1beta). The only module that sees GEMINI_API_KEY. */
 import type { z } from "zod";
 
-export type Part = { text: string };
+export type FunctionCall = { name: string; args?: Record<string, unknown> };
+export type Part =
+  | { text: string }
+  | { functionCall: FunctionCall }
+  | { functionResponse: { name: string; response: Record<string, unknown> } };
 export type Content = { role: "user" | "model"; parts: Part[] };
+
+export type FunctionDeclaration = { name: string; description: string; parametersJsonSchema: object };
 
 export type GenerateRequest = {
   model: string;
   system: string;
   contents: Content[];
+  tools?: FunctionDeclaration[];
   /** Structured output: the model must answer with JSON matching this schema. */
   responseJsonSchema?: object;
 };
@@ -36,7 +43,7 @@ export function loadLlmConfig(env: Record<string, string | undefined> = Bun.env)
   };
 }
 
-/** zod → JSON schema for `responseJsonSchema` (no `$schema` key). */
+/** zod → JSON schema for `responseJsonSchema` / `parametersJsonSchema` (no `$schema` key). */
 export function jsonSchema(schema: z.ZodType): object {
   const { $schema: _, ...rest } = (schema.toJSONSchema() as Record<string, unknown>) ?? {};
   return rest;
@@ -68,6 +75,7 @@ export function geminiModel(cfg: LlmConfig, http: typeof fetch = fetch): Model {
     const body = {
       systemInstruction: { parts: [{ text: req.system }] },
       contents: req.contents,
+      ...(req.tools?.length ? { tools: [{ functionDeclarations: req.tools }] } : {}),
       generationConfig: {
         temperature: 0,
         ...(req.responseJsonSchema
@@ -99,3 +107,5 @@ export const textOf = (parts: Part[]) =>
     .map((p) => ("text" in p ? p.text : ""))
     .join("")
     .trim();
+
+export const callsOf = (parts: Part[]) => parts.flatMap((p) => ("functionCall" in p ? [p.functionCall] : []));

@@ -132,8 +132,9 @@ export function workbenchRoutes(
     "/api/admin/evaluation": async (req: Req) => {
       const admin = requireUser(req, "admin");
       const { cfg, pbc } = await context(req);
-      const fresh = query(req, "fresh") === "1";
-      return json(await evaluationFor(cfg, pbc, await bench(req), { fresh, openedBy: admin.name }));
+      const rescan = query(req, "rescan") === "1";
+      const fresh = rescan || query(req, "fresh") === "1";
+      return json(await evaluationFor(cfg, pbc, await bench(req), { fresh, rescan, openedBy: admin.name }));
     },
   };
 }

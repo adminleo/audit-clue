@@ -427,7 +427,13 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
     }),
 
     // Gemini layer (llm/): read-only, 503 without GEMINI_API_KEY.
-    ...llmRoutes(context, { llm: loadLlmConfig(preview ? {} : Bun.env) }),
+    ...llmRoutes(
+      async (req) => {
+        const ctx = await context(req);
+        return { ...ctx, docIds: documentIdsByTx(ctx.pbc) };
+      },
+      { llm: loadLlmConfig(preview ? {} : Bun.env) },
+    ),
 
     // Auditor workbench (workbench/): steps, cases, requests, report; decisions carry the session user. The second
     // opinion on a case (Gemini, advisory) rides on these routes and is off without GEMINI_API_KEY.

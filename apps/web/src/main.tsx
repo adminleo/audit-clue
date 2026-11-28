@@ -18,10 +18,9 @@ import { Legal } from "./pages/Legal.tsx";
 import { Login } from "./pages/Login.tsx";
 import { Signup } from "./pages/Signup.tsx";
 import { Account } from "./pages/Account.tsx";
-import { AccusationScreen } from "./wb/AccusationsScreen.tsx";
+import { AccusationScreen, OldAccusationLink } from "./wb/AccusationsScreen.tsx";
 import { CasesScreen } from "./wb/CasesScreen.tsx";
 import { IntakeScreen } from "./wb/IntakeScreen.tsx";
-import { ReportScreen } from "./wb/ReportScreen.tsx";
 import { RequestsScreen } from "./wb/RequestsScreen.tsx";
 import { RulesScreen } from "./wb/RulesScreen.tsx";
 import { WorkbenchShell } from "./wb/Shell.tsx";
@@ -105,13 +104,15 @@ createRoot(document.getElementById("root")!).render(
               </Page>
             }
           />
-          <Route path="accuse" element={<Navigate to="/app/report" replace />} />
-          <Route path="accuse/:draftId" element={<AccusationScreen />} />
+          {/* Chat and Report are gone: a case page explains itself, from the conclusion back to the records. */}
+          <Route path="accuse" element={<Navigate to="/app/cases" replace />} />
+          <Route path="accuse/:draftId" element={<OldAccusationLink />} />
           <Route path="chat" element={<Navigate to="/app/cases" replace />} />
           <Route path="requests" element={<RequestsScreen />} />
           <Route path="requests/sent/:key" element={<RequestsScreen />} />
-          <Route path="report" element={<ReportScreen />} />
-          <Route path="report/accusations/:draftId" element={<AccusationScreen />} />
+          <Route path="report" element={<Navigate to="/app/cases" replace />} />
+          <Route path="report/accusations/:draftId" element={<OldAccusationLink />} />
+          <Route path="accusations/:draftId" element={<AccusationScreen />} />
           <Route
             path="graph"
             element={

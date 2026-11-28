@@ -91,12 +91,14 @@ async function expenseNearLimit(ctx: Ctx): Promise<Lead[]> {
   const totalClaims = [...stats.values()].reduce((s, r) => s + Number(r.n), 0);
   const totalOdd = [...stats.values()].reduce((s, r) => s + Number(r.odd), 0);
   const oddBase = totalOdd / Math.max(totalClaims, 1);
+  // Bonferroni multiple-testing adjustment across all claimants (family-wise alpha = 0.01, floor z = 3.0).
+  const zMin = Math.max(3, Math.sqrt(2 * Math.log(Math.max(stats.size, 1) / 0.01)));
   const flagged = new Set(
     [...stats]
       .filter(([, r]) => {
         const n = Number(r.n);
         const odd = Number(r.odd);
-        return odd / n >= 0.25 || (odd >= 4 && binomialZ(odd, n, oddBase) >= 3);
+        return odd / n >= 0.25 || (odd >= 4 && binomialZ(odd, n, oddBase) >= zMin);
       })
       .map(([p]) => p),
   );

@@ -50,7 +50,7 @@ test("the preview rejects another dataset, auth endpoints, writes and exports th
   expect((await request("/api/auth/signup", "POST")).status).toBe(403);
   expect((await request("/api/wb/decisions", "POST")).status).toBe(403);
   expect((await request("/api/wb/report/workpaper.html")).status).toBe(403);
-  expect((await request("/api/llm/next-step", "POST")).status).toBe(403);
+  expect((await request("/api/llm/ask", "POST")).status).toBe(403);
   expect(await (await request("/api/llm/status")).json()).toMatchObject({ enabled: false });
   expect(await (await request("/api/wb/decisions")).json()).toEqual([]);
 });

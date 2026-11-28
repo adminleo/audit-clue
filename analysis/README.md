@@ -45,7 +45,7 @@ Below is a direct comparison between these Python scripts (`analysis/`) and the 
 | **Document reader**        | `apps/server/src/evidence/` — deterministic CSV/HTML/unpdf + async GPU `docling-serve` (PR #11: text-layer skip + cache) | Offline Docling CPU/GPU benchmarks + cached bundle summarizer                                          |
 | **Cross-document linking** | `apps/server/src/graph/` — persistent chDB graphology graph (`path`, `sharedNodes`, `clusters`)                          | Ad-hoc pandas joins + manual cross-checks across payee setup, personnel file, and registry extracts    |
 | **Rule comparator**        | `apps/server/src/evidence/build.ts` — deterministic `supports`/`refutes` stance + verbatim quote + PDF `bbox` provenance | Manual verification rules during Practice validation                                                   |
-| **Planner, LLM & 2FA**     | `planner/`, `llm/guide.ts` (Gemini next-step wording), `espresso/` figures, Vonage 2FA + passkeys (PR #12)               | Not duplicated here (production app owns workflow, UI, and 2FA gate)                                   |
+| **Planner, LLM & 2FA**     | `planner/`, `llm/guide.ts` (sourced read-only Gemini Q&A), `espresso/` figures, Vonage 2FA + passkeys (PR #12)           | Not duplicated here (production app owns workflow, UI, and 2FA gate)                                   |
 
 ### 2. Detector coverage comparison (against all 6 verified Practice schemes)
 

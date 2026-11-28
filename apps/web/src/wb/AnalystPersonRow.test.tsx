@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
 import type { PersonFlag, WbCaseCard } from "@audit-clue/contracts";
-import { AnalystPersonRow } from "./AnalystPersonRow.tsx";
+import { AnalystPersonRow, reasonLine } from "./AnalystPersonRow.tsx";
 import type { AnalystPerson, ConfirmedPerson } from "./analyst-people.ts";
 
 const card: WbCaseCard = {
@@ -61,4 +61,24 @@ test("case strength alone cannot confer confirmation, and a checker-only row kee
   expect(onlyConfirmation).toContain('href="/app/rules/people/p1"');
   expect(onlyConfirmation).toContain('href="/app/entry/GJ-001"');
   expect(onlyConfirmation).not.toContain(">Proven<");
+});
+
+test("every row says in one line why the person is there, and shows their accusation when one is drafted", () => {
+  const withReason = { ...card, reason: "Account exec · Jan pay 24×", amount: "194212" };
+  const html = renderToStaticMarkup(
+    <MemoryRouter>
+      <AnalystPersonRow
+        person={{ card: withReason, personId: card.person_id, href: "/app/cases/case-1" }}
+        flags={[{ criterion: "pay", tag: "Pay spike", counts: true, titles: ["Pay far above"] }]}
+        selected={false}
+        accusation="proven"
+      />
+    </MemoryRouter>,
+  );
+  expect(html).toContain("Account exec · Jan pay 24× · $194,212 at stake");
+  expect(html).toContain("Accusation · proven");
+  // A reason that already names the money is kept as it is.
+  expect(reasonLine({ reason: "Finance manager · 82 unlisted payees · $1.6M", amount: "1600000" })).toBe(
+    "Finance manager · 82 unlisted payees · $1.6M",
+  );
 });
