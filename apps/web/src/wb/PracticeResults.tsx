@@ -1,6 +1,7 @@
 import { Link } from "react-router";
 import { PracticeResultsResponse, type WbCaseCard } from "@audit-clue/contracts";
 import { useWb } from "./data.tsx";
+import { ExplanationTag } from "./tags.tsx";
 import { ErrorLine } from "./ui.tsx";
 
 export function PracticeResults({ cases }: { cases: readonly WbCaseCard[] }) {
@@ -39,11 +40,8 @@ export function PracticeResults({ cases }: { cases: readonly WbCaseCard[] }) {
               {p.explanation_tags.length > 0 && (
                 <ul aria-label="Team explanation" className="mt-1.5 flex flex-wrap gap-1.5">
                   {p.explanation_tags.map((tag) => (
-                    <li
-                      key={tag}
-                      className="rounded border border-line-2 bg-bg px-2 py-0.5 text-xs font-medium text-ink-2"
-                    >
-                      {tag}
+                    <li key={tag}>
+                      <ExplanationTag label={tag} />
                     </li>
                   ))}
                 </ul>

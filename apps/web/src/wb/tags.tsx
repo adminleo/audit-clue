@@ -2,7 +2,7 @@
  * Warning-sign tags (criteria.ts), coloured by what kind of thing they measure. The colours stay clear of the
  * workbench's reserved meanings: red is concluded fraud, green checked, amber an open question.
  */
-import type { PersonFlag } from "@audit-clue/contracts";
+import { CRITERIA, type PersonFlag } from "@audit-clue/contracts";
 
 type Kind = "controls" | "payments" | "people" | "books" | "proof";
 
@@ -30,47 +30,93 @@ const KINDS: Record<Kind, { label: string; short: string; chip: string; dot: str
   controls: {
     label: "Approval controls",
     short: "Controls",
-    chip: "border-blue-200 bg-blue-50 text-blue-800",
+    chip: "border-blue-300 bg-blue-100 text-blue-900",
     dot: "bg-blue-600",
   },
   payments: {
     label: "Payees and payments",
     short: "Payments",
-    chip: "border-violet-200 bg-violet-50 text-violet-800",
+    chip: "border-violet-300 bg-violet-100 text-violet-900",
     dot: "bg-violet-600",
   },
   people: {
     label: "Pay and claims",
     short: "Pay & claims",
-    chip: "border-cyan-200 bg-cyan-50 text-cyan-800",
+    chip: "border-cyan-300 bg-cyan-100 text-cyan-900",
     dot: "bg-cyan-600",
   },
   books: {
     label: "Revenue and assets",
     short: "Revenue & assets",
-    chip: "border-fuchsia-200 bg-fuchsia-50 text-fuchsia-800",
+    chip: "border-fuchsia-300 bg-fuchsia-100 text-fuchsia-900",
     dot: "bg-fuchsia-600",
   },
   proof: { label: "Proof from documents", short: "Proof", chip: "border-ink bg-ink text-white", dot: "bg-ink" },
 };
 
-/** One warning sign. Context signs (they never count toward "detected") are grey and dashed. */
-export function CriterionTag({ flag }: { flag: PersonFlag }) {
-  const kind = KIND_OF[flag.criterion];
-  const look = !flag.counts
-    ? "border-dashed border-line-2 bg-transparent text-muted"
-    : kind
-      ? KINDS[kind].chip
-      : "border-line-2 bg-panel text-ink-2";
-  const what = flag.counts ? (kind ? KINDS[kind].label : "Warning sign") : "Context, not counted";
+// Practice submissions and the synthetic generator supply explanation labels without criterion IDs.
+const EXPLANATION_KINDS = new Map<string, Kind>([
+  ["Self-approved outside delegation", "controls"],
+  ["Split just under approval limit", "controls"],
+  ["Three-way match bypass", "controls"],
+  ["Altered invoice numbers", "payments"],
+  ["Bank redirect", "payments"],
+  ["Duplicate supplier payments", "payments"],
+  ["Fast payment", "payments"],
+  ["Manual wire diversion", "payments"],
+  ["Shared bank account", "payments"],
+  ["Undeclared supplier link", "payments"],
+  ["Duplicate payment", "payments"],
+  ["Phantom goods and payments", "payments"],
+  ["Split purchases", "payments"],
+  ["Unauthorized wire", "payments"],
+  ["Undisclosed supplier", "payments"],
+  ["Expense overclaiming", "people"],
+  ["Ghost employee payroll", "people"],
+  ["Personal payroll account", "people"],
+  ["Receipt mismatch", "people"],
+  ["Unauthorized HR record", "people"],
+  ["Ghost payroll", "people"],
+  ["Inflated expenses", "people"],
+  ["Payroll diversion", "people"],
+  ["Post-close credit notes", "books"],
+  ["Year-end revenue cutoff", "books"],
+  ["Capitalized operating costs", "books"],
+  ["Premature revenue", "books"],
+]);
+const CRITERION_BY_TAG = new Map(Object.values(CRITERIA).map((criterion) => [criterion.tag, criterion]));
+const CONTEXT = { label: "Context, not counted", chip: "border-dashed border-line-2 bg-transparent text-muted" };
+const UNCLASSIFIED = { label: "Uncategorized", chip: "border-line-2 bg-panel text-ink-2" };
+
+function criterionStyle(id: string, counts: boolean) {
+  if (!counts) return CONTEXT;
+  const kind = KIND_OF[id];
+  return (kind && KINDS[kind]) ?? UNCLASSIFIED;
+}
+
+function TagChip({ label, chip, title }: { label: string; chip: string; title: string }) {
   return (
     <span
-      title={`${what}: ${flag.titles.join(" · ")}`}
-      className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[12px] font-medium leading-none ${look}`}
+      title={title}
+      className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[12px] font-medium leading-none ${chip}`}
     >
-      {flag.tag}
+      {label}
     </span>
   );
+}
+
+/** One warning sign. Context signs (they never count toward "detected") are grey and dashed. */
+export function CriterionTag({ flag }: { flag: PersonFlag }) {
+  const style = criterionStyle(flag.criterion, flag.counts);
+  return <TagChip label={flag.tag} chip={style.chip} title={`${style.label}: ${flag.titles.join(" · ")}`} />;
+}
+
+/** Practice, synthetic and Admin results supply display text. Keep the original label visible. */
+export function ExplanationTag({ label }: { label: string }) {
+  const criterion = CRITERION_BY_TAG.get(label);
+  const kind = EXPLANATION_KINDS.get(label);
+  const style = criterion ? criterionStyle(criterion.id, criterion.counts) : ((kind && KINDS[kind]) ?? UNCLASSIFIED);
+  return <TagChip label={label} chip={style.chip} title={style.label} />;
 }
 
 /** The colour key, for a column header. */

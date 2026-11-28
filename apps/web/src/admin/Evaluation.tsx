@@ -14,6 +14,7 @@ import {
 } from "@audit-clue/contracts";
 import { api, useApi } from "../api.ts";
 import { n, when } from "../wb/format.ts";
+import { ExplanationTag } from "../wb/tags.tsx";
 import { Btn, Dots, ErrorLine, Tick, Working } from "../wb/ui.tsx";
 
 const pct = (x: number | null) => (x === null ? "—" : `${Math.round(x * 100)} %`);
@@ -144,9 +145,7 @@ function CulpritRow({ c }: { c: EvalCulprit }) {
         {c.flags.length ? (
           <span className="flex flex-wrap gap-1">
             {c.flags.map((f) => (
-              <span key={f} className="rounded border border-line-2 bg-bg px-1.5 py-px text-[12px] text-ink-2">
-                {f}
-              </span>
+              <ExplanationTag key={f} label={f} />
             ))}
           </span>
         ) : (
@@ -275,7 +274,7 @@ function Report({ e }: { e: EvaluationData }) {
             {e.schemes.map((s) => (
               <li key={`${s.kind}-${s.label}`} className="flex flex-wrap items-baseline gap-x-3 py-2.5 text-[14px]">
                 <span className="font-medium">{s.label}</span>
-                <span className="rounded border border-line-2 bg-bg px-1.5 py-px text-[11px] text-ink-2">{s.tag}</span>
+                <ExplanationTag label={s.tag} />
                 <span className="text-[13px] text-muted">{s.kind.replace(/_/g, " ")}</span>
               </li>
             ))}
@@ -325,7 +324,13 @@ function Report({ e }: { e: EvaluationData }) {
                     {r.name}
                   </Link>
                   <span className="text-ink-2"> · {r.reason}</span>
-                  {r.flags.length > 0 && <span className="block text-[13px] text-muted">{r.flags.join(" · ")}</span>}
+                  {r.flags.length > 0 && (
+                    <span className="mt-1 flex flex-wrap gap-1">
+                      {r.flags.map((flag) => (
+                        <ExplanationTag key={flag} label={flag} />
+                      ))}
+                    </span>
+                  )}
                 </span>
               </li>
             ))}
