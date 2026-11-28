@@ -27,9 +27,12 @@ import { loadFreeRecordsFromDir } from "../benchmark/practice.ts";
 import type { AnswerKey, CompanyProfile, FreeRecords } from "../benchmark/types.ts";
 import { loadConfig, ROOT } from "../config.ts";
 import { openDb } from "../db.ts";
+import { ingest } from "../ingest/index.ts";
 import { attributeLeads } from "../detectors/attribution.ts";
 import { receivedDocs, runAllDetectors, storedEvidence } from "../detectors/run.ts";
 import { replayGolden } from "../evidence/golden.ts";
+import { readReceived } from "../evidence/index.ts";
+import { PbcClient } from "../pbc/client.ts";
 import { confinedPath, inside } from "../safe-path.ts";
 
 /**
@@ -241,7 +244,11 @@ async function practiceRanking() {
   };
   const known = new Set(key.culprits.flatMap((c) => c.person_id.split("|")));
   const db = await openDb(cfg);
+  // A fresh checkout has the raw files but no loaded ledger yet: load them (local files only, never a download).
+  await ingest(cfg, db);
   try {
+    // Read the received documents in the local cache first (no request), as "Scan again" does.
+    await readReceived(cfg, db, new PbcClient(cfg), { download: false });
     // The same as `bun run detect`: free-data leads, named where received documents say who acted.
     const leads = attributeLeads(
       await runAllDetectors(cfg.dataset, db, join(cfg.dataDir, "records")),
@@ -315,6 +322,8 @@ async function goldenReplay() {
   const cfg = loadConfig("practice");
   if (!existsSync(join(cfg.dataDir, "raw"))) return null;
   const db = await openDb(cfg);
+  // A fresh checkout has the raw files but no loaded ledger yet: load them (local files only, never a download).
+  await ingest(cfg, db);
   try {
     const rows = await replayGolden(cfg, db);
     if (!rows.length) return null;
