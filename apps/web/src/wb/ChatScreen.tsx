@@ -13,7 +13,7 @@ import { useWb } from "./data.tsx";
 import { DrawerContent, useDrawer } from "./drawer.tsx";
 import { n, usd } from "./format.ts";
 import { sourceOf, storySteps } from "./guide.tsx";
-import { Btn, Dots, SourceChip, STATE_LABEL, STRENGTH_LABEL, useWide, Working } from "./ui.tsx";
+import { Btn, Dots, PageWorking, SourceChip, STATE_LABEL, STRENGTH_LABEL, useWide, Working } from "./ui.tsx";
 
 const Cards = z.array(WbCaseCard);
 const Tests = z.array(WbTest);
@@ -307,7 +307,7 @@ export function ChatScreen() {
   }
 
   if (cards.error) return <p className="p-8 text-[14px] text-ink-2">{cards.error}</p>;
-  if (!cards.data) return <Working>Weighing the test results into cases…</Working>;
+  if (!cards.data) return <PageWorking>Weighing the test results into cases…</PageWorking>;
 
   const p = progress.data;
   // The same people as the Detected page: two or more warning signs, proof, or the auditor's call.
