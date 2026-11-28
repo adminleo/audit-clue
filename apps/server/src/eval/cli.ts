@@ -22,6 +22,7 @@ import { loadConfig, ROOT } from "../config.ts";
 import { openDb } from "../db.ts";
 import { runAllDetectors } from "../detectors/run.ts";
 import { replayGolden } from "../evidence/golden.ts";
+import { inside } from "../safe-path.ts";
 
 /**
  * Holdout companies: fixed seeds that no detector, rule or threshold was ever tuned on. Only measure on them;
@@ -186,7 +187,8 @@ const round = (x: number) => Math.round(x * 100) / 100;
 /** Practice, local only: counts of known culprits among the leads. The answer key never leaves state/. */
 async function practiceRanking(root: string) {
   const cfg = loadConfig("practice", Bun.env, root);
-  const keyPath = join(cfg.stateDir, "labels", "answer-key.json");
+  // Fixed file name inside the dataset's state folder only (path guard, #24).
+  const keyPath = inside(inside(cfg.stateDir, "labels"), "answer-key.json");
   if (!existsSync(keyPath) || !existsSync(join(cfg.dataDir, "raw"))) return null;
   const key = JSON.parse(readFileSync(keyPath, "utf8")) as { culprits: { person_id: string }[] };
   const known = new Set(key.culprits.flatMap((c) => c.person_id.split("|")));
@@ -275,7 +277,7 @@ if (local) {
 }
 
 // The gate covers the synthetic sets only: CI has no Practice data and the repo is public.
-const baselinePath = join(ROOT, "eval", "baseline.json");
+const baselinePath = inside(join(ROOT, "eval"), "baseline.json");
 const gated = (["default", "hardened", "holdout"] as const).map((k) => [k, synthetic[k]] as const);
 if (values["update-baseline"]) {
   mkdirSync(join(ROOT, "eval"), { recursive: true });
