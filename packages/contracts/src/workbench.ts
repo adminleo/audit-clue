@@ -87,6 +87,30 @@ export const WbOriginal = z.object({
   quotes: z.array(z.string()),
 });
 
+/**
+ * The people around a case: whoever the leads keep as neighbours (who only processed the entries, or could have
+ * acted but did not), never accusation targets; and the documents' own words on who requested or approved.
+ */
+export const WbAround = z.object({
+  neighbours: z.array(
+    z.object({
+      person_id: z.string(),
+      name: z.string(),
+      title: z.string().nullable(),
+      relation: z.string(),
+      why: z.string().nullable(),
+    }),
+  ),
+  instructions: z.array(
+    z.object({
+      /** "Requested by", "Approved by", … from the document field. */
+      label: z.string(),
+      quote: z.string(),
+      document_id: z.string(),
+    }),
+  ),
+});
+
 export const WbSourceView = z.object({
   source_id: z.string(),
   /** "Source · Payroll" */
@@ -101,6 +125,10 @@ export const WbSourceView = z.object({
   original: WbOriginal.nullable().default(null),
   /** For a ledger entry: the documents already received for it (opened as `doc:` sources). Never a new request. */
   originals: z.array(z.object({ source_id: z.string(), name: z.string(), kind: WbOriginal.shape.kind })).default([]),
+  /** For a document: the ledger entries it cites (its entry references) and the entry it was received for. */
+  entries: z.array(z.string()).default([]),
+  /** For a ledger entry: the red flags (tests and detectors) whose hits include it, with the one-line why. */
+  started_by: z.array(z.object({ title: z.string(), why: z.string(), source_id: z.string().nullable() })).default([]),
   more: z.object({ label: z.string(), source_id: z.string() }).nullable(),
   /** "How this was computed": the rule in words and the query. */
   computed: z.object({ rule: z.string(), query: z.string() }),
@@ -455,6 +483,7 @@ export type WbRows = z.infer<typeof WbRows>;
 export type WbChart = z.infer<typeof WbChart>;
 export type WbPassage = z.infer<typeof WbPassage>;
 export type WbSourceView = z.infer<typeof WbSourceView>;
+export type WbAround = z.infer<typeof WbAround>;
 export type WbOriginal = z.infer<typeof WbOriginal>;
 export type WbStep = z.infer<typeof WbStep>;
 export type WbProgress = z.infer<typeof WbProgress>;

@@ -39,6 +39,8 @@ const view = (
   passage: null,
   original: null,
   originals: [],
+  entries: [],
+  started_by: [],
   more: null,
   ...v,
 });

@@ -277,8 +277,49 @@ function SourceBody({ id }: { id: string }) {
   return (
     <>
       <p className="mt-1 text-[13px] text-muted">{v.scope}</p>
+      {v.started_by.length > 0 && (
+        <section className="mt-4" aria-label="Started by">
+          <p className="text-[12px] font-semibold uppercase tracking-[0.08em] text-muted">Started by</p>
+          <ul className="mt-1.5 space-y-1.5">
+            {v.started_by.map((f) => (
+              <li key={f.title} className="text-[13px] leading-snug">
+                {f.source_id ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      launchFlight(e.currentTarget);
+                      push(f.source_id!);
+                    }}
+                    className="font-medium text-ink underline decoration-faint underline-offset-[3px] hover:text-accent hover:decoration-accent"
+                  >
+                    {f.title}
+                  </button>
+                ) : (
+                  <span className="font-medium">{f.title}</span>
+                )}
+                <span className="text-ink-2" title={f.why}>
+                  {" "}
+                  · {oneLine(f.why)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {v.originals.length > 0 && <EntryOriginals originals={v.originals} />}
       {v.original && <OriginalView original={v.original} />}
+      {v.entries.length > 0 && (
+        <section className="mt-4" aria-label="Ledger entries in this document">
+          <p className="text-[12px] font-semibold uppercase tracking-[0.08em] text-muted">
+            Ledger entries in this document · {v.entries.length}
+          </p>
+          <p className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[13px]">
+            {v.entries.map((t) => (
+              <EntryCell key={t} id={t} />
+            ))}
+          </p>
+        </section>
+      )}
       {pdf && (
         <PdfViewer
           key={pdf}
@@ -305,6 +346,12 @@ function SourceBody({ id }: { id: string }) {
       )}
     </>
   );
+}
+
+/** The first sentence of a detector's reason, at most ~140 characters: the full text stays on hover. */
+function oneLine(text: string) {
+  const first = text.split(/(?<=[.;])\s+|\s+\[/)[0] ?? text;
+  return first.length > 140 ? `${first.slice(0, 137).trimEnd()}…` : first;
 }
 
 /** The scrolling body of the drawer; a source opened from a chip flies in and lands here (flight.ts). */

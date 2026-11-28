@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
 import { z } from "zod";
-import { AccusationDraft, ProofVerdict, WbProgress, WbSourceView } from "@audit-clue/contracts";
+import { AccusationDraft, ProofVerdict, WbAround, WbProgress, WbSourceView } from "@audit-clue/contracts";
 import { api } from "../api.ts";
 import { useWb, useWbCtx } from "./data.tsx";
 import { Btn, SourceChip } from "./ui.tsx";
@@ -32,7 +32,7 @@ const CHECK: Record<string, string> = {
 };
 
 /** File names for document ids (the panel title of each `doc:` source), read once per set. */
-function useDocNames(ids: string[]) {
+export function useDocNames(ids: string[]) {
   const [names, setNames] = useState<Record<string, string>>({});
   const key = ids.join("|");
   useEffect(() => {
@@ -243,6 +243,56 @@ export function AccusationsLine() {
           );
         })}
       </ul>
+    </section>
+  );
+}
+
+/** A neighbour's relation in words: never a suspect, and why. */
+const RELATION: Record<string, string> = {
+  processor: "processed, not a suspect",
+  "could have acted": "could have acted, cleared",
+};
+
+/**
+ * The people around a case, so nobody mistakes the clerk for the culprit: who only processed the entries, who could
+ * have acted but did not (each with the reason), and the documents' own words on who requested or approved. Read
+ * only; none of them is an accusation target.
+ */
+export function CaseAround({ personId }: { personId: string }) {
+  const state = useWb(`/api/wb/people/${encodeURIComponent(personId)}/around`, WbAround);
+  const around = state.data;
+  const names = useDocNames([...new Set((around?.instructions ?? []).map((i) => i.document_id))]);
+  if (!around || (!around.neighbours.length && !around.instructions.length)) return null;
+  return (
+    <section className="rounded-xl border border-line bg-panel p-5" aria-label="People around this case">
+      <h2 className="text-[17px] font-semibold">Who acted, and who did not</h2>
+      {around.instructions.length > 0 && (
+        <ul className="mt-3 space-y-1.5 text-[14px]">
+          {around.instructions.map((i) => (
+            <li key={`${i.label}|${i.document_id}`} className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+              <span className="text-ink-2">{i.label}</span>
+              <span className="font-medium">“{i.quote}”</span>
+              <SourceChip source={{ source_id: `doc:${i.document_id}`, label: names[i.document_id] ?? "document" }} />
+            </li>
+          ))}
+        </ul>
+      )}
+      {around.neighbours.length > 0 && (
+        <ul className="mt-3 divide-y divide-line border-y border-line">
+          {around.neighbours.map((n) => (
+            <li key={n.person_id} className="py-2.5 text-[14px]">
+              <p>
+                <span className="font-medium">{n.name}</span>
+                {n.title && <span className="text-ink-2"> · {n.title}</span>}
+                <span className="ml-2 rounded-full bg-checked-soft px-2 py-0.5 text-[12px] font-medium text-checked">
+                  {RELATION[n.relation] ?? n.relation}
+                </span>
+              </p>
+              {n.why && <p className="mt-0.5 text-[13px] text-ink-2">{n.why}</p>}
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   );
 }
