@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { buildEvidence } from "../evidence/build.ts";
@@ -247,6 +247,30 @@ test("PracticeCacheOracle measures cache coverage & evidence/request and withhol
     expect(verified.entryPrecision).toBe(1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("PracticeCacheOracle keeps documents inside the cache document directory", () => {
+  const root = mkdtempSync(join(tmpdir(), "practice-cache-boundary-"));
+  try {
+    const cache = join(root, "cache");
+    const docs = join(cache, "docs");
+    const other = join(root, "other-company");
+    const tx = "GJ-2025-0000101";
+    mkdirSync(join(cache, "tx"), { recursive: true });
+    mkdirSync(docs);
+    mkdirSync(other);
+    writeFileSync(join(other, "receipt.csv"), "foreign company");
+    symlinkSync(other, join(docs, "wrong-company"), process.platform === "win32" ? "junction" : "dir");
+    writeFileSync(join(docs, "cached__receipt.csv"), "own company");
+    writeFileSync(join(cache, "tx", tx + ".json"), JSON.stringify({ documents: [
+      { document_id: "wrong-company", filename: "receipt.csv" },
+      { document_id: "cached", filename: "receipt.csv" },
+    ] }));
+    const result = new PracticeCacheOracle(cache).request(tx, "verify document scope");
+    expect(result.docs.map((doc) => doc.document_id)).toEqual(["cached"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

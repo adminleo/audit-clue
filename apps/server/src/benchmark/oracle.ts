@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import type { DocRef } from "../evidence/types.ts";
+import { assertSafeId, confinedPath, UnsafePathError } from "../safe-path.ts";
 import type {
   AnswerKey,
   BenchmarkOracle,
@@ -118,8 +119,8 @@ export class PracticeCacheOracle implements BenchmarkOracle {
 
   constructor(cacheDir: string) {
     const root = resolve(cacheDir);
-    const txDir = existsSync(join(root, "tx")) ? join(root, "tx") : join(root, "pbc");
-    const docsDir = join(root, "docs");
+    const txDir = confinedPath([root], join(root, existsSync(join(root, "tx")) ? "tx" : "pbc"));
+    const docsDir = confinedPath([root], join(root, "docs"));
     this.#txIndex = new Map();
 
     if (!existsSync(txDir)) return;
@@ -128,20 +129,27 @@ export class PracticeCacheOracle implements BenchmarkOracle {
       const txId = file.replace(/\.json$/, "");
       let payload: CachedPbcPayload;
       try {
-        payload = JSON.parse(readFileSync(join(txDir, file), "utf8")) as CachedPbcPayload;
+        payload = JSON.parse(readFileSync(confinedPath([txDir], join(txDir, file)), "utf8")) as CachedPbcPayload;
       } catch {
         continue;
       }
       const docs: DocRef[] = [];
-      for (const d of payload.documents ?? []) {
-        const safe = safeFile(d.filename);
-        const candidates = [
-          join(docsDir, `${d.document_id}__${safe}`),
-          join(docsDir, `${d.document_id}__${d.filename}`),
-          join(docsDir, d.document_id, d.filename),
-          join(docsDir, d.document_id, safe),
-        ];
-        const found = candidates.find((p) => existsSync(p));
+      for (const d of Array.isArray(payload?.documents) ? payload.documents : []) {
+        if (typeof d?.document_id !== "string" || typeof d.filename !== "string") continue;
+        let found: string | undefined;
+        try {
+          const id = assertSafeId(d.document_id, "document id");
+          const safe = safeFile(d.filename);
+          const names = /[\\/]/.test(d.filename) ? [safe] : [safe, d.filename];
+          const candidates = [
+            ...names.map((name) => join(docsDir, `${id}__${name}`)),
+            ...names.map((name) => join(docsDir, id, name)),
+          ];
+          found = candidates.map((path) => confinedPath([docsDir], path)).find((path) => existsSync(path));
+        } catch (error) {
+          if (!(error instanceof UnsafePathError)) throw error;
+          continue;
+        }
         if (!found) continue;
         docs.push({
           source: "pbc",
