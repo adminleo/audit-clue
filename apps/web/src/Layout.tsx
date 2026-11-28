@@ -4,6 +4,7 @@ import { ConfigResponse } from "@audit-clue/contracts";
 import { type Loaded, useApi } from "./api.ts";
 import { Brand } from "./components/Brand.tsx";
 import { PreviewRevision } from "./components/PreviewRevision.tsx";
+import { TabIndicator } from "./motion.tsx";
 import { RequireSession, useSession } from "./session.tsx";
 
 /** Admin tabs: one pill each. */
@@ -13,7 +14,7 @@ const TABS = [
 ];
 
 const pill = ({ isActive }: { isActive: boolean }) =>
-  `rounded-full px-3.5 py-1.5 text-[14px] transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${isActive ? "bg-panel font-medium text-ink shadow-[0_1px_2px_rgba(14,15,17,0.12)]" : "text-muted hover:text-ink"}`;
+  `relative rounded-full px-3.5 py-1.5 text-[14px] transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${isActive ? "font-medium text-ink" : "text-muted hover:text-ink"}`;
 
 function Shell() {
   const { user, logout } = useSession();
@@ -30,7 +31,17 @@ function Shell() {
           <nav aria-label="Admin" className="flex rounded-full border border-line bg-bg p-1">
             {TABS.map((t) => (
               <NavLink key={t.to} to={t.to} end className={pill}>
-                {t.label}
+                {({ isActive }) => (
+                  <>
+                    {isActive && (
+                      <TabIndicator
+                        id="admin-tab"
+                        className="inset-0 rounded-full bg-panel shadow-[0_1px_2px_rgba(14,15,17,0.12)]"
+                      />
+                    )}
+                    <span className="relative z-10">{t.label}</span>
+                  </>
+                )}
               </NavLink>
             ))}
           </nav>

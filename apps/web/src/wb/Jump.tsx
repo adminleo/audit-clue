@@ -81,7 +81,7 @@ export function Jump({ open, setOpen }: { open: boolean; setOpen: (o: boolean) =
       <div
         role="dialog"
         aria-label="Jump to"
-        className="wb-page w-full max-w-[560px] overflow-hidden rounded-xl border border-line bg-panel shadow-[0_24px_60px_-20px_rgba(0,0,0,0.35)]"
+        className="w-full max-w-[560px] overflow-hidden rounded-xl border border-line bg-panel shadow-[0_24px_60px_-20px_rgba(0,0,0,0.35)]"
       >
         <input
           ref={input}

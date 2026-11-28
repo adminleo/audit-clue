@@ -36,7 +36,8 @@ Demo path (target < 60 s): **Cases → a case (breadcrumbs) → its evidence bes
 - Same words everywhere: case states Lead · Investigating · Supported · Concluded · Cleared; evidence strength Indication · Supported · Proven.
 - Every auditor action is logged with its reason (`state/{dataset}/decisions.jsonl`) and can be undone from the toast; only sending a request can't (it spends units).
 - Confirmation dialogs only for sending a request and concluding fraud. Empty states say what comes next. Never a bare spinner.
-- Keyboard: overview ↑/↓ and Enter; case page ← → previous/next, Backspace back to the overview; Esc closes the evidence.
+- Keyboard: overview J/K (or ↑/↓) and Enter; case page ← → previous/next, Backspace back to the overview; Esc closes the evidence; ⌘K Jump.
+- **Motion** (`apps/web/src/motion.tsx`, Motion library; after Emil Kowalski's "You don't need animations"): only to explain where something came from or went, what moved, or that an action registered. Never for what the keyboard does (J/K highlight, ← → case change, ⌘K Jump open instantly) or for hover; screen changes are instant. Fast: ~200 ms in, ~150 ms out; things that move to a new place (tab indicator, re-sorted rows, rows that close a gap) use a spring without bounce; content that opens below something grows its height so what is below slides instead of jumping. Overlays leave the way they came (drawer to the right, sheet down, toast down, menu back into the avatar). Buttons dip to 97 % on press. The source flight lands in ~440 ms; the case replay plays once per case per session. Reduced motion (system setting) removes movement and keeps fades; smooth scrolls become instant.
 - Plain words: "Red flags" (not tests), "Lines that trip it", "Money not explained", "Investigate these people" / "Not a problem…", "N of 60 requests" (not units).
 
 ## (1) Intake — `/app/intake`, `/app/intake/{file_id}`

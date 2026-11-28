@@ -13,6 +13,7 @@ import { AddFlag, ProposedFlags } from "./flags.tsx";
 import { ScanButton } from "./scan.tsx";
 import { money, n, of, when } from "./format.ts";
 import { Btn, decidedTitle, Empty, ErrorLine, Num, ReasonPrompt, Tick, Working } from "./ui.tsx";
+import { Reveal } from "../motion.tsx";
 
 const Tests = z.array(WbTest);
 const Cards = z.array(WbCaseCard);
@@ -144,7 +145,7 @@ function TestRow({ t, selected, onToggle }: { t: WbTest; selected: boolean; onTo
             >
               <svg
                 viewBox="0 0 12 12"
-                className={`mt-[6px] h-3 w-3 shrink-0 text-muted ${expanded ? "rotate-90" : ""}`}
+                className={`mt-[6px] h-3 w-3 shrink-0 text-muted transition-transform duration-200 motion-reduce:transition-none ${expanded ? "rotate-90" : ""}`}
                 aria-hidden
               >
                 <path
@@ -289,11 +290,11 @@ function TestRow({ t, selected, onToggle }: { t: WbTest; selected: boolean; onTo
         )}
       </div>
 
-      {expanded && !passed && (
+      <Reveal show={expanded && !passed}>
         <div className="border-t border-line px-4 py-3.5 md:pl-[60px]">
           <TestLines testId={t.test_id} />
         </div>
-      )}
+      </Reveal>
     </li>
   );
 }
@@ -377,7 +378,9 @@ export function TestsScreen() {
         </p>
       )}
 
-      {adding && <AddFlag onDone={() => setAdding(false)} />}
+      <Reveal show={adding}>
+        <AddFlag onDone={() => setAdding(false)} />
+      </Reveal>
       <ProposedFlags />
 
       <div className="mt-6">

@@ -6,6 +6,7 @@
 import { type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { z } from "zod";
+import { AnimatePresence, motion } from "motion/react";
 import {
   countedFlags,
   flagsByPerson,
@@ -17,6 +18,7 @@ import {
 } from "@audit-clue/contracts";
 import { api } from "../api.ts";
 import { useLlmEnabled } from "../components/llm.ts";
+import { ENTER, Reveal, scrollBehavior } from "../motion.tsx";
 import { useWb } from "./data.tsx";
 import { DrawerContent, useDrawer } from "./drawer.tsx";
 import { n, usd } from "./format.ts";
@@ -41,6 +43,9 @@ type Msg =
   | { id: number; kind: "case"; caseId: string }
   | { id: number; kind: "guide"; body: ReactNode; gemini?: boolean };
 type NewMsg = Msg extends infer T ? (T extends Msg ? Omit<T, "id"> : never) : never;
+
+/** A message arriving: it fades up into place. History on first render stays still (AnimatePresence initial). */
+const arrive = { initial: { opacity: 0, y: 6 }, animate: { opacity: 1, y: 0, transition: ENTER } };
 
 /** One case, introduced in plain words, read live from its case file. */
 function CaseIntro({
@@ -203,7 +208,7 @@ export function ChatScreen() {
     };
   }, [setDocked, close]);
   useEffect(() => {
-    end.current?.scrollIntoView({ block: "end", behavior: "smooth" });
+    end.current?.scrollIntoView({ block: "end", behavior: scrollBehavior() });
   }, [msgs.length, busy]);
   useEffect(() => {
     if (!busy) return;
@@ -349,7 +354,7 @@ export function ChatScreen() {
                   case shows its proof next to the chat; you decide on the case page.
                 </p>
               )}
-              {!current && (
+              <Reveal show={!current}>
                 <ul className="mt-3 divide-y divide-line rounded-xl border border-line bg-panel">
                   {detected.map((c) => (
                     <li key={c.case_id}>
@@ -368,56 +373,60 @@ export function ChatScreen() {
                     </li>
                   ))}
                 </ul>
-              )}
-              {first && !current && (
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <Btn size="sm" kind="primary" onClick={() => showCase(first.case_id)}>
-                    Start with {first.name}
-                  </Btn>
-                  <Btn size="sm" onClick={() => void navigate("/app/cases")}>
-                    Show all cases
-                  </Btn>
-                </div>
-              )}
+                {first && (
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <Btn size="sm" kind="primary" onClick={() => showCase(first.case_id)}>
+                      Start with {first.name}
+                    </Btn>
+                    <Btn size="sm" onClick={() => void navigate("/app/cases")}>
+                      Show all cases
+                    </Btn>
+                  </div>
+                )}
+              </Reveal>
             </div>
 
-            {msgs.map((m) => {
-              if (m.kind === "you")
+            <AnimatePresence initial={false}>
+              {msgs.map((m) => {
+                if (m.kind === "you")
+                  return (
+                    <motion.p
+                      key={m.id}
+                      {...arrive}
+                      className="max-w-[85%] self-end rounded-2xl rounded-br-md bg-ink px-4 py-2.5 text-[15px] text-white"
+                    >
+                      {m.text}
+                    </motion.p>
+                  );
+                if (m.kind === "case") {
+                  // In a red-flag walk the count is within that flag's people.
+                  const i = walk ? walk.indexOf(m.caseId) : list.findIndex((c) => c.case_id === m.caseId);
+                  const nx = nextOf(m.caseId);
+                  return (
+                    <motion.div key={m.id} {...arrive}>
+                      <CaseIntro
+                        caseId={m.caseId}
+                        pos={i + 1}
+                        total={walk ? walk.length : list.length}
+                        scope={walk ? "for this red flag" : undefined}
+                        onStory={() => void story(m.caseId)}
+                        onNext={nx ? () => showCase(nx.case_id) : null}
+                      />
+                    </motion.div>
+                  );
+                }
                 return (
-                  <p
-                    key={m.id}
-                    className="max-w-[85%] self-end rounded-2xl rounded-br-md bg-ink px-4 py-2.5 text-[15px] text-white"
-                  >
-                    {m.text}
-                  </p>
+                  <motion.div key={m.id} {...arrive} className="text-[15px] leading-relaxed text-ink">
+                    {m.body}
+                    {m.gemini && (
+                      <p className="mt-1.5 text-[11px] text-faint">
+                        Worded by Gemini · only sentences with a source are kept
+                      </p>
+                    )}
+                  </motion.div>
                 );
-              if (m.kind === "case") {
-                // In a red-flag walk the count is within that flag's people.
-                const i = walk ? walk.indexOf(m.caseId) : list.findIndex((c) => c.case_id === m.caseId);
-                const nx = nextOf(m.caseId);
-                return (
-                  <CaseIntro
-                    key={m.id}
-                    caseId={m.caseId}
-                    pos={i + 1}
-                    total={walk ? walk.length : list.length}
-                    scope={walk ? "for this red flag" : undefined}
-                    onStory={() => void story(m.caseId)}
-                    onNext={nx ? () => showCase(nx.case_id) : null}
-                  />
-                );
-              }
-              return (
-                <div key={m.id} className="text-[15px] leading-relaxed text-ink">
-                  {m.body}
-                  {m.gemini && (
-                    <p className="mt-1.5 text-[11px] text-faint">
-                      Worded by Gemini · only sentences with a source are kept
-                    </p>
-                  )}
-                </div>
-              );
-            })}
+              })}
+            </AnimatePresence>
             {busy && (
               <p className="text-[14px] text-muted">
                 Reading the cases and the ledger… <span className="num">{secs}</span> s

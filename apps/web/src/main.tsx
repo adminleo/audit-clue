@@ -1,6 +1,7 @@
 import { type PropsWithChildren, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router";
+import { MotionConfig } from "motion/react";
 import { Evaluation } from "./admin/Evaluation.tsx";
 import { UsersAdmin } from "./admin/UsersAdmin.tsx";
 import { Layout } from "./Layout.tsx";
@@ -36,7 +37,10 @@ const Page = ({ children }: { children: React.ReactNode }) => (
 function AppRoot({ children }: PropsWithChildren) {
   return (
     <StrictMode>
-      <PreviewProvider>{children}</PreviewProvider>
+      {/* Reduced motion (system setting): Motion drops movement and keeps fades. */}
+      <MotionConfig reducedMotion="user">
+        <PreviewProvider>{children}</PreviewProvider>
+      </MotionConfig>
     </StrictMode>
   );
 }

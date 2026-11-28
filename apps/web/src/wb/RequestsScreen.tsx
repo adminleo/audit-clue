@@ -4,6 +4,7 @@
  * concern, with the checks that were made between the two.
  */
 import { type CSSProperties, useEffect, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import { Link, useNavigate, useParams } from "react-router";
 import { WbRequests, WbReturned, WbSent, type WbSuggestion } from "@audit-clue/contracts";
 import { api } from "../api.ts";
@@ -24,6 +25,7 @@ import {
   Tick,
   Working,
 } from "./ui.tsx";
+import { MOVE, Reveal, rowExit } from "../motion.tsx";
 
 const REQUESTS = "/api/wb/requests";
 /** How many suggestions are shown before "Show the rest". */
@@ -134,7 +136,7 @@ function SuggestionCard({
   const decide = useDecide();
   const [skipping, setSkipping] = useState(false);
   return (
-    <li
+    <div
       className={`rounded-lg border border-line-2 bg-panel p-5 ${draftBorder(s.decided)}`}
       title={decidedTitle(s.decided)}
     >
@@ -199,7 +201,7 @@ function SuggestionCard({
           />
         </div>
       )}
-    </li>
+    </div>
   );
 }
 
@@ -307,7 +309,23 @@ function RequestsList() {
 
   const open = d?.suggestions.filter((s) => s.status === "suggested") ?? [];
   const handled = d?.suggestions.filter((s) => s.status !== "suggested") ?? [];
-  const visible = showAll ? open : open.slice(0, FIRST_PAGE);
+
+  // A card that is sent or skipped folds away and the ones below glide up. The gap above each card sits inside the
+  // animated row, so it folds with it. The cards after the first page open and close with "Show the rest".
+  const card = (s: WbSuggestion) => (
+    <motion.li key={s.suggestion_id} layout="position" transition={MOVE} exit={rowExit}>
+      <div className="pt-3">
+        <SuggestionCard
+          s={s}
+          affordable={d !== undefined && d.used + s.units <= d.budget}
+          onRequest={(x) => {
+            setError(undefined);
+            setConfirming(x);
+          }}
+        />
+      </div>
+    </motion.li>
+  );
 
   return (
     <div className="mx-auto w-full max-w-[1200px] px-4 py-6 md:px-8 md:py-8">
@@ -348,27 +366,21 @@ function RequestsList() {
               Suggested{" "}
               <span className="num font-normal text-muted">· {of(open.length, d.suggestions.length)} still open</span>
             </h2>
-            {open.length === 0 ? (
+            <ul>
+              <AnimatePresence initial={false}>{open.slice(0, FIRST_PAGE).map(card)}</AnimatePresence>
+            </ul>
+            <Reveal show={showAll}>
+              <ul>
+                <AnimatePresence initial={false}>{open.slice(FIRST_PAGE).map(card)}</AnimatePresence>
+              </ul>
+            </Reveal>
+            <Reveal show={open.length === 0}>
               <div className="mt-3">
                 <Empty>
                   Every suggestion has been sent or skipped. New ones appear here when a case needs a document.
                 </Empty>
               </div>
-            ) : (
-              <ul className="mt-3 space-y-3">
-                {visible.map((s) => (
-                  <SuggestionCard
-                    key={s.suggestion_id}
-                    s={s}
-                    affordable={d.used + s.units <= d.budget}
-                    onRequest={(x) => {
-                      setError(undefined);
-                      setConfirming(x);
-                    }}
-                  />
-                ))}
-              </ul>
-            )}
+            </Reveal>
             {open.length > FIRST_PAGE && (
               <div className="mt-3">
                 <Btn kind="secondary" size="sm" onClick={() => setShowAll((v) => !v)}>

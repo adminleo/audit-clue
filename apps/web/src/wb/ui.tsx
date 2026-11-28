@@ -6,10 +6,12 @@
  * - every number and every source chip opens the evidence drawer.
  */
 import { type FormEvent, type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { motion } from "motion/react";
 import type { WbDecided, WbSourceRef, WbStrength } from "@audit-clue/contracts";
 import { useDrawer } from "./drawer.tsx";
 import { when } from "./format.ts";
 import { launchFlight } from "./flight.ts";
+import { ENTER, fade, popIn } from "../motion.tsx";
 
 export const STRENGTH_LABEL: Record<WbStrength, string> = {
   indication: "Indication",
@@ -177,7 +179,7 @@ export function Btn({
   return (
     <button
       type="button"
-      className={`rounded-md font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${k} ${s} ${className}`}
+      className={`rounded-md font-medium transition-[color,background-color,border-color,scale] duration-100 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50 disabled:active:scale-100 ${k} ${s} ${className}`}
       {...rest}
     >
       {children}
@@ -203,38 +205,46 @@ export function ReasonPrompt({
 }) {
   const [reason, setReason] = useState("");
   const ref = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => ref.current?.focus(), []);
+  useEffect(() => ref.current?.focus({ preventScroll: true }), []);
   function submit(e: FormEvent) {
     e.preventDefault();
     if (required && !reason.trim()) return;
     onSubmit(reason.trim());
   }
   return (
-    <form
-      onSubmit={submit}
-      className="mt-2 rounded-lg border border-line-2 bg-panel p-3"
-      onKeyDown={(e) => e.key === "Escape" && onCancel()}
+    <motion.div
+      initial={{ height: 0, opacity: 0, overflow: "hidden" }}
+      animate={{ height: "auto", opacity: 1, transitionEnd: { overflow: "visible" } }}
+      transition={ENTER}
+      // Focusing inside the clipped box must not scroll it; bring the form into view once it has grown.
+      onAnimationComplete={() => ref.current?.form?.scrollIntoView({ block: "nearest" })}
     >
-      <label className="text-[12px] font-medium text-ink-2">
-        {label}
-        <textarea
-          ref={ref}
-          rows={2}
-          value={reason}
-          onChange={(e) => setReason(e.target.value)}
-          placeholder={placeholder}
-          className="mt-1 block w-full resize-none rounded-md border border-line-2 bg-panel px-2.5 py-1.5 text-[13px] font-normal outline-none focus:border-ink-2"
-        />
-      </label>
-      <div className="mt-2 flex justify-end gap-2">
-        <Btn size="sm" kind="ghost" onClick={onCancel}>
-          Cancel
-        </Btn>
-        <Btn size="sm" kind="secondary" type="submit" disabled={required && !reason.trim()}>
-          {confirm}
-        </Btn>
-      </div>
-    </form>
+      <form
+        onSubmit={submit}
+        className="mt-2 rounded-lg border border-line-2 bg-panel p-3"
+        onKeyDown={(e) => e.key === "Escape" && onCancel()}
+      >
+        <label className="text-[12px] font-medium text-ink-2">
+          {label}
+          <textarea
+            ref={ref}
+            rows={2}
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder={placeholder}
+            className="mt-1 block w-full resize-none rounded-md border border-line-2 bg-panel px-2.5 py-1.5 text-[13px] font-normal outline-none focus:border-ink-2"
+          />
+        </label>
+        <div className="mt-2 flex justify-end gap-2">
+          <Btn size="sm" kind="ghost" onClick={onCancel}>
+            Cancel
+          </Btn>
+          <Btn size="sm" kind="secondary" type="submit" disabled={required && !reason.trim()}>
+            {confirm}
+          </Btn>
+        </div>
+      </form>
+    </motion.div>
   );
 }
 
@@ -264,13 +274,14 @@ export function ConfirmDialog({
     return () => window.removeEventListener("keydown", onKey);
   }, [onCancel]);
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-ink/25 p-6" onClick={onCancel}>
-      <div
+    <motion.div {...fade} className="fixed inset-0 z-50 grid place-items-center bg-ink/25 p-6" onClick={onCancel}>
+      <motion.div
+        {...popIn}
         ref={ref}
         role="dialog"
         aria-modal="true"
         aria-labelledby="confirm-title"
-        className="w-full max-w-md rounded-xl bg-panel p-6 shadow-[0_24px_48px_-16px_rgba(0,0,0,0.3)]"
+        className="w-full max-w-md origin-center rounded-xl bg-panel p-6 shadow-[0_24px_48px_-16px_rgba(0,0,0,0.3)]"
         onClick={(e) => e.stopPropagation()}
       >
         <h2 id="confirm-title" className="text-[17px] font-semibold tracking-[-0.01em]">
@@ -285,8 +296,8 @@ export function ConfirmDialog({
             {confirm}
           </Btn>
         </div>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }
 

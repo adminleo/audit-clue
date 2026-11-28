@@ -3,11 +3,13 @@
  * and, last, the profile menu (Account, Admin portal for admins, Log out). ⌘K opens Jump from any screen.
  */
 import { useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import { Link, NavLink, Outlet, useLocation } from "react-router";
 import { ConfigResponse, WbProgress } from "@audit-clue/contracts";
 import { Avatar } from "../components/Avatar.tsx";
 import { Mark } from "../components/Brand.tsx";
 import { PreviewRevision } from "../components/PreviewRevision.tsx";
+import { popIn, TabIndicator } from "../motion.tsx";
 import { RequireSession, useSession } from "../session.tsx";
 import { Toaster, useLoading, useWb, WbDataProvider } from "./data.tsx";
 import { DrawerProvider, FloatingDrawer } from "./drawer.tsx";
@@ -41,39 +43,42 @@ function UserMenu() {
       >
         <Avatar user={user} />
       </button>
-      {open && (
-        <div
-          role="menu"
-          className="absolute right-0 top-12 z-50 w-60 rounded-2xl border border-line bg-panel p-1.5 text-[14px] shadow-[0_16px_40px_-16px_rgba(0,0,0,0.25)]"
-        >
-          <div className="flex items-center gap-3 px-3 pb-3 pt-2.5">
-            <Avatar user={user} size={32} />
-            <span className="min-w-0">
-              <span className="block truncate font-medium text-ink">{user.name}</span>
-              <span className="block truncate text-[12px] text-muted">{user.email}</span>
-            </span>
-          </div>
-          <div className="mb-1 border-t border-line" />
-          <Link role="menuitem" to="/app/account" onClick={() => setOpen(false)} className={item}>
-            Account
-          </Link>
-          {user.role === "admin" && (
-            <Link role="menuitem" to="/admin" onClick={() => setOpen(false)} className={item}>
-              Admin portal
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            {...popIn}
+            role="menu"
+            className="absolute right-0 top-12 z-50 w-60 origin-top-right rounded-2xl border border-line bg-panel p-1.5 text-[14px] shadow-[0_16px_40px_-16px_rgba(0,0,0,0.25)]"
+          >
+            <div className="flex items-center gap-3 px-3 pb-3 pt-2.5">
+              <Avatar user={user} size={32} />
+              <span className="min-w-0">
+                <span className="block truncate font-medium text-ink">{user.name}</span>
+                <span className="block truncate text-[12px] text-muted">{user.email}</span>
+              </span>
+            </div>
+            <div className="mb-1 border-t border-line" />
+            <Link role="menuitem" to="/app/account" onClick={() => setOpen(false)} className={item}>
+              Account
             </Link>
-          )}
-          <div className="my-1 border-t border-line" />
-          <button role="menuitem" onClick={() => void logout()} className={`${item} text-muted hover:text-ink`}>
-            Log out
-          </button>
-        </div>
-      )}
+            {user.role === "admin" && (
+              <Link role="menuitem" to="/admin" onClick={() => setOpen(false)} className={item}>
+                Admin portal
+              </Link>
+            )}
+            <div className="my-1 border-t border-line" />
+            <button role="menuitem" onClick={() => void logout()} className={`${item} text-muted hover:text-ink`}>
+              Log out
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
 
 const tab = ({ isActive }: { isActive: boolean }) =>
-  `whitespace-nowrap rounded-full px-3 py-1.5 text-[14px] transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent md:px-4 md:text-[15px] ${isActive ? "bg-bg font-medium text-ink" : "text-muted hover:text-ink"}`;
+  `relative whitespace-nowrap rounded-full px-3 py-1.5 text-[14px] transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent md:px-4 md:text-[15px] ${isActive ? "font-medium text-ink" : "text-muted hover:text-ink"}`;
 
 function Header({ progress }: { progress: WbProgress | undefined }) {
   // Practice vs Final must be unmistakable: a red badge on the Final, on every screen.
@@ -98,10 +103,20 @@ function Header({ progress }: { progress: WbProgress | undefined }) {
           <Mark className="h-6 w-6" />
         </Link>
         <NavLink to="/app/cases" className={tab} title="The people the evidence points at">
-          Analyst
+          {({ isActive }) => (
+            <>
+              {isActive && <TabIndicator id="main-tab" className="inset-0 rounded-full bg-bg" />}
+              <span className="relative z-10">Analyst</span>
+            </>
+          )}
         </NavLink>
         <NavLink to="/app/chat" className={tab}>
-          Chat
+          {({ isActive }) => (
+            <>
+              {isActive && <TabIndicator id="main-tab" className="inset-0 rounded-full bg-bg" />}
+              <span className="relative z-10">Chat</span>
+            </>
+          )}
         </NavLink>
         <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-line-2" />
         {config.data && (
@@ -125,7 +140,7 @@ function Header({ progress }: { progress: WbProgress | undefined }) {
   );
 }
 
-/** The key that replays the page animation: one per screen; moving between cases animates inside the case page. */
+/** The key that resets a screen's state on navigation: one per screen; moving between cases stays inside the case page. */
 const pageKey = (path: string) => path.replace(/^(\/app\/cases\/)[^/]+$/, "$1*");
 
 function Frame() {
@@ -137,11 +152,15 @@ function Frame() {
     <div className="relative flex h-dvh flex-col">
       <Header progress={progress.data} />
       {loading && <div aria-hidden className="wb-loading absolute inset-x-0 top-0 z-40 h-[2px]" />}
-      <main className="flex min-h-0 flex-1 flex-col overflow-x-auto overflow-y-auto pt-[68px]" aria-busy={loading}>
-        <div key={pageKey(pathname)} className="wb-page flex min-h-0 flex-1 flex-col">
+      <motion.main
+        layoutScroll
+        className="flex min-h-0 flex-1 flex-col overflow-x-auto overflow-y-auto pt-[68px]"
+        aria-busy={loading}
+      >
+        <div key={pageKey(pathname)} className="flex min-h-0 flex-1 flex-col">
           <Outlet />
         </div>
-      </main>
+      </motion.main>
       <FloatingDrawer />
       <Jump open={jump} setOpen={setJump} />
       <Toaster />

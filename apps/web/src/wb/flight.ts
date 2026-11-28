@@ -6,8 +6,10 @@
  * scrolled out of view, until the source is closed or another one opens. With reduced motion none of it is drawn.
  */
 
-const LOOP_MS = 260;
-const LINE_MS = 380;
+// Fast enough for something opened all day (Emil Kowalski's rule of thumb: UI motion under 300 ms per step): the
+// source shows ~440 ms after the click. `wb-paper-land` and the quote sweep in style.css are timed to match.
+const LOOP_MS = 180;
+const LINE_MS = 260;
 /** The source shows after this long even if the pen has not arrived (frames paused or slow). */
 const SAFETY_MS = 2400;
 /** A click older than this does not fly (e.g. the drawer opened by the keyboard later). */

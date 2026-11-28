@@ -12,9 +12,11 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import type { z } from "zod";
 import { WbDecision, type WbDecisionBody } from "@audit-clue/contracts";
 import { api } from "../api.ts";
+import { ENTER, EXIT } from "../motion.tsx";
 
 type Toast = { id: number; text: string; decision_id: string | null; error?: boolean };
 
@@ -149,28 +151,35 @@ export function useUndo() {
 export function Toaster() {
   const { toast, clearToast } = useWbCtx();
   const undo = useUndo();
-  if (!toast) return null;
   return (
-    <div
-      role="status"
-      className={`fixed bottom-6 left-6 z-50 flex max-w-md items-center gap-4 rounded-lg bg-ink px-4 py-3 text-[14px] text-white shadow-[0_8px_24px_-8px_rgba(0,0,0,0.25)] ${toast.error ? "ring-2 ring-open" : ""}`}
-    >
-      <span>{toast.text}</span>
-      {toast.decision_id && (
-        <button
-          className="font-semibold underline underline-offset-2"
-          onClick={() => {
-            const id = toast.decision_id!;
-            clearToast();
-            void undo(id);
-          }}
+    <AnimatePresence>
+      {toast && (
+        <motion.div
+          key={toast.id}
+          role="status"
+          className={`fixed bottom-6 left-6 z-50 flex max-w-md items-center gap-4 rounded-lg bg-ink px-4 py-3 text-[14px] text-white shadow-[0_8px_24px_-8px_rgba(0,0,0,0.25)] ${toast.error ? "ring-2 ring-open" : ""}`}
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0, transition: ENTER }}
+          exit={{ opacity: 0, y: 12, transition: EXIT }}
         >
-          Undo
-        </button>
+          <span>{toast.text}</span>
+          {toast.decision_id && (
+            <button
+              className="font-semibold underline underline-offset-2"
+              onClick={() => {
+                const id = toast.decision_id!;
+                clearToast();
+                void undo(id);
+              }}
+            >
+              Undo
+            </button>
+          )}
+          <button aria-label="Dismiss" className="ml-auto text-white/60 hover:text-white" onClick={clearToast}>
+            ×
+          </button>
+        </motion.div>
       )}
-      <button aria-label="Dismiss" className="ml-auto text-white/60 hover:text-white" onClick={clearToast}>
-        ×
-      </button>
-    </div>
+    </AnimatePresence>
   );
 }

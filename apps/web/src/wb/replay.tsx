@@ -17,6 +17,27 @@ import { Btn, SourceChip, STATE_LABEL, STRENGTH_LABEL, Working } from "./ui.tsx"
 const Tests = z.array(WbTest);
 const STEP_MS = 900;
 
+/** sessionStorage: the cases whose replay already ran (or was skipped) in this browser session. */
+const REPLAYED_KEY = "audit-clue:replayed";
+
+function replayedCases(): string[] {
+  try {
+    const ids: unknown = JSON.parse(sessionStorage.getItem(REPLAYED_KEY) ?? "[]");
+    return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
+  } catch {
+    return []; // storage blocked or garbled: replay as if nothing was seen
+  }
+}
+
+function rememberReplayed(caseId: string) {
+  try {
+    const ids = replayedCases();
+    if (!ids.includes(caseId)) sessionStorage.setItem(REPLAYED_KEY, JSON.stringify([...ids, caseId]));
+  } catch {
+    // storage blocked or full: the replay just plays again next time
+  }
+}
+
 type Step = { title: string; body: ReactNode; source?: WbSourceRef | null; tone?: "flag" | "clear" | "open" };
 
 const EXPLANATION: Record<string, { word: string; tone: Step["tone"] }> = {
@@ -63,7 +84,8 @@ export function AuditReplay({ caseId, onDecide }: { caseId: string; onDecide: ()
   const tests = useWb("/api/wb/tests", Tests);
   const progress = useWb("/api/wb/progress", WbProgress);
   const f = state.data?.card.case_id === caseId ? state.data : undefined;
-  const [shown, setShown] = useState(1);
+  // A case already replayed this session opens at the end (shown = Infinity), as if "Skip to the end" was pressed.
+  const [shown, setShown] = useState(() => (replayedCases().includes(caseId) ? Infinity : 1));
   const [run, setRun] = useState(0);
 
   const steps: Step[] = [];
@@ -150,6 +172,11 @@ export function AuditReplay({ caseId, onDecide }: { caseId: string; onDecide: ()
     });
   }
 
+  const done = !!f && shown >= steps.length;
+  useEffect(() => {
+    if (done) rememberReplayed(caseId);
+  }, [done, caseId]);
+
   // Steps appear one after another; "Replay" starts over.
   useEffect(() => {
     if (!f || shown >= steps.length) return;
@@ -159,7 +186,6 @@ export function AuditReplay({ caseId, onDecide }: { caseId: string; onDecide: ()
 
   if (state.error) return <p className="text-[14px] text-ink-2">{state.error}</p>;
   if (!f) return <Working>Replaying how the audit was done…</Working>;
-  const done = shown >= steps.length;
   return (
     <section aria-label="How the audit was done">
       <div className="flex flex-wrap items-baseline justify-between gap-3">
@@ -191,7 +217,7 @@ export function AuditReplay({ caseId, onDecide }: { caseId: string; onDecide: ()
       </div>
       <ol className="relative mt-6 space-y-5 border-l-2 border-line pl-6">
         {steps.slice(0, shown).map((s, i) => (
-          <li key={`${run}-${i}`} className="wb-tick-in relative">
+          <li key={`${run}-${i}`} className={shown === Infinity ? "relative" : "wb-tick-in relative"}>
             <span
               aria-hidden
               className={`absolute -left-[31px] top-1 h-3 w-3 rounded-full border-2 border-panel ${

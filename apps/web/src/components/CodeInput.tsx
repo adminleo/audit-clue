@@ -41,7 +41,12 @@ export function CodeInput({
               focused && i === active ? "border-ink ring-4 ring-ink/5" : "border-line-2"
             }`}
           >
-            {value[i] ?? (focused && i === active ? <span className="h-5 w-px animate-pulse bg-ink" /> : "")}
+            {value[i] ??
+              (focused && i === active ? (
+                <span className="h-5 w-px animate-pulse bg-ink motion-reduce:animate-none" />
+              ) : (
+                ""
+              ))}
           </div>
         ))}
       </div>

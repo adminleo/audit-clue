@@ -203,16 +203,7 @@
 }
 
 /* ---- auditor workbench: motion only where it explains something ------------------------------- */
-
-/* The evidence drawer slides in from the right (200 ms, easing out). */
-.wb-drawer {
-  animation: wb-slide-in 200ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-@keyframes wb-slide-in {
-  from {
-    transform: translateX(100%);
-  }
-}
+/* Overlays, tab indicators, list and height changes are animated with Motion (src/motion.tsx); these are the CSS ones. */
 
 /* Checks tick in one by one while a document is verified: give each item `--i` (its index). */
 .wb-tick-in {
@@ -236,21 +227,13 @@
   }
 }
 
-/* Page transitions: a new screen fades and rises in; moving to the next or previous case slides sideways. */
-.wb-page {
-  animation: wb-page-in 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
-}
+/* Moving to the next or previous case with the buttons slides sideways (the arrow keys change cases instantly). Other
+   screen changes are instant: people switch screens all day, and a fade would only slow them down. */
 .wb-page-next {
   animation: wb-page-next 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 .wb-page-prev {
   animation: wb-page-prev 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-@keyframes wb-page-in {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
 }
 @keyframes wb-page-next {
   from {
@@ -296,16 +279,6 @@
   }
 }
 
-/* Evidence as a bottom sheet on phones. */
-.wb-sheet {
-  animation: wb-sheet-up 220ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-@keyframes wb-sheet-up {
-  from {
-    transform: translateY(100%);
-  }
-}
-
 /* A source's flight (wb/flight.ts): a pen loop around the chip, a line to the panel, a loop around the source. */
 .wb-flight {
   position: fixed;
@@ -315,10 +288,6 @@
   pointer-events: none;
   z-index: 70;
   overflow: visible;
-}
-.wb-flight-fade {
-  transition: opacity 480ms ease-out;
-  opacity: 0 !important;
 }
 /* Where the pen landed: the line keeps a highlight (the loops are drawn by wb/flight.ts). */
 .wb-cited,
@@ -337,7 +306,7 @@ mark.wb-quote.wb-cited {
 }
 .wb-paper-land {
   transform-origin: var(--land-x, 0) var(--land-y, 0);
-  animation: wb-paper-land 560ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: wb-paper-land 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 @keyframes wb-paper-land {
   from {
@@ -378,7 +347,8 @@ mark.wb-quote.wb-cited {
       rgba(253, 224, 71, 0) 96%
     )
     no-repeat 0 60% / 0% 72%;
-  animation: wb-quote-sweep 700ms 620ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+  /* Starts as the sheet lands (wb/flight.ts: ~440 ms after the click), done well under a second later. */
+  animation: wb-quote-sweep 450ms 420ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
 }
 @keyframes wb-quote-sweep {
   to {
@@ -387,13 +357,10 @@ mark.wb-quote.wb-cited {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .wb-drawer,
   .wb-tick-in,
   .wb-pulse,
-  .wb-page,
   .wb-page-next,
   .wb-page-prev,
-  .wb-sheet,
   .wb-paper-land {
     animation: none;
   }

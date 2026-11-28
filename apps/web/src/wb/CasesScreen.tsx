@@ -6,6 +6,7 @@ import { RelatedReviews } from "../pages/ExpenseReviews.tsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { z } from "zod";
+import { AnimatePresence, motion } from "motion/react";
 import {
   detectedCases,
   flagsByPerson,
@@ -23,6 +24,7 @@ import {
   WbSent,
 } from "@audit-clue/contracts";
 import { api } from "../api.ts";
+import { MOVE, Reveal, rowExit, scrollBehavior } from "../motion.tsx";
 import { useDecide, useWb, useWbCtx } from "./data.tsx";
 import { DrawerContent, useDrawer } from "./drawer.tsx";
 import { caseEvidencePack, download, StoryView } from "./guide.tsx";
@@ -84,7 +86,7 @@ function CaseRow({
       data-case-card
       onClick={onOpen}
       title={decidedTitle(c.decided)}
-      className={`${ROW_GRID} w-full scroll-mt-[76px] items-center border-b border-line py-3.5 text-left transition hover:bg-panel ${cursor ? "bg-panel" : ""}`}
+      className={`${ROW_GRID} w-full scroll-mt-[76px] items-center border-b border-line py-3.5 text-left hover:bg-panel ${cursor ? "bg-panel" : ""}`}
     >
       <span className={`min-w-0 truncate text-[15px] font-semibold ${fraud ? "text-fraud" : ""}`}>{c.name}</span>
       <span className="col-span-1 row-start-2 flex min-w-0 flex-wrap items-center gap-1.5 md:col-auto md:row-auto">
@@ -163,13 +165,14 @@ function CasesOverview({ list }: { list: WbCaseCard[] }) {
   if (!tests.data) return <PageWorking>Counting the red flags for each person…</PageWorking>;
   const p = progress.data;
   const row = (c: WbCaseCard) => (
-    <CaseRow
-      key={c.case_id}
-      c={c}
-      flags={flagsOf.get(c.person_id) ?? []}
-      cursor={visible[cursor]?.case_id === c.case_id}
-      onOpen={() => void navigate(`/app/cases/${c.case_id}`)}
-    />
+    <motion.div key={c.case_id} layout="position" transition={MOVE} exit={rowExit}>
+      <CaseRow
+        c={c}
+        flags={flagsOf.get(c.person_id) ?? []}
+        cursor={visible[cursor]?.case_id === c.case_id}
+        onOpen={() => void navigate(`/app/cases/${c.case_id}`)}
+      />
+    </motion.div>
   );
   return (
     <section className="mt-8" aria-label="Investigation leads">
@@ -202,9 +205,8 @@ function CasesOverview({ list }: { list: WbCaseCard[] }) {
       </div>
       <div className="mt-3 border-t border-line">
         <ColumnLabels />
-        {detected.length ? (
-          detected.map(row)
-        ) : (
+        <AnimatePresence initial={false}>{detected.map(row)}</AnimatePresence>
+        {!detected.length && (
           <p className="px-4 py-6 text-[14px] text-muted">
             Nobody yet: no one trips two independent warning signs. Open the others below, or request documents.
           </p>
@@ -219,7 +221,11 @@ function CasesOverview({ list }: { list: WbCaseCard[] }) {
           >
             {showAll ? "Hide" : "Show"} the other {n(others.length)} people a single warning sign touched
           </button>
-          {showAll && <div className="mt-2 border-t border-line opacity-80">{others.map(row)}</div>}
+          <Reveal show={showAll}>
+            <div className="mt-2 border-t border-line opacity-80">
+              <AnimatePresence initial={false}>{others.map(row)}</AnimatePresence>
+            </div>
+          </Reveal>
         </section>
       )}
     </section>
@@ -295,7 +301,7 @@ function ExplanationLine({ e }: { e: WbExplanation }) {
         </p>
         <SourceChip source={e.source} className="mt-px" />
       </div>
-      {menu && !asking && (
+      <Reveal show={menu && !asking}>
         <div className="mt-1.5 flex gap-1.5 pl-1 text-[12px]">
           {(["unlikely", "open"] as const).map((s) => (
             <Btn
@@ -317,8 +323,8 @@ function ExplanationLine({ e }: { e: WbExplanation }) {
             Explains it…
           </Btn>
         </div>
-      )}
-      {asking && (
+      </Reveal>
+      <Reveal show={asking}>
         <ReasonPrompt
           label="What explains it?"
           placeholder="e.g. the 2025 sales commission plan pays these amounts in January"
@@ -336,7 +342,7 @@ function ExplanationLine({ e }: { e: WbExplanation }) {
             );
           }}
         />
-      )}
+      </Reveal>
     </li>
   );
 }
@@ -407,7 +413,7 @@ function YourCall({ file, onRequested }: { file: WbCaseFile; onRequested: () => 
           Dismiss…
         </Btn>
       </div>
-      {mode === "dismiss" && (
+      <Reveal show={mode === "dismiss"}>
         <ReasonPrompt
           label="Why dismiss this case?"
           placeholder="e.g. covered by a delegation the register missed"
@@ -418,8 +424,8 @@ function YourCall({ file, onRequested }: { file: WbCaseFile; onRequested: () => 
             void decide({ target, action: "dismiss", reason }, `${file.card.name}: dismissed`);
           }}
         />
-      )}
-      {mode === "clear" && (
+      </Reveal>
+      <Reveal show={mode === "clear"}>
         <ReasonPrompt
           label="Clear the case because…"
           placeholder={call.consequence}
@@ -430,8 +436,8 @@ function YourCall({ file, onRequested }: { file: WbCaseFile; onRequested: () => 
             void decide({ target, action: "clear", reason }, `${file.card.name}: cleared`);
           }}
         />
-      )}
-      {mode === "conclude" && (
+      </Reveal>
+      <Reveal show={mode === "conclude"}>
         <div className="mt-2 rounded-lg border border-line-2 bg-panel p-3">
           <p className="text-[12px] font-medium text-ink-2">Conclusion</p>
           <div className="mt-1.5 flex flex-wrap gap-3 text-[13px]">
@@ -460,7 +466,7 @@ function YourCall({ file, onRequested }: { file: WbCaseFile; onRequested: () => 
             }}
           />
         </div>
-      )}
+      </Reveal>
       {confirm === "request" && (
         <ConfirmDialog
           title={call.label}
@@ -686,8 +692,8 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).closest("input, textarea, select, [contenteditable], [role=dialog]")) return;
-      if (e.key === "ArrowLeft" && prev) void navigate(`/app/cases/${prev.case_id}`, { state: { dir: "prev" } });
-      if (e.key === "ArrowRight" && next) void navigate(`/app/cases/${next.case_id}`, { state: { dir: "next" } });
+      if (e.key === "ArrowLeft" && prev) void navigate(`/app/cases/${prev.case_id}`);
+      if (e.key === "ArrowRight" && next) void navigate(`/app/cases/${next.case_id}`);
       if (e.key === "Backspace") void navigate("/app/cases");
     };
     window.addEventListener("keydown", onKey);
@@ -750,7 +756,7 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
               caseId={caseId}
               onDecide={() => {
                 setFileOpen(true);
-                setTimeout(() => fileRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+                setTimeout(() => fileRef.current?.scrollIntoView({ behavior: scrollBehavior(), block: "start" }), 50);
               }}
             />
             {!wide && (
