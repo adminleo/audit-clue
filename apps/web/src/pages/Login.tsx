@@ -44,6 +44,9 @@ export function Login() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const passkeySupported = browserSupportsWebAuthn();
+  // Where the browser offers passkeys in the email field, the "Use passkey" button is not needed; it stays only for
+  // browsers that cannot (otherwise a passkey-only account could not log in there). Unknown until checked: hidden.
+  const [autofill, setAutofill] = useState<boolean | null>(null);
   // Bumped to (re)start the autofill request: on load, every few minutes, and after the "Use passkey" dialog.
   const [armed, setArmed] = useState(0);
 
@@ -98,7 +101,9 @@ export function Login() {
     let live = true;
     let mine = false; // busy was set by this path, not by the "Use passkey" dialog
     void (async () => {
-      if (!(await browserSupportsWebAuthnAutofill())) return;
+      const can = await browserSupportsWebAuthnAutofill();
+      if (live) setAutofill(can);
+      if (!can) return;
       try {
         const { ticket, options } = await api("/api/auth/passkey/login/options", WebauthnOptions, post({}));
         if (!live) return;
@@ -174,7 +179,7 @@ export function Login() {
                 >
                   {busy ? "Checking…" : "Continue"}
                 </button>
-                {passkeySupported && (
+                {passkeySupported && autofill === false && (
                   <button
                     type="button"
                     disabled={busy}
