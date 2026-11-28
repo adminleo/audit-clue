@@ -8,6 +8,8 @@
 
 const LOOP_MS = 260;
 const LINE_MS = 380;
+/** The source shows after this long even if the pen has not arrived (frames paused or slow). */
+const SAFETY_MS = 2400;
 /** A click older than this does not fly (e.g. the drawer opened by the keyboard later). */
 const FRESH_MS = 900;
 const SVG = "http://www.w3.org/2000/svg";
@@ -307,5 +309,13 @@ export function land(target: HTMLElement): () => void {
   };
 
   raf = requestAnimationFrame(frame);
-  return finish;
+  // Frames can be paused (a hidden tab): the source never stays hidden waiting for the pen.
+  const safety = window.setTimeout(() => {
+    if (!landed) target.classList.remove("wb-paper-wait");
+  }, SAFETY_MS);
+  const stop = finish;
+  return () => {
+    window.clearTimeout(safety);
+    stop();
+  };
 }
