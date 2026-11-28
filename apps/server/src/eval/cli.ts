@@ -247,7 +247,7 @@ async function practiceRanking() {
   // A fresh checkout has the raw files but no loaded ledger yet: load them (local files only, never a download).
   await ingest(cfg, db);
   try {
-    // Read the received documents in the local cache first (no request), as "Scan again" does.
+    // Read the received documents in the local cache first (no request).
     await readReceived(cfg, db, new PbcClient(cfg), { download: false });
     // The same as `bun run detect`: free-data leads, named where received documents say who acted.
     const leads = attributeLeads(

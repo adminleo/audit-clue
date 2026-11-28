@@ -467,6 +467,31 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
         );
       }
     }
+
+    // Collusion in uncovered billing-hold releases: an employee messaging the clerk who released an uncovered
+    // hold on the same entry to instruct lifting the hold or booking ahead of period close / shipment.
+    const HOLD_RELEASE_DIRECTIVE =
+      /\b(?:release|lift|remove|override|clear)\b[^.\n]{0,40}\b(?:billing\s+)?hold\b|\b(?:bill|book|invoice|post|record)\b[^.\n]{0,50}\b(?:before|prior to)\b[^.\n]{0,30}\b(?:year[- ]?end|period[- ]?end|close|cutoff|ship)/i;
+    const messages = byField(".message");
+    for (const dr of byField(".release_hold")) {
+      if (dr.item.stance !== "supports") continue;
+      const actorId = dr.party?.person_id;
+      if (!actorId) continue;
+      for (const msg of messages) {
+        if (!sameTxOrSingleBundle(dr, msg)) continue;
+        const senderId = msg.party?.person_id;
+        if (!senderId || senderId === actorId) continue;
+        const target = msg.fact.target;
+        const recipientId =
+          target?.kind === "person"
+            ? (target.id ?? resolvePerson({ name: target.label, person_id: null }).person_id)
+            : null;
+        if (recipientId !== actorId) continue;
+        const text = `${msg.fact.value} ${msg.fact.quote}`;
+        if (!HOLD_RELEASE_DIRECTIVE.test(text)) continue;
+        set(msg, "supports", docLabel(dr.doc), `directed uncovered billing hold release executed by ${who(dr.party!)}`);
+      }
+    }
   }
 
   // ---- Invariant 3: Expense claim form line amounts vs. merchant receipts ----

@@ -1,7 +1,7 @@
 /**
  * How the audit was done, replayed for one person: the books scanned, the red flags tripped, could / did / gain,
  * the innocent explanations ruled out, what was checked and where it stands. Each step carries its evidence (a
- * chip that opens it beside the replay). Questions go to the Chat tab ("Ask about this in Chat").
+ * chip that opens it beside the replay).
  * Read-only: nothing here requests documents or records a decision.
  */
 import { type ReactNode, useEffect, useState } from "react";
@@ -60,7 +60,6 @@ export function AuditReplay({ caseId }: { caseId: string }) {
   const f = state.data?.card.case_id === caseId ? state.data : undefined;
   // A case already replayed this session opens at the end (shown = Infinity), as if "Skip to the end" was pressed.
   const [shown, setShown] = useState(() => (replayedCases().includes(caseId) ? Infinity : 1));
-  const [run, setRun] = useState(0);
   // Steps whose explanation is open (the info button beside each title).
   const [info, setInfo] = useState<Set<number>>(new Set());
   const toggleInfo = (i: number) =>
@@ -163,12 +162,12 @@ export function AuditReplay({ caseId }: { caseId: string }) {
     if (done) rememberReplayed(caseId);
   }, [done, caseId]);
 
-  // Steps appear one after another; "Replay" starts over.
+  // Steps appear one after another, once per case per session.
   useEffect(() => {
     if (!f || shown >= steps.length) return;
     const t = setTimeout(() => setShown((s) => s + 1), STEP_MS);
     return () => clearTimeout(t);
-  }, [f, shown, steps.length, run]);
+  }, [f, shown, steps.length]);
 
   if (state.error) return <p className="text-[14px] text-ink-2">{state.error}</p>;
   if (!f) return <Working>Replaying how the audit was done…</Working>;
@@ -183,27 +182,15 @@ export function AuditReplay({ caseId }: { caseId: string }) {
             {f.manager ? ` · reports to ${f.manager}` : ""}
           </p>
         </div>
-        <div className="flex gap-2">
-          {done ? (
-            <Btn
-              size="sm"
-              onClick={() => {
-                setShown(1);
-                setRun((r) => r + 1);
-              }}
-            >
-              Replay
-            </Btn>
-          ) : (
-            <Btn size="sm" onClick={() => setShown(steps.length)}>
-              Skip to the end
-            </Btn>
-          )}
-        </div>
+        {!done && (
+          <Btn size="sm" onClick={() => setShown(steps.length)}>
+            Skip to the end
+          </Btn>
+        )}
       </div>
       <ol className="relative mt-6 space-y-5 border-l-2 border-line pl-6">
         {steps.slice(0, shown).map((s, i) => (
-          <li key={`${run}-${i}`} className={shown === Infinity ? "relative" : "wb-tick-in relative"}>
+          <li key={i} className={shown === Infinity ? "relative" : "wb-tick-in relative"}>
             <span
               aria-hidden
               className={`absolute -left-[31px] top-1 h-3 w-3 rounded-full border-2 border-panel ${

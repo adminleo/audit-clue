@@ -510,6 +510,98 @@ test("release_hold: only the released invoice's own customer's contract can cove
   expect(covered.evidence.find((e) => e.field === "change_history.release_hold")?.stance).toBe("refutes");
 });
 
+test("release_hold correspondence: links employee directing an uncovered hold release, never on active contracts or neutral queries", async () => {
+  const corr = (tx: string, subject: string, body: string) => ({
+    id: `D-CORR-${tx}`,
+    filename: `entry_correspondence-${tx}.html`,
+    tx_ids: [tx],
+    content: `<!doctype html><html><head><title>Correspondence about a ledger entry ${tx}</title></head><body>
+      <div class="msg"><table>
+        <tr><th>From</th><td>Morgan S. Bell (p-00830)</td></tr>
+        <tr><th>To</th><td>Pat K. Reed (p-00813)</td></tr>
+        <tr><th>Sent</th><td>2025-12-29 09:00</td></tr>
+        <tr><th>Subject</th><td>${subject}</td></tr>
+      </table><div class="body"><p>${body}</p></div></div>
+    </body></html>`,
+  });
+  const ch = (tx: string) => ({
+    id: `D-CH-${tx}`,
+    filename: `entry_change_history-${tx}.csv`,
+    tx_ids: [tx],
+    content: [
+      "Record,Change history about a ledger entry",
+      'Source,"Example Corp"',
+      `Journal entry,${tx}`,
+      `Records,"${tx}, customer-000830"`,
+      "",
+      "Changed at,Changed by,Record,Record type,Field,Old value,New value",
+      `2025-12-29 09:23,Pat K. Reed (p-00813),${tx},sales,release_hold,awaiting shipment,released`,
+    ].join("\n"),
+  });
+  const contract = (tx: string, start: string, end: string) => ({
+    id: `D-CT-${tx}`,
+    filename: "contract_file-customer-000830.html",
+    tx_ids: [tx],
+    content: `<!doctype html><html><head><title>Customer contract file customer-000830</title></head><body>
+      <table><tr><th>Party ID</th><td>customer-000830</td></tr></table>
+      <table><thead><tr><th>Reference</th><th>Contract type</th><th>Signed on</th><th>Term start</th><th>Term end</th><th>Contract value</th></tr></thead>
+      <tbody><tr><td>CT-9100</td><td>advance_billing</td><td>${start}</td><td>${start}</td><td>${end}</td><td>100,000.00</td></tr></tbody></table>
+    </body></html>`,
+  });
+  const dir = {
+    persons: [
+      { person_id: "p-00813", name: "Pat K. Reed" },
+      { person_id: "p-00830", name: "Morgan S. Bell" },
+    ],
+    suppliers: [],
+  };
+
+  // 1. Expired contract + hold-release directive -> supports collusion concealment for sender.
+  const expired = await runSyntheticBundle(
+    [
+      ch("GJ-2025-0001010"),
+      contract("GJ-2025-0001010", "2024-01-01", "2025-06-30"),
+      corr(
+        "GJ-2025-0001010",
+        "Release INV-99 before close",
+        "Please release the billing hold on INV-99 before year-end.",
+      ),
+    ],
+    dir,
+  );
+  const msg = expired.evidence.find((e) => e.field === "correspondence.message")!;
+  expect(msg).toMatchObject({ stance: "supports", person_id: "p-00830" });
+  expect(msg.compared_to?.value).toContain("directed uncovered billing hold release");
+
+  // 2. Active advance-billing contract + same email -> release_hold refuted, email stays neutral.
+  const active = await runSyntheticBundle(
+    [
+      ch("GJ-2025-0001011"),
+      contract("GJ-2025-0001011", "2025-01-01", "2026-12-31"),
+      corr(
+        "GJ-2025-0001011",
+        "Release INV-99 before close",
+        "Please release the billing hold on INV-99 before year-end.",
+      ),
+    ],
+    dir,
+  );
+  expect(active.evidence.find((e) => e.field === "change_history.release_hold")?.stance).toBe("refutes");
+  expect(active.evidence.find((e) => e.field === "correspondence.message")?.stance).toBe("neutral");
+
+  // 3. Expired contract + unrelated status email -> email stays neutral.
+  const unrelated = await runSyntheticBundle(
+    [
+      ch("GJ-2025-0001012"),
+      contract("GJ-2025-0001012", "2024-01-01", "2025-06-30"),
+      corr("GJ-2025-0001012", "Shipment status", "Could you confirm the carrier tracking number once shipped?"),
+    ],
+    dir,
+  );
+  expect(unrelated.evidence.find((e) => e.field === "change_history.release_hold")?.stance).toBe("supports");
+  expect(unrelated.evidence.find((e) => e.field === "correspondence.message")?.stance).toBe("neutral");
+});
+
 test("invariant 3: expense claim vs. receipt flags partial overclaim without refuting, and refutes exact clean claim", async () => {
   // Partially inflated claim: line 1 inflated (+45.00), line 2 exact match.
   const inflated = await runSyntheticBundle([

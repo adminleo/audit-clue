@@ -76,6 +76,11 @@ const CONCEALMENT: { field: RegExp; text?: RegExp; label: string }[] = [
   { field: /\.dup_override$/, label: "duplicate check overridden" },
   { field: /\.bank_change$/, text: /unverified bank notice|tied to/i, label: "bank change without a verified notice" },
   { field: /\.release_hold$/, label: "billing hold released without cover" },
+  {
+    field: /\.message$/,
+    text: /directed uncovered billing hold release/i,
+    label: "directed a billing hold release without contract cover",
+  },
   { field: /\.(keyed_address|holder_address)$/, text: /home address/i, label: "payee set up under another name" },
   { field: /\.first_payment$/, label: "payee account set up under another name" },
   { field: /\.(line|amount)$/, text: /overclaimed/i, label: "claim above its receipt (false statement)" },

@@ -56,8 +56,6 @@ export function workbenchRoutes(
     "/api/wb/people/:person_id": async (req: Req) => json(await (await bench(req)).person(req.params.person_id ?? "")),
 
     "/api/wb/tests": async (req: Req) => json(await (await bench(req)).tests()),
-    // "Scan again": every detector over the free data (0 units); red flags and cases are recomputed.
-    "/api/wb/scan": { POST: async (req: Req) => json(await (await bench(req)).scan()) },
     // Red flags asked for in plain words; they wait for a detector (see apps/server/src/detectors/README.md).
     "/api/wb/flags/proposed": {
       GET: async (req: Req) => json((await bench(req)).proposedFlags()),

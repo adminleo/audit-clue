@@ -134,7 +134,7 @@ export class Workbench {
   }
 
   /**
-   * "Scan again": re-reads the documents already received (local files), runs every detector over the free data
+   * Rescan (an evaluation with `rescan`): re-reads the documents already received (local files), runs every detector over the free data
    * (0 units), rewrites state/{dataset}/leads.json and recomputes red flags and cases. Auditor decisions stay.
    */
   async scan(): Promise<{ leads: number; people: number; red_flags: number }> {
