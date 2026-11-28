@@ -5,18 +5,18 @@ Ultra-targeted zero-unit forensic diagnostics for Culprits #5 and #6:
 3. Exact Cash Disbursements vs Accounts Payable reconciliation (strip 'AP pymt - ' properly!).
 4. Goods suppliers vs item_master/list.csv (any supplier missing from item_master? check cached PBC unit prices vs Standard cost!).
 5. Detailed inspection of top Procurement suspects:
-   - Rinmill Seals Corp (split <$50k!), Varbrook Test Rigs LLC, Zimdale Actuators Inc,
-   - Belham Cleaning LLC (10x $519.90), Lumhaven Cleaning Co (9x $2,864.01),
-   - Kilview Radiation Electronics Co, Ostmill Seals Co, Havfield Castings Corp, Norington Consulting LLC, Zimshire Staffing Inc,
+   - <counterparty> (split <$50k!), <counterparty>, <counterparty>,
+   - <counterparty> (10x $519.90), <counterparty> (9x $2,864.01),
+   - <counterparty>, <counterparty>, <counterparty>, <counterparty>, <counterparty>,
    - Late-disclosed suppliers (Jundale, Ternport, Dellport) & all 15+ recurring non-supplier General wire payees (who approves, exact dates vs delegation!).
 6. Detailed inspection of Sales / AR / Bonus suspects:
    - Unpaid AR invoice-level aging (invoices <= 2025-11-30 with NO cash receipt!),
    - Moncrest Belt Resources, Braxgate Orbital, Dorwell Metals, Terncrest Survey, Braxbridge Survey, Ternwood Deep Space Mining,
    - ALL 8 Sales Reps' WAGES 001 month-by-month + Q4/Dec spikes + Jan-2026 credit notes + early-billing customers,
-   - Petra A. Radmore, Amara Y. Pemson, Taylor R. Cromstead payroll jumps + ALL staff missing/duplicate payslips!
+   - <person>, <person>, <person> payroll jumps + ALL staff missing/duplicate payslips!
 7. Exact General Journal checks:
    - EVERY Accrual (606) vs Reversal of GJ- (563): any unreversed 2025 accrual or mismatched amount?
-   - EVERY entry approved by Clara, Cyrus, Kofi outside valid delegation window (fixing string match)!
+   - EVERY entry approved by <person>, <person>, <person> outside valid delegation window (fixing string match)!
    - EVERY Inventory stock count adjustment (exact DR vs CR net impact on Inventory — why did previous script print 0.0?)!
 """
 
@@ -171,8 +171,8 @@ for p in sorted((get_cache_dir() / "extracted").glob("*.txt")):
                 diff_pct = (up_f - sc) / sc * 100 if pd.notna(sc) and sc else np.nan
                 print(f"    {sku}: qty={qty} invoiced=${up_f:.2f} vs std_cost=${sc:.2f} ({diff_pct:+.1f}%)")
 
-# Inspect Rinmill Seals Corp, Varbrook Test Rigs LLC, Zimdale Actuators Inc, Belham Cleaning LLC, Lumhaven Cleaning Co!
-for sname in ["Rinmill Seals Corp", "Varbrook Test Rigs LLC", "Zimdale Actuators Inc", "Belham Cleaning LLC", "Lumhaven Cleaning Co", "Ostmill Seals Co", "Kilview Radiation Electronics Co", "Havfield Castings Corp", "Zimshire Staffing Inc", "Norington Consulting LLC"]:
+# Inspect <counterparty>, <counterparty>, <counterparty>, <counterparty>, <counterparty>!
+for sname in ["<counterparty>", "<counterparty>", "<counterparty>", "<counterparty>", "<counterparty>", "<counterparty>", "<counterparty>", "<counterparty>", "<counterparty>", "<counterparty>"]:
     sub = ap_inv[ap_inv["sup"] == sname].sort_values("Date")
     sub_cd = cd[cd["sup"] == sname].set_index("inv_ref")["Date_dt"].to_dict()
     print(f"\n--- {sname} (n={len(sub)}, tot=${sub['amt'].sum():,.2f}) ---")
@@ -195,7 +195,7 @@ cr_ar = df[(df["Source"] == "Cash Receipts") & (df["Account_clean"] == "AR 001 A
 cr_ar["cust"] = cr_ar["Description"].str.extract(r"Deposit\s*-\s*(.+)$", flags=re.I)
 emp_map = staff.set_index(staff["Employee no"].astype(str))["Name"].to_dict()
 
-for cname in ["Moncrest Belt Resources Corp", "Braxgate Orbital Resources Ltd", "Dorwell Metals Ltd", "Terncrest Survey LLC", "Braxbridge Survey Corp", "Ternwood Deep Space Mining LLC"]:
+for cname in ["<counterparty>", "<counterparty>", "<counterparty>", "<counterparty>", "<counterparty>", "<counterparty>"]:
     si = sales_ar[sales_ar["cust"] == cname].sort_values("Date")
     sc = cr_ar[cr_ar["cust"] == cname].sort_values("Date")
     sr_set = sorted(set(si["sr"].dropna()))
@@ -206,12 +206,12 @@ for cname in ["Moncrest Belt Resources Corp", "Braxgate Orbital Resources Ltd", 
     for _, r in sc.iterrows():
         print(f"    DEPOS : {r['Entry number']} {r['Date']} ${r['Credit']:>11,.2f} | {r['Document number']} | {r['Description']}")
 
-# WAGES 001 month-by-month for ALL 8 Sales Reps + Petra A. Radmore, Amara Y. Pemson, Taylor R. Cromstead!
+# WAGES 001 month-by-month for ALL 8 Sales Reps + <person>, <person>, <person>!
 wages = df[(df["Source"] == "Payroll") & (df["Account_clean"] == "WAGES 001 Wages and salaries") & (df["Debit"] > 0)].copy()
 wages["emp_no"] = wages["Description"].str.extract(r"(\d{6})")
 wm = wages.groupby(["emp_no", "ym"])["Debit"].sum().unstack(fill_value=0.0)
 print("\nALL 8 Sales Reps + Top 3 Payroll Jumpers WAGES 001 by month:")
-target_emps = ["234433", "288552", "351462", "426596", "428802", "541303", "628023", "699445", "682269", "876754", "420840"]
+target_emps = ["<employee-no>", "<employee-no>", "<employee-no>", "<employee-no>", "<employee-no>", "<employee-no>", "<employee-no>", "<employee-no>", "<employee-no>", "<employee-no>", "<employee-no>"]
 for e in target_emps:
     if e in wm.index:
         row = wm.loc[e]
@@ -251,19 +251,19 @@ if len(unrev_2025):
 if len(diff_amt):
     print(diff_amt[["Entry number_a", "amt_a", "Entry number_r", "amt_r", "desc_a"]].to_string(index=False))
 
-# Exact delegation window check for Clara, Cyrus, Kofi!
+# Exact delegation window check for <person>, <person>, <person>!
 gen_e = gen.groupby("Entry number").agg(
     dt=("Date", "first"), amt=("Debit", "sum"), prep=("Preparer", "first"), appr=("Approver", "first"), desc=("Description", "first")
 ).reset_index()
-for person in ["Clara N. Merwell", "Cyrus C. Halworth", "Kofi D. Mercombe"]:
+for person in ["<person>", "<person>", "<person>"]:
     d_rows = deleg[deleg["To"].str.contains(person, na=False)]
     windows = [(str(r["Valid from"]).strip(), str(r["Valid to"]).strip(), str(r["Scope"])) for _, r in d_rows.iterrows()]
     sub = gen_e[gen_e["appr"] == person]
     bad = []
     for _, r in sub.iterrows():
-        # For Kofi, he has base approval limit $50,000 when prep != Kofi! Only check self-approval OR >$50k!
-        if person == "Kofi D. Mercombe":
-            if r["prep"] != "Kofi D. Mercombe" and r["amt"] <= 50000:
+        # For <person>, he has base approval limit $50,000 when prep != <person>! Only check self-approval OR >$50k!
+        if person == "<person>":
+            if r["prep"] != "<person>" and r["amt"] <= 50000:
                 continue
         ok = any(vf <= r["dt"] <= vt for vf, vt, _ in windows)
         if not ok:

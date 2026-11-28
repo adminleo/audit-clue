@@ -283,17 +283,17 @@ p(f"\nAP invoices divisible by $100 (>= $1,000): {len(round_ap)}")
 for _, r in round_ap.head(15).iterrows():
     p(f"  ROUND-AP: {r['Entry number']} {r['dt'].date()} ${r['Credit']:10,.2f} | {r['sup']} | {r['inv_ref']} | Prep={r['Preparer']}")
 
-# Check AP invoices by Preparer skew (does Mei or Aisha exclusively prepare a high-volume supplier?)
+# Check AP invoices by Preparer skew (does <person> or Aisha exclusively prepare a high-volume supplier?)
 p_skew = ap_inv.groupby("sup").agg(
     n=("Entry number", "count"), tot=("Credit", "sum"),
-    mei=("Preparer", lambda s: (s == "Mei P. Hartson").sum()),
-    aisha=("Preparer", lambda s: (s == "Aisha V. Blackwick").sum()),
+    ap_a=("Preparer", lambda s: (s == "<person>").sum()),
+    aisha=("Preparer", lambda s: (s == "<person>").sum()),
     sample=("Entry number", "first"),
 ).reset_index()
-p_skew["pct_mei"] = 100.0 * p_skew["mei"] / p_skew["n"]
+p_skew["pct_mei"] = 100.0 * p_skew["ap_a"] / p_skew["n"]
 p(f"\nSuppliers with n >= 15 and >85% single AP preparer: {len(p_skew[(p_skew['n']>=15) & ((p_skew['pct_mei']>85)|(p_skew['pct_mei']<15))])}")
 for _, r in p_skew[(p_skew["n"] >= 15) & ((p_skew["pct_mei"] > 85) | (p_skew["pct_mei"] < 15))].sort_values("n", ascending=False).head(15).iterrows():
-    p(f"  SKEW-AP: {r['sup']:38s} | n={r['n']:3d} mei={r['mei']:3d} aisha={r['aisha']:3d} tot=${r['tot']:11,.2f} {r['sample']}")
+    p(f"  SKEW-AP: {r['sup']:38s} | n={r['n']:3d} <person>={r['ap_a']:3d} aisha={r['aisha']:3d} tot=${r['tot']:11,.2f} {r['sample']}")
 
 # Check AP suppliers whose invoices NEVER have Goods/Inventory debit (even though Category == 'goods') or vice versa!
 ap_dr = df[(df["Source"] == "Accounts Payable") & (df["Debit"] > 0) & (~df["Account"].str.startswith("AP "))].copy()

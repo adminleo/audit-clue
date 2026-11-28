@@ -158,7 +158,7 @@ for _, r in dec_end.head(20).iterrows():
 
 # 1D. Check MASSIVE Dec-spike customers & LOW-PAYMENT-RATE customers!
 print("\n1D. Dec-spike customers (Wexiton, Jorcliff, Camport, Ternwood, Orlcliff) detail:")
-for cname in ["Wexiton Ore Processing Corp", "Jorcliff Resources Co", "Camport Orbital Resources LLC", "Ternwood Deep Space Mining LLC", "Orlcliff Prospecting Corp", "Braxbridge Survey Corp", "Yargate Survey LLC", "Ixbar Belt Resources LLC"]:
+for cname in ["<counterparty>", "<counterparty>", "<counterparty>", "<counterparty>", "<counterparty>", "<counterparty>", "<counterparty>", "<counterparty>"]:
     sub = rev_rows[rev_rows["cust"] == cname].sort_values("Date")
     cr_rows = df[(df["Source"] == "Cash Receipts") & (df["Description"].str.contains(re.escape(cname), na=False))]
     paid_tot = cr_rows["Debit"].sum()
@@ -365,7 +365,7 @@ for eid, grp in keying.groupby("Entry number"):
     amt = grp["Debit"].sum()
     print(f"  CORR: {eid} {r0['Date']} ${amt:>9,.2f} | Prep={r0['Preparer']} Appr={r0['Approver']} | {r0['Description']}")
 
-# 2I. General Journal NON-SUPPLIER wires & Jorbrook Architects / delegation timing check!
+# 2I. General Journal NON-SUPPLIER wires & <counterparty> / delegation timing check!
 print("\n2I. General Journal Wire Payments NOT in supplier-list.csv (grouped by payee, sorted by count & total):")
 gen_wires = df[(df["Source"] == "General") & (df["Account_clean"].str.startswith("CASH")) & (df["Credit"] > 0)].copy()
 gen_wires["payee"] = gen_wires["Description"].str.extract(r"Wire payment\s*-\s*(.+?)(?:\s*\(|$)")
@@ -398,13 +398,13 @@ self_app = gen_e[gen_e["Preparer"] == gen_e["Approver"]]
 print(f"\nGeneral entries with Preparer == Approver: {len(self_app)}")
 print(self_app.groupby(["Preparer", "Description"]).size().head(20))
 
-# Check General entries where Approver is Cyrus C. Halworth or Clara N. Merwell OUTSIDE delegation dates!
-print("\nChecking General entries approved by Clara/Cyrus/Kofi against delegation windows:")
+# Check General entries where Approver is <person> or <person> OUTSIDE delegation dates!
+print("\nChecking General entries approved by <person>/<person>/<person> against delegation windows:")
 for _, drow in deleg.iterrows():
     print(f"  Deleg: {dict(drow)}")
-for appr_name in ["Clara N. Merwell", "Cyrus C. Halworth", "Kofi D. Mercombe"]:
+for appr_name in ["<person>", "<person>", "<person>"]:
     sub = gen_e[gen_e["Approver"] == appr_name]
-    if appr_name in ("Clara N. Merwell", "Cyrus C. Halworth"):
+    if appr_name in ("<person>", "<person>"):
         # Check which ones are NOT covered by delegations
         d_sub = deleg[deleg.apply(lambda r: appr_name in str(r.values), axis=1)]
         print(f"\n  Approver={appr_name}: total={len(sub)} | date range={sub['Date'].min()}..{sub['Date'].max()}")
@@ -514,8 +514,8 @@ treas = df[df["Source"] == "Treasury"].groupby("Entry number").agg(
 ).reset_index()
 print(treas.sort_values("amt", ascending=False).head(20).to_string(index=False))
 
-# 3F. Check ALL remaining Expense Claim suspects (Robin P. Fenfield, Esme D. Northwell, etc.)
-print("\n3F. Check Robin P. Fenfield & Esme D. Northwell vs Emil K. Merwood (Field Service!):")
+# 3F. Check ALL remaining Expense Claim suspects (<person>, <person>, etc.)
+print("\n3F. Check <person> & <person> vs <person> (Field Service!):")
 exp = df[(df["Source"] == "Expense Claims") & (df["Credit"] > 0)].copy()
 exp_e = exp.groupby("Entry number").agg(dt=("Date", "first"), amt=("Credit", "sum"), prep=("Preparer", "first"), appr=("Approver", "first")).reset_index()
 print("Claims >= $450 and < $500 by Approver (who approves them?):")

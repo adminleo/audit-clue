@@ -4,7 +4,7 @@ Quick zero-unit check of the final 5 explosive clues for Culprit #6:
 2. ALL 93 GOODS AP invoices < $25k with an Approver — specifically NON-DUPLICATE ones (missing 3-way match / no stores log!!).
 3. Side-by-side matrix of ALL 9 duplicate-AP suppliers (including Quorview, Estmont, Iskvard, Northfield!).
 4. Part 5 of find_culprit6: ALL Q4 early-billed Sales invoices & Sales anomalies.
-5. Check EVERY General Journal wire entity prepared by Kofi->Jordan for any hidden anomaly (date vs delegation, memo vs account, amount cliff).
+5. Check EVERY General Journal wire entity prepared by <person>->Jordan for any hidden anomaly (date vs delegation, memo vs account, amount cliff).
 """
 
 from __future__ import annotations
@@ -74,9 +74,9 @@ print(g_nondup_appr.groupby("sup").agg(
 ).sort_values("cnt", ascending=False).to_string())
 
 print("\n" + "=" * 80)
-print("3. ALL DUPLICATE-AMOUNT AP SUPPLIERS SIDE-BY-SIDE (COMPARE TO CALLUM!)")
+print("3. ALL DUPLICATE-AMOUNT AP SUPPLIERS SIDE-BY-SIDE (COMPARE TO <person>!)")
 print("=" * 80)
-dup_all = ap[ap["is_dup_amt"] & (~ap["sup"].isin(["Belham Cleaning LLC", "Lumhaven Cleaning Co"]))].copy()
+dup_all = ap[ap["is_dup_amt"] & (~ap["sup"].isin(["<counterparty>", "<counterparty>"]))].copy()
 for sup, g in dup_all.groupby("sup"):
     # Pair up by amt
     g = g.sort_values(["amt", "dt"])
@@ -108,7 +108,7 @@ for _, r in man_q4.iterrows():
     print(f"  EB-Q4: {r['Entry number']} {r['d']} -> ship={sh} | ${r['Credit']:>10,.2f} | {r['cust']:<34} | SR={r['sr']}({sr_nm}) | Prep={r['Preparer']}")
 
 print("\nSales INVOICES (non-CN) with an Approver:", len(rev[(rev["Credit"] > 0) & (rev["Approver"].notna())]))
-print("Sales entries with unusual Preparer:", len(rev[~rev["Preparer"].isin(["SYSTEM", "Laura E. Winwood", "Dev K. Mercombe"])]))
+print("Sales entries with unusual Preparer:", len(rev[~rev["Preparer"].isin(["SYSTEM", "<person>", "<person>"])]))
 
 print("\n" + "=" * 80)
 print("5. CHECK ALL 350 EMPLOYEES: ANY OTHER SALARY / TIMESHEET / TERMINATION ANOMALY?")
