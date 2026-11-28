@@ -3,6 +3,7 @@ import { z } from "zod";
 import { AccusationDraft } from "@audit-clue/contracts";
 import { useApi } from "../api.ts";
 import { DraftCheck } from "../components/DraftCheck.tsx";
+import { ReleaseGate } from "../components/ReleaseGate.tsx";
 import { Async } from "../Layout.tsx";
 import { RelatedReviews } from "./ExpenseReviews.tsx";
 
@@ -48,6 +49,7 @@ export function Accusations() {
                     </ul>
                   </>
                 )}
+                <ReleaseGate key={`release-${draft.draft_id}`} draft={draft} />
               </>
             );
           }
