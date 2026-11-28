@@ -792,3 +792,34 @@ test("invariant 4b + switches: post-termination payroll bank change triggers sup
   ]);
   expect(active.evidence.find((e) => e.field === "bank_change_history.payroll_bank_change")?.stance).toBe("refutes");
 });
+
+test("a payroll administrator updating an employee's bank reference is not tied to that account", async () => {
+  const { evidence } = await runSyntheticBundle(
+    [
+      {
+        id: "D-CH-EMP",
+        filename: "entry_change_history-2001.csv",
+        tx_ids: ["GJ-2025-0002001"],
+        content: [
+          "Record,Change history about a ledger entry",
+          'Source,"Example Corp"',
+          "Journal entry,GJ-2025-0002001",
+          'Records,"GJ-2025-0002001, p-00901"',
+          "Further changes,no",
+          "",
+          "Changed at,Changed by,Record,Record type,Field,Old value,New value",
+          "2025-03-06 14:56,Robin T. Lake (p-00902),p-00901,people,payroll_bank_ref,ACCT-111122223333,ACCT-444455556666",
+        ].join("\n"),
+      },
+    ],
+    {
+      persons: [
+        { person_id: "p-00901", name: "Casey L. Moor" },
+        { person_id: "p-00902", name: "Robin T. Lake" },
+      ],
+      suppliers: [],
+    },
+  );
+  const tied = evidence.filter((e) => /tied to/.test(e.compared_to?.value ?? ""));
+  expect(tied).toEqual([]);
+});
