@@ -1,5 +1,6 @@
 import { Link } from "react-router";
 import { Brand } from "../components/Brand.tsx";
+import { PreviewRevision } from "../components/PreviewRevision.tsx";
 
 function CasePreview() {
   const hops = [
@@ -71,7 +72,10 @@ export function Landing() {
     <div className="flex min-h-full flex-col">
       <header className="sticky top-0 z-10 border-b border-line bg-bg/85 backdrop-blur">
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-6">
-          <Brand />
+          <div>
+            <Brand />
+            <PreviewRevision offerCase />
+          </div>
           <nav className="flex items-center gap-6 text-[14px]">
             <a href="#trail" className="text-muted hover:text-ink">
               How it works

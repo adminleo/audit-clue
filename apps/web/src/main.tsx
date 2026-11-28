@@ -1,4 +1,4 @@
-import { StrictMode } from "react";
+import { type PropsWithChildren, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router";
 import { AdminDashboard } from "./admin/AdminDashboard.tsx";
@@ -6,6 +6,7 @@ import { AdminRecords } from "./admin/AdminRecords.tsx";
 import { FigureDetail } from "./admin/FigureDetail.tsx";
 import { FiguresPage } from "./admin/FiguresPage.tsx";
 import { Layout } from "./Layout.tsx";
+import { PreviewProvider } from "./components/PreviewRevision.tsx";
 import { GraphExplorer } from "./pages/GraphExplorer.tsx";
 import { Landing } from "./pages/Landing.tsx";
 import { Legal } from "./pages/Legal.tsx";
@@ -28,8 +29,16 @@ const Page = ({ children }: { children: React.ReactNode }) => (
   <div className="workbench mx-auto w-full max-w-6xl px-8 py-8">{children}</div>
 );
 
+function AppRoot({ children }: PropsWithChildren) {
+  return (
+    <StrictMode>
+      <PreviewProvider>{children}</PreviewProvider>
+    </StrictMode>
+  );
+}
+
 createRoot(document.getElementById("root")!).render(
-  <StrictMode>
+  <AppRoot>
     <BrowserRouter>
       <Routes>
         <Route index element={<Landing />} />
@@ -74,5 +83,5 @@ createRoot(document.getElementById("root")!).render(
         </Route>
       </Routes>
     </BrowserRouter>
-  </StrictMode>,
+  </AppRoot>,
 );

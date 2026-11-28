@@ -7,7 +7,6 @@
  * unoptimized baseline against which upgraded detectors, document invariants, and bandit/VoI planners
  * are measured.
  */
-import { dirname } from "node:path";
 import type { EvidenceItem, GraphEdge, PatternId } from "@audit-clue/contracts";
 import { buildEvidence, type Directory } from "../evidence/build.ts";
 import { readBundle } from "../evidence/index.ts";
@@ -227,8 +226,7 @@ export const baselineV0Investigator: Investigator = {
         });
         continue;
       }
-      const roots = [...new Set(res.docs.map((d) => dirname(d.local_path)))];
-      const { docs } = await readBundle(res.docs, { doclingUrl: null, roots });
+      const { docs } = await readBundle(res.docs, { doclingUrl: null, roots: [oracle.documentRoot] });
       allDocs.push(...docs);
       const single = buildEvidence(docs, { dataset: "practice", directory });
       traces.push({

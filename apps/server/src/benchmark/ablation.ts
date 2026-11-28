@@ -8,7 +8,6 @@
  *   4. geminiPolicySql    — Policy-to-SQL extraction, bounded read-only compiler, 3 gates + 1 repair
  *   5. crossDocInvariants — 4 independently switchable cross-document evidence invariants
  */
-import { dirname } from "node:path";
 import type { EvidenceItem, GraphEdge, GraphNode } from "@audit-clue/contracts";
 import { runPeerAnomalyDetection } from "../detectors/anomaly.ts";
 import { type DetectorV1Switches, runDetectorsV1OnFree } from "../detectors/v1.ts";
@@ -212,8 +211,7 @@ export function createSwitchableInvestigator(name: string, switches: ComponentSw
           });
           continue;
         }
-        const roots = [...new Set(res.docs.map((d) => dirname(d.local_path)))];
-        const { docs } = await readBundle(res.docs, { doclingUrl: null, roots });
+        const { docs } = await readBundle(res.docs, { doclingUrl: null, roots: [oracle.documentRoot] });
         allDocs.push(...docs);
         const single = buildEvidence(docs, { dataset: "practice", directory, invariants: invSwitches });
         traces.push({

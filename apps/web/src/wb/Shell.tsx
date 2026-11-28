@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router";
 import { ConfigResponse, WbProgress } from "@audit-clue/contracts";
 import { Mark } from "../components/Brand.tsx";
+import { PreviewRevision } from "../components/PreviewRevision.tsx";
 import { RequireSession, useSession } from "../session.tsx";
 import { Toaster, useLoading, useWb, WbDataProvider } from "./data.tsx";
 import { DrawerProvider, FloatingDrawer } from "./drawer.tsx";
@@ -119,6 +120,7 @@ function Header({ progress }: { progress: WbProgress | undefined }) {
             <span className="hidden sm:inline"> requests</span>
           </Link>
         )}
+        <PreviewRevision />
         <UserMenu />
       </div>
     </header>

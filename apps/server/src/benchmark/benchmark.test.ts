@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { buildEvidence } from "../evidence/build.ts";
 import { readBundle } from "../evidence/index.ts";
 import { ALL_COMPONENTS_OFF, ALL_COMPONENTS_ON, createSwitchableInvestigator } from "./ablation.ts";
@@ -80,10 +80,7 @@ test("HiddenOracle seals supporting documents until requested and charges 1 simu
     expect(world.oracle.unitsUsed()).toBe(1);
 
     // Revealed documents parse cleanly through the real evidence pipeline with 0 skipped files.
-    const { docs, skipped } = await readBundle(first.docs, {
-      doclingUrl: null,
-      roots: [...new Set(first.docs.map((d) => dirname(d.local_path)))],
-    });
+    const { docs, skipped } = await readBundle(first.docs, { doclingUrl: null, roots: [world.oracle.documentRoot] });
     expect(skipped).toHaveLength(0);
     const built = buildEvidence(docs, {
       dataset: "practice",
@@ -184,7 +181,7 @@ test("PracticeCacheOracle measures cache coverage & evidence/request and withhol
     expect(miss.cached).toBe(false);
     expect(miss.unitCharged).toBe(false);
 
-    const { docs } = await readBundle(hit.docs, { doclingUrl: null, roots: [dir] });
+    const { docs } = await readBundle(hit.docs, { doclingUrl: null, roots: [oracle.documentRoot] });
     const built = buildEvidence(docs, {
       dataset: "practice",
       directory: { persons: [{ person_id: "p-00901", name: "Morgan X. Bell" }], suppliers: [] },
