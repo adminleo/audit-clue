@@ -33,7 +33,17 @@ export function graphSink(db: Db): EdgeSink {
     const graph: Record<string, unknown> = await import("../graph/index.ts");
     const addEdges = graph.addEdges;
     if (typeof addEdges !== "function") return false;
-    await addEdges(db, edges, nodes);
+    // The store keys edges by origin and source refs: everything the reader builds comes from a document,
+    // and its single tx_id becomes the store's tx_ids.
+    await addEdges(
+      db,
+      edges.map((e) => ({
+        ...e,
+        origin: e.origin ?? "document",
+        tx_ids: e.tx_ids?.length ? e.tx_ids : e.tx_id ? [e.tx_id] : [],
+      })),
+      nodes,
+    );
     return true;
   };
 }

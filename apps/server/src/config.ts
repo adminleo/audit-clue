@@ -6,6 +6,8 @@ export const ROOT = resolve(import.meta.dir, "../../..");
 
 export type Config = {
   dataset: Dataset;
+  /** A `local-<name>` dataset: files come from `data/<dataset>/`, nothing is sent to the Audit Clue API. */
+  local: boolean;
   baseUrl: string;
   token: string | null;
   dryRun: boolean;
@@ -21,10 +23,14 @@ export function loadConfig(dataset?: string, env: Record<string, string | undefi
   const ds = Dataset.parse(dataset ?? env.AUDIT_CLUE_DATASET ?? "practice");
   return {
     dataset: ds,
+    local: ds.startsWith("local-"),
     baseUrl: (env.AUDIT_CLUE_BASE_URL ?? "https://audit-clue.exe.xyz").replace(/\/+$/, ""),
     token: env.AUDIT_CLUE_TOKEN || null,
     dryRun: env.AUDIT_CLUE_DRY_RUN !== "0",
-    budget: Number(env[`AUDIT_CLUE_BUDGET_${ds.toUpperCase()}`] ?? 0),
+    // Env names cannot hold a dash: local-acme reads AUDIT_CLUE_BUDGET_LOCAL_ACME. Local files cost nothing real.
+    budget: Number(
+      env[`AUDIT_CLUE_BUDGET_${ds.toUpperCase().replaceAll("-", "_")}`] ?? (ds.startsWith("local-") ? 1000 : 0),
+    ),
     dataDir: join(root, "data", ds),
     cacheDir: join(root, "cache", ds),
     stateDir: join(root, "state", ds),
