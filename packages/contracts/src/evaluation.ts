@@ -104,6 +104,16 @@ export const Evaluation = z.object({
   units: z.object({ metered: z.int(), transaction: z.int(), question_documents: z.int() }),
   /** Shared ClickHouse Cloud service (CLICKHOUSE_URL): null when not configured. */
   cloud: z.object({ host: z.string(), ok: z.boolean(), error: z.string().nullable() }).nullable(),
+  /** This evaluation as a row in the shared run history (audit_clue.eval_runs); null without ClickHouse Cloud. */
+  run: z
+    .object({
+      run_id: z.string(),
+      at: z.iso.datetime({ offset: true }),
+      commit: z.string(),
+      recorded: z.boolean(),
+      error: z.string().nullable(),
+    })
+    .nullable(),
 });
 
 export type EvalStatus = z.infer<typeof EvalStatus>;

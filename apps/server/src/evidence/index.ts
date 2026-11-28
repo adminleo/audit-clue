@@ -5,6 +5,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Config } from "../config.ts";
+import { attributeDetectorLeads } from "../detectors/run.ts";
 import type { Db } from "../db.ts";
 import type { PbcClient } from "../pbc/client.ts";
 import { confinedPath } from "../safe-path.ts";
@@ -102,6 +103,14 @@ export async function readReceived(
     entryOwners: await loadEntryOwners(db, docs),
   });
   const written = writeEvidence(cfg, result.evidence);
+  // Scheme-first leads get the person their documents name.
+  attributeDetectorLeads(
+    cfg,
+    result.evidence,
+    docs.flatMap((d) =>
+      d.ref.document_id ? [{ document_id: d.ref.document_id, tx_ids: d.ref.tx_ids, text: d.text }] : [],
+    ),
+  );
   const graph = await (opts.sink ?? graphSink(db))(result.edges, result.nodes);
   return { ...result, skipped, written, graph };
 }

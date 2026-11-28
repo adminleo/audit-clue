@@ -1,14 +1,16 @@
-import { existsSync, linkSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { type Dataset, Lead } from "@audit-clue/contracts";
+import { type Dataset, type EvidenceItem, Lead } from "@audit-clue/contracts";
 import type { FreeRecords } from "../benchmark/types.ts";
 import type { Config } from "../config.ts";
 import type { Db } from "../db.ts";
 import { inside } from "../safe-path.ts";
 import { computePairPMI, type WorkflowPair } from "../graph/analytics.ts";
 import { runPeerAnomalyDetection } from "./anomaly.ts";
+import { attributeLeads, type ReceivedDoc } from "./attribution.ts";
 import { readControls } from "./controls.ts";
+import { schemeFirstLeads } from "./scheme-first.ts";
 import { runDetectors } from "./v0.ts";
 import { type DetectorV1Switches, findingsToLeads, freeRecordsFromDb, runDetectorsV1OnFree } from "./v1.ts";
 
@@ -175,7 +177,7 @@ export async function runAllDetectors(
       );
     }
   }
-  return mergeLeads(leads);
+  return mergeLeads(free ? schemeFirstLeads(leads, free) : leads);
 }
 
 /** Publish only complete lead files. Startup preserves any existing review state; the CLI can explicitly refresh. */
@@ -196,4 +198,21 @@ export async function ensureDetectorLeads(cfg: Config, db: Db, refresh = false, 
     rmSync(temp, { force: true });
   }
   return leads;
+}
+
+/**
+ * After the evidence reader: scheme-first leads in leads.json get the person their received documents name
+ * (detectors/attribution.ts). Leads that already have a person, and every review status, stay as they are.
+ */
+export function attributeDetectorLeads(cfg: Config, evidence: EvidenceItem[], docs: ReceivedDoc[]): number {
+  const path = inside(cfg.stateDir, "leads.json");
+  if (!existsSync(path)) return 0;
+  const leads = Lead.array().parse(JSON.parse(readFileSync(path, "utf8")));
+  const next = attributeLeads(leads, evidence, docs);
+  const named = next.filter((l, i) => l.person_id && !leads[i]!.person_id).length;
+  if (!named) return 0;
+  const temp = inside(cfg.stateDir, `leads.json.${randomUUID()}`);
+  writeFileSync(temp, JSON.stringify(next, null, 2) + "\n");
+  renameSync(temp, path);
+  return named;
 }

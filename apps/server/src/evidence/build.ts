@@ -389,8 +389,15 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
       const sameDocDup = dupOverrides.find(
         (d) => d.subject === dr.subject || (dr.item.tx_id && d.item.tx_id === dr.item.tx_id),
       );
+      // The holder must come from another record: the change itself names its author, not the account's owner.
       const sharedHolder = accounts.find(
-        (a) => a.fact.value === acct && !a.subject && a.item.person_id && a.item.person_id === dr.party?.person_id,
+        (a) =>
+          a !== dr &&
+          !/\.bank_change$/.test(a.item.field) &&
+          a.fact.value === acct &&
+          !a.subject &&
+          a.item.person_id &&
+          a.item.person_id === dr.party?.person_id,
       );
       if (sharedHolder) {
         set(

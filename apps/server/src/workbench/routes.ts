@@ -106,12 +106,13 @@ export function workbenchRoutes(
       },
     },
 
-    // Admin → Evaluation: the Detected page against the challenge server's results. Admins only: it names culprits.
+    // Admin → Evaluation: the Analyst page against the challenge server's results, recorded as a run in ClickHouse
+    // Cloud. Admins only: it names culprits.
     "/api/admin/evaluation": async (req: Req) => {
-      requireUser(req, "admin");
+      const admin = requireUser(req, "admin");
       const { cfg, pbc } = await context(req);
       const fresh = query(req, "fresh") === "1";
-      return json(await evaluationFor(cfg, pbc, await bench(req), { fresh }));
+      return json(await evaluationFor(cfg, pbc, await bench(req), { fresh, openedBy: admin.name }));
     },
   };
 }
