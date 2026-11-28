@@ -1,0 +1,100 @@
+{
+  "description": "One Gemini call, written to the ClickHouse trail table llm_calls.",
+  "properties": {
+    "call_id": {
+      "title": "Call Id",
+      "type": "string"
+    },
+    "ts": {
+      "format": "date-time",
+      "title": "Ts",
+      "type": "string"
+    },
+    "dataset": {
+      "enum": [
+        "practice",
+        "final"
+      ],
+      "title": "Dataset",
+      "type": "string"
+    },
+    "purpose": {
+      "enum": [
+        "extract",
+        "hypothesis",
+        "reasoning"
+      ],
+      "title": "Purpose",
+      "type": "string"
+    },
+    "model": {
+      "title": "Model",
+      "type": "string"
+    },
+    "lead_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Lead Id"
+    },
+    "document_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Document Id"
+    },
+    "input_tokens": {
+      "default": 0,
+      "title": "Input Tokens",
+      "type": "integer"
+    },
+    "output_tokens": {
+      "default": 0,
+      "title": "Output Tokens",
+      "type": "integer"
+    },
+    "latency_ms": {
+      "default": 0,
+      "title": "Latency Ms",
+      "type": "integer"
+    },
+    "ok": {
+      "default": true,
+      "title": "Ok",
+      "type": "boolean"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Error"
+    }
+  },
+  "required": [
+    "call_id",
+    "dataset",
+    "purpose",
+    "model"
+  ],
+  "title": "LlmCall",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

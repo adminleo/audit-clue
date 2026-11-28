@@ -1,0 +1,185 @@
+{
+  "$defs": {
+    "ComparedTo": {
+      "properties": {
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "value"
+      ],
+      "title": "ComparedTo",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "evidence_id": {
+      "title": "Evidence Id",
+      "type": "string"
+    },
+    "dataset": {
+      "enum": [
+        "practice",
+        "final"
+      ],
+      "title": "Dataset",
+      "type": "string"
+    },
+    "lead_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Lead Id"
+    },
+    "person_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Person Id"
+    },
+    "source": {
+      "enum": [
+        "pbc",
+        "zip"
+      ],
+      "title": "Source",
+      "type": "string"
+    },
+    "document_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Document Id"
+    },
+    "zip_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Zip Path"
+    },
+    "tx_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Tx Id"
+    },
+    "field": {
+      "title": "Field",
+      "type": "string"
+    },
+    "extracted_value": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Extracted Value"
+    },
+    "compared_to": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ComparedTo"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "stance": {
+      "enum": [
+        "supports",
+        "refutes",
+        "neutral"
+      ],
+      "title": "Stance",
+      "type": "string"
+    },
+    "quote": {
+      "maxLength": 500,
+      "title": "Quote",
+      "type": "string"
+    },
+    "extractor": {
+      "enum": [
+        "rule",
+        "llm",
+        "human"
+      ],
+      "title": "Extractor",
+      "type": "string"
+    },
+    "confidence": {
+      "maximum": 1,
+      "minimum": 0,
+      "title": "Confidence",
+      "type": "number"
+    },
+    "page": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Page"
+    }
+  },
+  "required": [
+    "evidence_id",
+    "dataset",
+    "source",
+    "field",
+    "stance",
+    "quote",
+    "extractor",
+    "confidence"
+  ],
+  "title": "EvidenceItem",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

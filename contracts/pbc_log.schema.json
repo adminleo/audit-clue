@@ -1,0 +1,175 @@
+{
+  "$defs": {
+    "Budget": {
+      "properties": {
+        "limit": {
+          "title": "Limit",
+          "type": "integer"
+        },
+        "used_before": {
+          "title": "Used Before",
+          "type": "integer"
+        },
+        "used_after": {
+          "title": "Used After",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "limit",
+        "used_before",
+        "used_after"
+      ],
+      "title": "Budget",
+      "type": "object"
+    },
+    "Unavailable": {
+      "properties": {
+        "reference": {
+          "title": "Reference",
+          "type": "string"
+        },
+        "status": {
+          "title": "Status",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reference",
+        "status",
+        "reason"
+      ],
+      "title": "Unavailable",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "ts": {
+      "format": "date-time",
+      "title": "Ts",
+      "type": "string"
+    },
+    "dataset": {
+      "enum": [
+        "practice",
+        "final"
+      ],
+      "title": "Dataset",
+      "type": "string"
+    },
+    "tx_ids": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Tx Ids",
+      "type": "array"
+    },
+    "reason": {
+      "title": "Reason",
+      "type": "string"
+    },
+    "lead_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Lead Id"
+    },
+    "mode": {
+      "enum": [
+        "live",
+        "dry_run",
+        "cache_hit",
+        "blocked_budget",
+        "blocked_repeat",
+        "error"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
+    "units_charged": {
+      "default": 0,
+      "title": "Units Charged",
+      "type": "integer"
+    },
+    "budget": {
+      "$ref": "#/$defs/Budget"
+    },
+    "idempotency_key": {
+      "title": "Idempotency Key",
+      "type": "string"
+    },
+    "http_status": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Http Status"
+    },
+    "request_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Request Id"
+    },
+    "document_ids": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Document Ids",
+      "type": "array"
+    },
+    "unavailable": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Unavailable"
+      },
+      "title": "Unavailable",
+      "type": "array"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Error"
+    }
+  },
+  "required": [
+    "dataset",
+    "tx_ids",
+    "reason",
+    "mode",
+    "budget",
+    "idempotency_key"
+  ],
+  "title": "PbcLogEntry",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

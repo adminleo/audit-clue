@@ -1,0 +1,65 @@
+{
+  "_note": "Invented demo data in the shape of CONTRACTS.md. Not from the real datasets. Use it for UI prototypes (AI Studio Build, frontend/).",
+  "config": {"dataset": "practice", "dry_run": true, "budget": {"limit": 30, "used": 4, "remaining": 26}},
+  "leads": [
+    {"lead_id": "L-001", "dataset": "practice", "person_id": "p-00901", "pattern_id": "P1",
+     "hypothesis": "Nora V. Ashdale owns a supplier she brought in and signs for its deliveries.",
+     "signals": [
+       {"detector_id": "fast_payment", "pattern_id": "P1", "summary": "Paid 4 days after invoice although terms are 30 days", "tx_ids": ["GJ-2025-0010001", "GJ-2025-0010002"], "zip_paths": [], "weight": 0.7, "base_rate": 0.04},
+       {"detector_id": "no_disclosure", "pattern_id": "P1", "summary": "No interest declared in the disclosures register", "tx_ids": [], "zip_paths": ["disclosures/all.csv"], "weight": 0.5, "base_rate": 0.9}],
+     "suspicion_score": 0.86, "status": "proven",
+     "candidate_tx": [{"tx_id": "GJ-2025-0010001", "reason": "Her own purchase request behind the invoice", "expected_value": 0.8}],
+     "evidence_ids": ["E-001", "E-002"],
+     "neighbours": [
+       {"person_id": "p-00902", "relation": "AP clerk who keyed the invoice", "why_not_to_blame": "Entering invoices is their job; the invoice was marked received."},
+       {"person_id": "p-00903", "relation": "Also holds a supplier interest", "why_not_to_blame": "Declared it on disclosures/all.csv in 2023."}],
+     "created_at": "2026-11-28T14:00:00Z", "updated_at": "2026-11-28T15:10:00Z"},
+    {"lead_id": "L-002", "dataset": "practice", "person_id": "p-00904", "pattern_id": "P6",
+     "hypothesis": "Three orders just below the 10,000 approval limit, same supplier, same week.",
+     "signals": [{"detector_id": "split_under_limit", "pattern_id": "P6", "summary": "3 invoices 9,700–9,950 within 5 days", "tx_ids": ["GJ-2025-0020001", "GJ-2025-0020002", "GJ-2025-0020003"], "zip_paths": ["authority_matrix/all.csv"], "weight": 0.6, "base_rate": 0.02}],
+     "suspicion_score": 0.58, "status": "open",
+     "candidate_tx": [{"tx_id": "GJ-2025-0020002", "reason": "Middle invoice: shows requester and approver of the split", "expected_value": 0.6}],
+     "evidence_ids": [], "neighbours": [], "created_at": "2026-11-28T14:00:00Z", "updated_at": "2026-11-28T14:00:00Z"},
+    {"lead_id": "L-003", "dataset": "practice", "person_id": "p-00902", "pattern_id": "P2",
+     "hypothesis": "AP clerk appears on many duplicate-looking payments.",
+     "signals": [{"detector_id": "duplicate_invoice", "pattern_id": "P2", "summary": "Same amount paid twice, second one reversed after 6 days", "tx_ids": ["GJ-2025-0030001"], "zip_paths": [], "weight": 0.4, "base_rate": 0.6}],
+     "suspicion_score": 0.12, "status": "cleared",
+     "candidate_tx": [], "evidence_ids": ["E-003"], "neighbours": [], "created_at": "2026-11-28T14:00:00Z", "updated_at": "2026-11-28T14:30:00Z"}
+  ],
+  "persons": [
+    {"person_id": "p-00901", "employee_no": "700901", "name": "Nora V. Ashdale", "title": "Department manager", "department": "Production", "site": "Head office", "manager_id": "p-00910", "roles": [], "approval_limit": "10000.00", "activity": {"entries_prepared": 3, "entries_approved": 41, "entries_named_in_memo": 12}},
+    {"person_id": "p-00902", "employee_no": "700902", "name": "Ivo T. Rennick", "title": "Accounts payable specialist", "department": "Finance", "site": "Head office", "manager_id": "p-00911", "roles": ["ap"], "approval_limit": "0.00", "activity": {"entries_prepared": 6900, "entries_approved": 0, "entries_named_in_memo": 0}},
+    {"person_id": "p-00903", "employee_no": "700903", "name": "Lea M. Corwin", "title": "Machine operator", "department": "Production", "site": "Plant 2", "manager_id": "p-00901", "roles": [], "approval_limit": null, "activity": {"entries_prepared": 0, "entries_approved": 0, "entries_named_in_memo": 14}}
+  ],
+  "entries": [
+    {"tx_id": "GJ-2025-0010001", "posting_date": "2025-02-13", "source": "Accounts Payable", "document_number": "INV-55120", "memo": "Halvern Bearings LLC inv INV-55120", "preparer_id": "p-00902", "approver_id": null,
+     "lines": [{"line": 1, "account": "AP 001 Accounts payable", "debit": null, "credit": "4820.00"}, {"line": 2, "account": "MATERIALS 001 Materials", "debit": "4820.00", "credit": null}],
+     "persons": [{"person_id": "p-00902", "relation": "preparer"}, {"person_id": "p-00901", "relation": "document"}], "document_ids": ["D-101", "D-102", "D-103"]},
+    {"tx_id": "GJ-2025-0010002", "posting_date": "2025-02-17", "source": "Cash Disbursements", "document_number": "PAYREF-0217-00012", "memo": "AP pymt - Halvern Bearings LLC inv INV-55120", "preparer_id": "p-00902", "approver_id": "p-00912",
+     "lines": [{"line": 1, "account": "AP 001 Accounts payable", "debit": "4820.00", "credit": null}, {"line": 2, "account": "CASH 001 Cash", "debit": null, "credit": "4820.00"}],
+     "persons": [{"person_id": "p-00902", "relation": "preparer"}, {"person_id": "p-00912", "relation": "approver"}], "document_ids": []}
+  ],
+  "documents": [
+    {"document_id": "D-101", "dataset": "practice", "tx_ids": ["GJ-2025-0010001"], "filename": "invoice-INV-55120.pdf", "content_type": "application/pdf", "sha256": null, "bytes": 48211, "local_path": null, "downloaded_at": "2026-11-28T15:00:00Z"},
+    {"document_id": "D-102", "dataset": "practice", "tx_ids": ["GJ-2025-0010001"], "filename": "registry-halvern-bearings.html", "content_type": "text/html", "sha256": null, "bytes": 3120, "local_path": null, "downloaded_at": "2026-11-28T15:00:00Z"},
+    {"document_id": "D-103", "dataset": "practice", "tx_ids": ["GJ-2025-0010001"], "filename": "goods-receipt-GR-8812.jpg", "content_type": "image/jpeg", "sha256": null, "bytes": 210554, "local_path": null, "downloaded_at": "2026-11-28T15:01:00Z"}
+  ],
+  "evidence": [
+    {"evidence_id": "E-001", "dataset": "practice", "lead_id": "L-001", "person_id": "p-00901", "source": "pbc", "document_id": "D-102", "zip_path": null, "tx_id": "GJ-2025-0010001", "field": "registry.owner", "extracted_value": "Nora V. Ashdale", "compared_to": {"source": "staff-directory.csv", "value": "Nora V. Ashdale (p-00901)"}, "stance": "supports", "quote": "Sole member: Nora V. Ashdale", "extractor": "llm", "confidence": 0.94, "page": null},
+    {"evidence_id": "E-002", "dataset": "practice", "lead_id": "L-001", "person_id": "p-00901", "source": "pbc", "document_id": "D-103", "zip_path": null, "tx_id": "GJ-2025-0010001", "field": "goods_receipt.received_by", "extracted_value": "N. Ashdale", "compared_to": {"source": "stores log", "value": "no entry"}, "stance": "supports", "quote": "Received by: N. Ashdale", "extractor": "llm", "confidence": 0.81, "page": 1},
+    {"evidence_id": "E-003", "dataset": "practice", "lead_id": "L-003", "person_id": "p-00902", "source": "zip", "document_id": null, "zip_path": "opening_items/all.csv", "tx_id": "GJ-2025-0030001", "field": "reversal", "extracted_value": "reversed after 6 days", "compared_to": null, "stance": "refutes", "quote": "Duplicate payment reversed", "extractor": "rule", "confidence": 1.0, "page": null}
+  ],
+  "planner_next": {"tx_ids": ["GJ-2025-0020002"], "lead_id": "L-002", "reason": "Middle invoice of the split: should show who requested and who approved all three", "expected_value": 0.6, "units": 1},
+  "drafts": [
+    {"draft_id": "A-001", "dataset": "practice", "lead_id": "L-001", "name": "Nora V. Ashdale", "employee_id": "700901", "person_id": "p-00901",
+     "transaction_ids": ["GJ-2025-0010001", "GJ-2025-0010002"], "document_ids": ["D-102", "D-103"], "zip_paths": ["disclosures/all.csv"], "evidence_ids": ["E-001", "E-002"],
+     "neighbours_cleared": [{"person_id": "p-00902", "reason": "AP clerk: keyed the invoice as part of the job"}, {"person_id": "p-00903", "reason": "Declared supplier interest on disclosures/all.csv"}],
+     "reasoning": "The supplier registry (D-102) names Nora V. Ashdale as sole member of Halvern Bearings LLC. She signed the goods receipt herself (D-103) for invoice INV-55120 (GJ-2025-0010001), which was paid after 4 days although terms are 30 (GJ-2025-0010002). disclosures/all.csv contains no interest declared by her.",
+     "status": "ready", "approval": null, "response": null, "created_at": "2026-11-28T15:20:00Z"}
+  ],
+  "log": {
+    "pbc": [{"ts": "2026-11-28T15:00:00Z", "dataset": "practice", "tx_ids": ["GJ-2025-0010001"], "reason": "Test L-001: her purchase request behind the invoice", "lead_id": "L-001", "mode": "live", "units_charged": 1, "budget": {"limit": 30, "used_before": 3, "used_after": 4}, "idempotency_key": "ac-demo", "http_status": 200, "request_id": "r-demo", "document_ids": ["D-101", "D-102", "D-103"], "unavailable": [], "error": null}],
+    "accusations": [],
+    "llm": [{"call_id": "C-001", "ts": "2026-11-28T15:02:00Z", "dataset": "practice", "purpose": "extract", "model": "gemini-flash", "lead_id": "L-001", "document_id": "D-102", "input_tokens": 1800, "output_tokens": 220, "latency_ms": 1400, "ok": true, "error": null}]
+  }
+}

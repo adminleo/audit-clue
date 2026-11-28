@@ -1,0 +1,256 @@
+{
+  "$defs": {
+    "AccusationResponse": {
+      "properties": {
+        "accusation_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Accusation Id"
+        },
+        "correct": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Correct"
+        },
+        "raw": {
+          "additionalProperties": true,
+          "default": {},
+          "title": "Raw",
+          "type": "object"
+        }
+      },
+      "title": "AccusationResponse",
+      "type": "object"
+    },
+    "Approval": {
+      "properties": {
+        "phrase": {
+          "title": "Phrase",
+          "type": "string"
+        },
+        "approved_by": {
+          "title": "Approved By",
+          "type": "string"
+        },
+        "approved_at": {
+          "format": "date-time",
+          "title": "Approved At",
+          "type": "string"
+        },
+        "second_factor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecondFactor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "phrase",
+        "approved_by"
+      ],
+      "title": "Approval",
+      "type": "object"
+    },
+    "NeighbourCleared": {
+      "properties": {
+        "person_id": {
+          "title": "Person Id",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "person_id",
+        "reason"
+      ],
+      "title": "NeighbourCleared",
+      "type": "object"
+    },
+    "SecondFactor": {
+      "properties": {
+        "provider": {
+          "const": "vonage_verify",
+          "default": "vonage_verify",
+          "title": "Provider",
+          "type": "string"
+        },
+        "request_id": {
+          "title": "Request Id",
+          "type": "string"
+        },
+        "verified_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Verified At"
+        }
+      },
+      "required": [
+        "request_id"
+      ],
+      "title": "SecondFactor",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "draft_id": {
+      "title": "Draft Id",
+      "type": "string"
+    },
+    "dataset": {
+      "enum": [
+        "practice",
+        "final"
+      ],
+      "title": "Dataset",
+      "type": "string"
+    },
+    "lead_id": {
+      "title": "Lead Id",
+      "type": "string"
+    },
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "employee_id": {
+      "title": "Employee Id",
+      "type": "string"
+    },
+    "person_id": {
+      "title": "Person Id",
+      "type": "string"
+    },
+    "transaction_ids": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 100,
+      "minItems": 1,
+      "title": "Transaction Ids",
+      "type": "array"
+    },
+    "document_ids": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 20,
+      "minItems": 1,
+      "title": "Document Ids",
+      "type": "array"
+    },
+    "zip_paths": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Zip Paths",
+      "type": "array"
+    },
+    "evidence_ids": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Evidence Ids",
+      "type": "array"
+    },
+    "neighbours_cleared": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/NeighbourCleared"
+      },
+      "title": "Neighbours Cleared",
+      "type": "array"
+    },
+    "reasoning": {
+      "maxLength": 4000,
+      "minLength": 50,
+      "title": "Reasoning",
+      "type": "string"
+    },
+    "status": {
+      "default": "draft",
+      "enum": [
+        "draft",
+        "ready",
+        "approved",
+        "sent",
+        "rejected",
+        "withdrawn"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "approval": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Approval"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "response": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AccusationResponse"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "draft_id",
+    "dataset",
+    "lead_id",
+    "name",
+    "employee_id",
+    "person_id",
+    "transaction_ids",
+    "document_ids",
+    "reasoning"
+  ],
+  "title": "AccusationDraft",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}
