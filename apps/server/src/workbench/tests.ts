@@ -249,7 +249,7 @@ const overLimit: TestDef = {
 
 const claimsSql = (limit: number) => `SELECT ${EMPLOYEE_NO_OF_MEMO} AS emp, document_number AS doc, any(tx_id) AS tx,
   toString(min(posting_date)) AS day, sum(toFloat64(ifNull(debit, 0))) AS amt, toUInt32(count()) AS lines
-FROM ledger WHERE source = 'Expense Claims' GROUP BY emp, doc HAVING emp != '' AND amt >= ${limit * NEAR_BAND} AND amt < ${limit}`;
+FROM ledger WHERE source = 'Expense Claims' GROUP BY emp, doc HAVING amt >= ${limit * NEAR_BAND} AND amt < ${limit}`;
 
 const binomialZ = (k: number, n: number, p: number) =>
   n > 0 && p > 0 && p < 1 ? (k - n * p) / Math.sqrt(n * p * (1 - p)) : 0;

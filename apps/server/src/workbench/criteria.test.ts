@@ -12,6 +12,7 @@ import { loadConfig } from "../config.ts";
 import { type Db, openDb } from "../db.ts";
 import { ingestLocalFiles } from "../ingest/index.ts";
 import { PbcClient } from "../pbc/client.ts";
+import { inside } from "../safe-path.ts";
 import { Store } from "../store.ts";
 import { Workbench } from "./engine.ts";
 
@@ -95,12 +96,13 @@ function writeCompany(dataDir: string) {
   for (const m of [1, 4, 7, 10]) wire(m, "Oak Insurance", "p-00001", "p-00003");
   for (const m of [2, 6]) wire(m, "Oak Insurance", "p-00002", "p-00004");
 
-  const raw = join(dataDir, "raw");
-  const rec = join(dataDir, "records");
+  // Every file goes through the path guard, like the code under test (safe-path.ts).
+  const raw = inside(dataDir, "raw");
+  const rec = inside(dataDir, "records");
   mkdirSync(raw, { recursive: true });
   for (const d of ["company", "access_rights", "authority_matrix", "delegations", "disclosures", "policy"])
-    mkdirSync(join(rec, d), { recursive: true });
-  writeFileSync(join(raw, "ledger.csv.gz"), Bun.gzipSync(new TextEncoder().encode(`${HEAD}\n${lines.join("\n")}\n`)));
+    mkdirSync(inside(rec, d), { recursive: true });
+  writeFileSync(inside(raw, "ledger.csv.gz"), Bun.gzipSync(new TextEncoder().encode(`${HEAD}\n${lines.join("\n")}\n`)));
   const files: Record<string, string> = {
     "company/staff-directory.csv": record(
       "Staff directory",
@@ -130,9 +132,9 @@ function writeCompany(dataDir: string) {
     "delegations/all.csv": record("Delegations", "From,To,Valid from,Valid to,Scope", []),
     "disclosures/all.csv": record("Disclosures", "Filed on,Employee,Supplier,Supplier ID,Nature", []),
   };
-  for (const [p, body] of Object.entries(files)) writeFileSync(join(rec, p), body);
+  for (const [p, body] of Object.entries(files)) writeFileSync(inside(rec, p), body);
   writeFileSync(
-    join(rec, "index.csv"),
+    inside(rec, "index.csv"),
     `path,kind,subject ids,title\n${Object.keys(files)
       .map((p) => `${p},x,all,x`)
       .join("\n")}\n`,
