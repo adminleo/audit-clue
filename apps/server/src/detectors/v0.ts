@@ -58,7 +58,10 @@ async function context(ds: Dataset, db: Db, recordsDir: string): Promise<Ctx> {
   return { ds, db, people, delegations, controls: await readControls(recordsDir), delegationSources };
 }
 
-/** P3: many expense claims just under the second-approval limit. */
+const binomialZ = (k: number, n: number, p: number) =>
+  n > 0 && p > 0 && p < 1 ? (k - n * p) / Math.sqrt(n * p * (1 - p)) : 0;
+
+/** P3: many expense claims just under the second-approval limit (share >= 25% or non-whole binomial z >= 3). */
 async function expenseNearLimit(ctx: Ctx): Promise<Lead[]> {
   const rule = ctx.controls.expense;
   if (!rule) return [];
@@ -73,7 +76,7 @@ async function expenseNearLimit(ctx: Ctx): Promise<Lead[]> {
     sample_tx: string[];
   }>(
     `WITH c AS (
-       SELECT extract(memo, 'employee ([0-9]+)') AS emp, document_number AS doc, sum(toFloat64(debit)) AS amt, any(tx_id) AS tx
+       SELECT extract(memo, '([0-9]{4,})') AS emp, document_number AS doc, sum(toFloat64(debit)) AS amt, any(tx_id) AS tx
        FROM ledger WHERE source = 'Expense Claims' AND debit > 0 GROUP BY emp, doc)
      SELECT emp, count() AS n, countIf(amt >= {lo:Float64} AND amt < {hi:Float64}) AS near,
        countIf(amt >= {lo:Float64} AND amt < {hi:Float64} AND toInt64(round(amt * 100)) % 100 != 0) AS odd,
@@ -85,10 +88,24 @@ async function expenseNearLimit(ctx: Ctx): Promise<Lead[]> {
   const byEmp = new Map([...ctx.people.values()].map((p) => [p.employee_no, p.person_id]));
   const stats = new Map(rows.flatMap((r) => (byEmp.has(r.emp) ? [[byEmp.get(r.emp)!, r] as const] : [])));
   // Only amounts cut to the cent count: whole amounts just under the limit are allowances and per diems.
-  const flagged = new Set([...stats].filter(([, r]) => Number(r.odd) / Number(r.n) >= 0.25).map(([p]) => p));
+  const totalClaims = [...stats.values()].reduce((s, r) => s + Number(r.n), 0);
+  const totalOdd = [...stats.values()].reduce((s, r) => s + Number(r.odd), 0);
+  const oddBase = totalOdd / Math.max(totalClaims, 1);
+  const flagged = new Set(
+    [...stats]
+      .filter(([, r]) => {
+        const n = Number(r.n);
+        const odd = Number(r.odd);
+        return odd / n >= 0.25 || (odd >= 4 && binomialZ(odd, n, oddBase) >= 3);
+      })
+      .map(([p]) => p),
+  );
   return [...flagged].map((p) => {
     const r = stats.get(p)!;
-    const weight = clamp((Number(r.odd) / Number(r.n)) * 1.2);
+    const n = Number(r.n);
+    const odd = Number(r.odd);
+    const z = binomialZ(odd, n, oddBase);
+    const weight = clamp(Math.max((odd / n) * 1.2, z / 10));
     const base = peerRate(flagged, [...stats.keys()], ctx.people, p);
     return Lead.parse({
       lead_id: `v0-exp-${p}`,
@@ -100,7 +117,7 @@ async function expenseNearLimit(ctx: Ctx): Promise<Lead[]> {
         {
           detector_id: "expense_near_limit",
           pattern_id: "P3",
-          summary: `${r.odd} of ${r.n} claims between ${lo} and ${hi} not in whole amounts (${r.near} in the band; ${r.repeats} repeated amounts)`,
+          summary: `${r.odd} of ${r.n} claims between ${lo} and ${hi} not in whole amounts (z=${z.toFixed(1)}; ${r.near} in the band; ${r.repeats} repeated amounts)`,
           tx_ids: r.sample_tx,
           zip_paths: [rule.path],
           weight: round(weight),

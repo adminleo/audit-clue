@@ -43,6 +43,11 @@ test("each new detector is one red flag; covered detectors stay with the workben
   expect(runs.find((r) => r.test_id === "det_ghost_employee")!.hits).toHaveLength(1);
 });
 
-test("unknown detector ids are turned into words", () => {
+test("unknown detector ids are turned into words and v1/analytics detectors get plain red-flag titles", () => {
   expect(detectorTitle("v1_round_amount_wires")).toBe("Round amount wires");
+  expect(detectorTitle("ghost_payroll")).toContain("ghost payroll");
+  expect(detectorTitle("goods_3way_bypass_fast_pay")).toContain("three-way match");
+  expect(detectorTitle("duplicate_ap_altered")).toContain("altered invoice");
+  expect(detectorTitle("peer_anomaly")).toContain("Isolation Forest");
+  expect(detectorTitle("graph_pmi")).toContain("PMI");
 });
