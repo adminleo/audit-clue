@@ -2,14 +2,16 @@
  * The only way to call /pbc. Caches every response per transaction ID, never repeats an ID,
  * logs every attempt with a reason, enforces a per-dataset unit budget and supports dry-run.
  *
- * Units are counted from our own log of live requests (one per tx_id), which mirrors the
- * server's transaction_units for everything sent through this client. Requests run one at a
- * time (≤1 per second, SCOPE §3), so budget and repeat checks never race.
+ * Units are counted from our own log of live requests (one per tx_id) and, before every live
+ * request, from the server's metered_units for the whole team: the token is shared, so a
+ * teammate's requests count against the same budget. Requests run one at a time (≤1 call per
+ * second, SCOPE §3), so budget and repeat checks never race.
  */
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { z } from "zod";
 import { PbcLogEntry, TxId, type Unavailable } from "@audit-clue/contracts";
+import { appendTrail, trailPath } from "../audit/trail.ts";
 import type { Config } from "../config.ts";
 import { assertSafeId, inside, safeFileName } from "../safe-path.ts";
 
@@ -89,6 +91,7 @@ export class PbcClient {
   private append(entry: z.input<typeof PbcLogEntry>): PbcLogEntry {
     const parsed = PbcLogEntry.parse(entry);
     appendFileSync(this.logPath, JSON.stringify(parsed) + "\n");
+    appendTrail(trailPath(this.cfg.logDir), `pbc_${parsed.mode}`, parsed as unknown as Record<string, unknown>);
     return parsed;
   }
 
@@ -113,7 +116,7 @@ export class PbcClient {
   }
 
   private async send(ids: string[], reason: string, leadId: string | null): Promise<PbcLogEntry> {
-    const used = this.unitsUsed();
+    let used = this.unitsUsed();
     const key = `ac-${new Bun.CryptoHasher("sha256")
       .update(`${this.cfg.dataset}|${[...ids].sort().join(",")}`)
       .digest("hex")
@@ -145,6 +148,23 @@ export class PbcClient {
     }
     if (this.cfg.dryRun) return this.append({ ...base, mode: "dry_run" });
 
+    // The team may have spent units elsewhere with the same token; without that number we do not spend.
+    const team = await this.teamUnitsUsed().catch((err: Error) => err);
+    if (team instanceof Error) {
+      return this.append({ ...base, mode: "blocked_budget", error: `team usage unavailable: ${team.message}` });
+    }
+    if (team > used) {
+      budget.used_before = budget.used_after = used = team;
+      if (used + ids.length > this.cfg.budget) {
+        return this.append({
+          ...base,
+          budget,
+          mode: "blocked_budget",
+          error: `budget ${this.cfg.budget} would be exceeded (${used} used by the team)`,
+        });
+      }
+    }
+
     const url = `${this.cfg.baseUrl}/api/${this.cfg.dataset}/pbc`;
     const init = {
       method: "POST",
@@ -153,9 +173,7 @@ export class PbcClient {
     };
     let res: Response | undefined;
     for (let attempt = 0; attempt < 5; attempt++) {
-      await Bun.sleep(Math.max(0, this.lastSentAt + MIN_REQUEST_GAP_MS - Date.now()));
-      this.lastSentAt = Date.now();
-      res = await this.http(url, init);
+      res = await this.paced(url, init);
       if (res.status !== 429 && res.status !== 503) break;
       await Bun.sleep(Number(res.headers.get("Retry-After") ?? 2 ** attempt) * 1000);
     }
@@ -219,7 +237,30 @@ export class PbcClient {
       throw new Error(`checksum mismatch for ${doc.document_id}`);
     }
     await Bun.write(path, body);
+    appendTrail(trailPath(this.cfg.logDir), "document", {
+      document_id: doc.document_id,
+      filename: doc.filename,
+      path,
+      sha256: new Bun.CryptoHasher("sha256").update(body).digest("hex"),
+      server_sha256: expected,
+    });
     return path;
+  }
+
+  /** Every call to the API counts toward its rate limit, so all of them keep the same gap. */
+  private async paced(url: string, init: RequestInit): Promise<Response> {
+    await Bun.sleep(Math.max(0, this.lastSentAt + MIN_REQUEST_GAP_MS - Date.now()));
+    this.lastSentAt = Date.now();
+    return this.http(url, init);
+  }
+
+  /** Units the server has metered for the whole team on this dataset. */
+  async teamUnitsUsed(): Promise<number> {
+    const res = await this.paced(`${this.cfg.baseUrl}/api/${this.cfg.dataset}/usage`, { headers: this.headers() });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const units = ((await res.json()) as { metered_units?: unknown }).metered_units;
+    if (typeof units !== "number" || !Number.isFinite(units) || units < 0) throw new Error("no metered_units");
+    return units;
   }
 
   async usage(): Promise<unknown> {

@@ -1,6 +1,6 @@
 /** Master data and ledger facts the comparator needs, read from chDB (free data only). */
 import type { Db } from "../db.ts";
-import type { Directory, InvoicePayment } from "./build.ts";
+import type { Directory, EntryOwner, InvoicePayment } from "./build.ts";
 import type { DocFacts } from "./types.ts";
 
 export async function loadDirectory(db: Db): Promise<Directory> {
@@ -48,5 +48,23 @@ export async function loadPayments(db: Db, bundle: DocFacts[]): Promise<Map<stri
       days: pay ? Number(pay.days) : null,
     });
   }
+  return out;
+}
+
+/** Owners of the ledger entries named as "first payment" on payee setup records (payroll / expense memos). */
+export async function loadEntryOwners(db: Db, bundle: DocFacts[]): Promise<Map<string, EntryOwner>> {
+  const out = new Map<string, EntryOwner>();
+  const entries = [
+    ...new Set(bundle.flatMap((d) => d.facts.filter((f) => f.field.endsWith(".first_payment")).map((f) => f.value))),
+  ];
+  if (!entries.length || !(await db.hasTable("ledger")) || !(await db.hasTable("persons"))) return out;
+  const rows = await db.rows<EntryOwner>(
+    `SELECT l.tx_id AS tx_id, p.person_id AS person_id, l.emp AS employee_no, l.source AS source
+     FROM (SELECT tx_id, any(source) AS source, any(extract(memo, 'employee ([0-9]+)')) AS emp
+           FROM ledger WHERE tx_id IN {entries:Array(String)} GROUP BY tx_id) AS l
+     JOIN persons AS p ON p.employee_no = l.emp WHERE l.emp != ''`,
+    { entries },
+  );
+  for (const r of rows) out.set(r.tx_id, r);
   return out;
 }

@@ -1,14 +1,25 @@
 # PAGES
 
-The auditor workbench lives under `/app` in six steps; the admin dashboard under `/admin`. Every conclusion links back to the ledger rows or the document passage behind it in one click.
-Demo path (target < 60 s): **Cases → a case file → its evidence in the drawer → Request → Report**.
+The auditor workbench lives under `/app`, reached from one header with three tabs: **Cases · Red flags · Chat**. The other workflow screens (Intake, How it should work, Requests, Report, graph) sit in the user menu; the admin dashboard is under `/admin`. Every conclusion links back to the ledger rows or the document passage behind it in one click.
+Demo path (target < 60 s): **Cases → a case (breadcrumbs) → its evidence beside it → Tell me the story → Report**, or **Chat → Start with the strongest case → Tell me the story**.
+
+## Sitemap
+
+| URL                                                                       | Screen                                                     | Reached from                                                    |
+| ------------------------------------------------------------------------- | ---------------------------------------------------------- | --------------------------------------------------------------- |
+| `/app/cases`                                                              | Cases overview (home)                                      | header tab, logo                                                |
+| `/app/cases/{case_id}`                                                    | One case: breadcrumbs, previous/next, case file + evidence | overview row, Red flags names, Chat "Open the case"             |
+| `/app/tests`                                                              | Red flags                                                  | header tab, "found by" links on cases, overview, chat           |
+| `/app/chat`, `/app/chat?case={case_id}`                                   | Full-screen guide through the cases                        | header tab, "Walk me through them", "Discuss in Chat" on a case |
+| `/app/intake`, `/app/rules`, `/app/requests`, `/app/report`, `/app/graph` | Workflow screens                                           | user menu, links inside screens                                 |
+| `/app/account`, `/admin`                                                  | Account and passkeys, admin dashboard                      | user menu                                                       |
 
 ## Shell (every `/app` screen)
 
-- **Top bar:** engagement ("Anron Manufacturing · FY2025"), "Checked for you: 107,930 ledger lines · 88 record files", the accent-outlined pill "Requests used: N" (links to Requests), "Ask anything…" (people, cases, entries, files, rules as you type; Gemini answers on Enter when `GEMINI_API_KEY` is set, each sentence with its source), user menu (Admin dashboard, Log out).
-- **Stepper:** Intake · How it should work · Tests · Cases · Requests · Report. Finished steps get a green tick and can be reopened; the current one is bold with an accent underline; later ones are greyed.
+- **Header:** engagement ("Anron Manufacturing · FY2025"), tabs **Cases · Red flags · Chat**, the dataset badge (PRACTICE grey, **FINAL red**, "· dry run" when nothing is sent), the pill "N of 60 requests" (links to Requests), user menu (Intake, How it should work, Requests, Report and accusations, Evidence graph, Your account and passkeys, Admin dashboard, Log out). No stepper, no header search: questions go to Chat.
 - **Evidence drawer:** every source chip and every clickable number opens it: the exact ledger rows or the document passage, highlighted, a small chart only where the shape is the story (pay over time, claims bunching under a limit), and a collapsed "How this was computed" (the rule + the query). Slides in from the right (≈200 ms), a third of the width; Esc closes it.
-- **Reads:** `GET /api/wb/progress`, `GET /api/wb/search?q=`, `GET /api/wb/source?id=`.
+- **Leaving a page closes its evidence**, so it never floats over the next screen. On Cases and Chat the evidence is docked as a column beside the content, never over it.
+- **Reads:** `GET /api/wb/progress`, `GET /api/config`, `GET /api/wb/source?id=`.
 
 ## Visual and interaction rules
 
@@ -17,7 +28,9 @@ Demo path (target < 60 s): **Cases → a case file → its evidence in the drawe
 - Sans for text, monospace for IDs, account codes and amounts; numbers right-aligned with equal-width digits; always the total ("11 of 5,566").
 - Same words everywhere: case states Lead · Investigating · Supported · Concluded · Cleared; evidence strength Indication · Supported · Proven.
 - Every auditor action is logged with its reason (`state/{dataset}/decisions.jsonl`) and can be undone from the toast; only sending a request can't (it spends units).
-- Confirmation dialogs only for sending a request and concluding fraud. Empty states say what comes next. Never a bare spinner. Keyboard on Cases: ↑/↓ move, Enter opens, Esc closes the drawer.
+- Confirmation dialogs only for sending a request and concluding fraud. Empty states say what comes next. Never a bare spinner.
+- Keyboard: overview ↑/↓ and Enter; case page ← → previous/next, Backspace back to the overview; Esc closes the evidence.
+- Plain words: "Red flags" (not tests), "Lines that trip it", "Money not explained", "Investigate these people" / "Not a problem…", "N of 60 requests" (not units).
 
 ## (1) Intake — `/app/intake`, `/app/intake/{file_id}`
 
@@ -30,17 +43,27 @@ Demo path (target < 60 s): **Cases → a case file → its evidence in the drawe
 - **Rulebook:** one card per rule: the plain-language test, the policy quote linking to the PDF, whether the ledger can test it; Accept / Edit / Reject ("edited by auditor"). Below: "Where one person can act alone" (job titles whose rights cover a whole money flow).
 - **Reads:** `GET /api/wb/rules`, `GET /api/wb/people?q=`, `GET /api/wb/people/{person_id}`.
 
-## (3) Tests — `/app/tests`
+## (3) Red flags — `/app/tests` (header tab)
 
-- **Shows:** one row per exception group: rule, "504 of 4,416 lines", amount, people involved, a thin bar splitting explained (by the data itself: delegations, service revenue, tax payees…) from unexplained. Expanding shows the ledger lines.
-- **Actions:** Pursue / Dismiss (with reason) / Note, with checkboxes for bulk. Pursuing moves its cases to Investigating; dismissing (or rejecting the rule) takes its hits out of the cases. **Reads:** `GET /api/wb/tests`, `GET /api/wb/source?id=test-lines:{test_id}`.
+- **What it is:** the engine room behind the cases. Each red flag is a rule run over the whole ledger for free; "explained" means an innocent reason was found in the data itself (delegations, service revenue, tax payees, credit notes…).
+- **Shows:** one row per red flag: title, "Lines that trip it" ("504 of 4,416 journal lines"), a thin bar explained vs not explained, "Money not explained", "People who acted" (names open their case when they have one, else their person page). Expanding shows the ledger lines. Summary: "7 of 8 red flags found something · 0 of 7 reviewed by you".
+- **Actions:** Investigate these people / Not a problem… (with reason) / Note, with checkboxes for bulk. Investigating moves their cases to Investigating; "not a problem" (or rejecting the rule) takes its hits out of the cases. **Reads:** `GET /api/wb/tests`, `GET /api/wb/source?id=test-lines:{test_id}`.
 
-## (4) Cases — `/app/cases/{case_id}` (the main screen)
+## (4) Cases — `/app/cases` and `/app/cases/{case_id}` (home)
 
-- **Columns:** case list (≈25 %), case file (≈40 %), evidence drawer docked and open (≈35 %).
-- **Case list:** groups Investigating, Leads, Concluded · Cleared ("Only the auditor moves cases here"), sorted by money at stake; card = name, reason line ("Account exec · Jan pay 24×"), strength dots. Dashed while the AI placed it, solid once the auditor acted, accent when selected.
-- **Case file:** header (name, role · department · manager, strength chip "●●○ Supported" dashed until confirmed); three boxes _Could they?_ · _Did they?_ · _Did they gain?_ (finding + number + source chip, or "Nothing found"); innocent explanations checked (Unlikely muted, Open amber, Explains it green → suggested for clearing); Done for you (counted checks); Your call: one main action with its consequence ("Request commission calc" / "settles 5 cases · 1 request"), plus Mark supported and Dismiss….
+- **Overview** (`/app/cases`, full width): "From 107,930 ledger lines and 88 record files · 22 cases, found by 7 red flags"; groups Investigating, Leads, Concluded · Cleared ("Only the auditor moves cases here"), sorted by money at stake; row = name and state ("placed by the AI" until the auditor acts), reason line ("Account exec · Jan pay 24×"), amount, strength dots. "Walk me through them" opens Chat.
+- **Case page** (`/app/cases/{case_id}`): breadcrumbs "← Cases / Name · 2 of 22", Previous / Next, "Discuss in Chat"; the case file on the left, its evidence docked on the right (opens on the case's main evidence).
+- **Case file:** header (name, role · department · manager, state, money at stake, **Found by** the red flags that put the person here, each a link; Tell me the story; Evidence pack ↓; strength chip "●●○ Supported" dashed until confirmed); three boxes _Could they?_ · _Did they?_ · _Did they gain?_ (finding + number + source chip, or "Nothing found"); innocent explanations checked (Unlikely muted, Open amber, Explains it green → suggested for clearing); Done for you (counted checks); Your call: one main action with its consequence ("Request commission calc" / "settles 5 cases · 1 request"), plus Mark supported and Dismiss….
 - **Reads:** `GET /api/wb/cases`, `GET /api/wb/cases/{case_id}`.
+
+- **Tell me the story:** the case file read out step by step in place (Could they? · Did they? · Did they gain? · each explanation · where it stands); each step opens its source beside it.
+- **Evidence pack ↓:** one self-contained HTML page per case for an auditor: each claim with the rows or passage behind it, explanations, what was done, the next call, and whether the AI or the auditor placed the case. No chat text in it.
+
+## Chat — `/app/chat` (header tab)
+
+- **What it is:** a full-screen guide through the cases. It explains and navigates; it never decides a case or sends a request (decisions stay on the case page).
+- **Shows:** a summary (cases by state, requests used, where they come from), then one case at a time in plain words: Could / Did / Gain with source chips, explanations checked, the next call; buttons **Tell me the story**, **Open the case**, **Next case →**. Story steps appear in the conversation and open each source in a column beside it. Free questions go to Gemini (`POST /api/llm/ask` with the current case's person) and come back with source chips; unsourced sentences are dropped. `?case={case_id}` starts the walk on that case. Typing "next" moves on; a running story stops when you move on.
+- **Reads:** `GET /api/wb/cases`, `GET /api/wb/cases/{case_id}`, `GET /api/wb/progress`, `POST /api/llm/ask`.
 
 ## (5) Requests — `/app/requests`, `/app/requests/sent/{key}`
 

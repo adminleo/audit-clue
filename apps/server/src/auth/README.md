@@ -20,8 +20,8 @@ Users, sessions and passkeys live in `state/auth.sqlite` (bun:sqlite). Every `/a
 ## Setup
 
 - Local: `VONAGE_MODE=mock` (only with `AUDIT_CLUE_ENV=local`). The code is printed to the server log. With `whatsapp_interactive` in the workflow, the page shows "Simulate tap Yes/No" (`POST /api/auth/mock/tap`, mock only). Passkeys work on `http://localhost:5173` with no extra settings.
-- Real Vonage with SMS/voice only: `VONAGE_API_KEY` and `VONAGE_API_SECRET` (Basic auth) are enough.
-- Real WhatsApp tap: you need a Vonage application with the Verify capability. Set its status URL to `https://<public host>/api/auth/vonage/callback`, and set `VONAGE_APPLICATION_ID`, `VONAGE_PRIVATE_KEY_PATH` (key file outside the repo) and `VONAGE_SIGNATURE_SECRET`. WhatsApp needs a WhatsApp Business Account linked in Vonage. **Callbacks need a public URL:** the deployed server, or a tunnel to `:8787` locally. Without callbacks, the SMS/voice fallback still works by typed code.
+- Real Vonage: calls go through the official Vonage Node SDK (`@vonage/verify2`, `@vonage/auth`). Its Verify v2 client signs with an application JWT, so even SMS-only needs a Vonage application: Dashboard → Applications → Create → "Generate public and private key". Set `VONAGE_APPLICATION_ID` and `VONAGE_PRIVATE_KEY_PATH` (the downloaded `private.key`, kept outside the repo). `VONAGE_API_KEY`/`VONAGE_API_SECRET` are optional.
+- Real WhatsApp tap: the same application with the Verify capability on. Set its status URL to `https://<public host>/api/auth/vonage/callback`, and set `VONAGE_SIGNATURE_SECRET`. WhatsApp needs a WhatsApp Business Account linked in Vonage. **Callbacks need a public URL:** the deployed server, or a tunnel to `:8787` locally. Without callbacks, the SMS/voice fallback still works by typed code.
 - Production behind Caddy: `AUTH_TRUST_PROXY=on`, otherwise every client counts as the proxy's IP. Without it, `X-Forwarded-For` is ignored, so nobody can spoof their IP.
 - Passkeys in production: set `AUTH_RP_ID` to the domain (e.g. `audit.example.org`) and `AUTH_ORIGIN` to the exact origin (`https://audit.example.org`).
 
