@@ -3,6 +3,7 @@ import { z } from "zod";
 import { AccusationDraft } from "@audit-clue/contracts";
 import { useApi } from "../api.ts";
 import { Async } from "../Layout.tsx";
+import { ReleaseGate } from "../components/ReleaseGate.tsx";
 
 const Drafts = z.array(AccusationDraft);
 
@@ -53,6 +54,7 @@ export function Accusations() {
                     </li>
                   ))}
                 </ul>
+                <ReleaseGate draft={draft} />
               </>
             );
           }
