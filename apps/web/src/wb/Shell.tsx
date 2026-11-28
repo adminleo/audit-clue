@@ -8,6 +8,7 @@ import { z } from "zod";
 import { ConfigResponse, WbProgress, WbSearchHit, type WbStep } from "@audit-clue/contracts";
 import { api } from "../api.ts";
 import { Mark } from "../components/Brand.tsx";
+import { PreviewRevision } from "../components/PreviewRevision.tsx";
 import { useLlmEnabled } from "../components/llm.ts";
 import { RequireSession, useSession } from "../session.tsx";
 import { Toaster, useWb, WbDataProvider } from "./data.tsx";
@@ -228,12 +229,15 @@ function TopBar({ progress }: { progress: WbProgress | undefined }) {
   const final = config.data?.dataset === "final";
   return (
     <header className="flex items-center gap-6 border-b border-line bg-panel px-8 py-3">
-      <Link to="/app/cases" className="flex items-center gap-2.5">
-        <Mark className="h-5 w-5" />
-        <span className="whitespace-nowrap text-[15px] font-semibold tracking-[-0.01em]">
-          {progress?.engagement ?? "…"}
-        </span>
-      </Link>
+      <div>
+        <Link to="/app/cases" className="flex items-center gap-2.5">
+          <Mark className="h-5 w-5" />
+          <span className="whitespace-nowrap text-[15px] font-semibold tracking-[-0.01em]">
+            {progress?.engagement ?? "…"}
+          </span>
+        </Link>
+        <PreviewRevision />
+      </div>
       {config.data && (
         <span
           className={`whitespace-nowrap rounded px-2 py-0.5 text-[11px] font-bold tracking-[0.08em] ${final ? "bg-fraud text-white" : "bg-bg text-ink-2"}`}

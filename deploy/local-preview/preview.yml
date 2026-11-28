@@ -1,0 +1,49 @@
+name: Local website preview
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: local-preview-${{ github.event.pull_request.number || 'main' }}
+  cancel-in-progress: true
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      TARGET: ${{ github.event.pull_request.number || 'main' }}
+      REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the app
+        run: docker build -t audit-local-preview .
+      - name: Smoke test the offline sample
+        run: |
+          docker run -d --name sample --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=256m --cap-drop ALL --security-opt no-new-privileges \
+            -e AUDIT_PREVIEW_SHA="$REVISION" -e AUDIT_PREVIEW_LABEL="$TARGET" audit-local-preview \
+            bun --no-env-file apps/server/src/preview/index.ts
+          for attempt in $(seq 1 60); do
+            if docker exec -i sample bun - < deploy/local-preview/check.ts; then exit 0; fi
+            if [ "$(docker inspect --format '{{.State.Running}}' sample)" != true ]; then break; fi
+            sleep 2
+          done
+          docker logs sample
+          exit 1
+      - name: Export the clean image filesystem
+        run: |
+          docker create --name pristine audit-local-preview
+          docker export pristine | gzip -1 > "$RUNNER_TEMP/rootfs.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: local-preview-${{ env.TARGET }}-${{ env.REVISION }}
+          path: ${{ runner.temp }}/rootfs.tar.gz
+          compression-level: 0
+          retention-days: 7

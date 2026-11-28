@@ -10,6 +10,7 @@ import {
 } from "@audit-clue/contracts";
 import { api } from "../api.ts";
 import { Brand } from "../components/Brand.tsx";
+import { PreviewRevision } from "../components/PreviewRevision.tsx";
 import { SecondFactor } from "../components/SecondFactor.tsx";
 
 type Step = { kind: "password" } | { kind: "factor"; challenge: Challenge };
@@ -73,6 +74,7 @@ export function Login() {
     <div className="grid min-h-full lg:grid-cols-[1fr_1.1fr]">
       <div className="flex flex-col px-8 py-7 sm:px-14">
         <Brand />
+        <PreviewRevision offerCase />
         <div className="flex flex-1 items-center">
           <div className="w-full max-w-[360px]">
             {step.kind === "password" ? (
