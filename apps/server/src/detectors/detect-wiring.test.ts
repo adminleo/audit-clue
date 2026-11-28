@@ -1,11 +1,11 @@
 /** The combined `bun run detect` pipeline: format-free memos, the three folded rules, merged leads (offline). */
 import { expect, test } from "bun:test";
-import type { Lead } from "@audit-clue/contracts";
+import { Lead } from "@audit-clue/contracts";
 import { generateSyntheticCompany, HARDENED_PROFILES } from "../benchmark/generator.ts";
 import { evaluateSynthetic } from "../benchmark/oracle.ts";
-import { answerKeyV1Proven, detectPipelineProven } from "../benchmark/investigator-v1.ts";
+import { answerKeyV1Proven, detectPipelineProven, pipelineFamilies } from "../benchmark/investigator-v1.ts";
 import { canonicalMemo } from "./memo.ts";
-import { mergeLeads } from "./run.ts";
+import { mergeLeads, PMI_MAX_WEIGHT } from "./run.ts";
 import type { SchemeFinding } from "./scheme-first.ts";
 import { runDetectorsV1OnFree } from "./v1.ts";
 
@@ -79,7 +79,7 @@ test("merged leads: one per person and pattern, every signal keeps its detector,
       ],
       suspicion_score: score,
       status: "open",
-      candidate_tx: txs.map((tx_id) => ({ tx_id, reason: id, expected_value: score })),
+      candidate_tx: txs.map((tx_id) => ({ tx_id, reason: id, expected_value: score, names_actor: false })),
       evidence_ids: [],
       neighbours: [],
       created_at: "2026-01-01T00:00:00Z",
@@ -124,3 +124,52 @@ test("the detect-pipeline investigator finds as many culprits as answer-key-v1 w
   }
   expect(units[1]).toBeLessThan(units[0]!);
 }, 120_000);
+
+test("an entry whose documents name who acted stays first, even against a higher-scored shared entry", () => {
+  const make = (id: string, txs: { tx: string; ev: number; names?: boolean }[]) =>
+    Lead.parse({
+      lead_id: id,
+      dataset: "practice",
+      person_id: "",
+      subject: { kind: "supplier", id: "supplier-00009", label: "Acme Bolts Ltd" },
+      pattern_id: "P2",
+      hypothesis: id,
+      signals: [
+        { detector_id: id, pattern_id: "P2", summary: id, tx_ids: txs.map((t) => t.tx), weight: 0.9, base_rate: 0.1 },
+      ],
+      suspicion_score: 0.9,
+      candidate_tx: txs.map((t) => ({ tx_id: t.tx, reason: id, expected_value: t.ev, names_actor: !!t.names })),
+    });
+  const [merged] = mergeLeads([
+    make("duplicate_ap_altered", [
+      { tx: "GJ-2025-0000001", ev: 1 },
+      { tx: "GJ-2025-0000002", ev: 1 },
+    ]),
+    make("duplicate_net_payment", [{ tx: "GJ-2025-0000003", ev: 0.95, names: true }]),
+  ]);
+  expect(merged!.candidate_tx[0]).toMatchObject({ tx_id: "GJ-2025-0000003", names_actor: true });
+});
+
+test("graph PMI only corroborates: no PMI lead of its own, and it never beats a person's primary signal", () => {
+  const world = generateSyntheticCompany(HARDENED_PROFILES[0]!);
+  try {
+    const standalone = pipelineFamilies(world.freeRecords, "standalone").families.flat();
+    const corroborate = pipelineFamilies(world.freeRecords, "corroborate").families.flat();
+    expect(corroborate.some((l) => l.leadId.startsWith("pmi-"))).toBe(false);
+    const primary = new Set(corroborate.filter((l) => l.patternId !== "PX").map((l) => l.personId));
+    expect(standalone.filter((l) => l.leadId.startsWith("pmi-")).every((l) => l.score >= 0.5)).toBe(true);
+    // Corroborating weight stays under the cap, so it can lift a lead but never carry one alone.
+    const off = new Map(
+      pipelineFamilies(world.freeRecords, "off")
+        .families.flat()
+        .map((l) => [l.leadId, l.score]),
+    );
+    for (const l of corroborate) {
+      const before = off.get(l.leadId) ?? 0;
+      expect(l.score).toBeLessThanOrEqual(1 - (1 - before) * (1 - PMI_MAX_WEIGHT) + 1e-9);
+      if (l.score > before + 1e-9) expect(primary.has(l.personId)).toBe(true);
+    }
+  } finally {
+    world.oracle.cleanup();
+  }
+});

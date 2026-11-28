@@ -1,6 +1,6 @@
 # PAGES
 
-The auditor workbench lives under `/app`, reached from one floating pill nav with two tabs: **Analyst · Chat**. Red flags ("How we found them") and the workflow screens (Intake, How it should work, Requests, Report, graph) sit in the profile menu; admins also find **Evaluation** there, under `/admin`. Every conclusion links back to the ledger rows or the document passage behind it in one click.
+The auditor workbench lives under `/app`, reached from one floating pill nav with two tabs: **Analyst · Chat**. The profile menu holds only **Account**, **Admin portal** (admins) and **Log out**; the workflow screens (Red flags, Intake, How it should work, Requests, Report, graph) are reached from links inside the screens and ⌘K Jump. Every conclusion links back to the ledger rows or the document passage behind it in one click.
 Demo path (target < 60 s): **Cases → a case (breadcrumbs) → its evidence beside it → Tell me the story → Report**, or **Chat → Start with the strongest case → Tell me the story**.
 
 ## Sitemap
@@ -23,7 +23,7 @@ Demo path (target < 60 s): **Cases → a case (breadcrumbs) → its evidence bes
 
 ## Shell (every `/app` screen)
 
-- **Nav:** one floating pill, centred at the top, like fentlig.se's: the logo (to Analyst; its title is the engagement, "Anron Manufacturing · FY2025"), tabs **Analyst · Chat**, the dataset badge (PRACTICE grey and hidden on phones, **FINAL red** always; hover says when it is a dry run), and last the profile button. Its menu: Jump to a person, case or file (⌘K anywhere), Intake, How it should work, Requests, Report and accusations, Investigation leads, Evidence reviews, Evidence graph, Your account and passkeys, Evaluation for admins, Log out. No stepper, no header search: questions go to Chat.
+- **Nav:** one floating pill, centred at the top, like fentlig.se's: the logo (to Analyst; its title is the engagement, "Anron Manufacturing · FY2025"), tabs **Analyst · Chat**, the dataset badge (PRACTICE grey and hidden on phones, **FINAL red** always; hover says when it is a dry run), and last the profile button (your picture, or initials). Its menu: your name and email, **Account**, **Admin portal** (admins only), **Log out**; Esc closes it. ⌘K opens Jump anywhere. No stepper, no header search: questions go to Chat.
 - **Evidence drawer:** every source chip and every clickable number opens it, **one thing first**: the original itself on paper (PDF page via MuPDF, the company's HTML document made inert and scaled to fit, a CSV as a ruled sheet), the quotes the evidence relies on swept with a highlighter; for a ledger entry, **the paper behind this entry**: every document already received for it as tabs, a document (not a data sheet) open first. Without an original: the chart where the shape is the story and the key rows (highlighted ones, "Show all N rows"). Everything else (full table, text as read, "How this was computed") sits folded under **Details**. Entry numbers in a table open that entry. Opening from a chip is drawn like a pen: a loop around the chip, a line to the panel, then a loop around the exact content the claim rests on, never the title: the marked quote, else the highlighted row (circled at its entry number), else the place in the original that names the entry or the person (marked with the highlighter). The three marks then stay tied to what they mark: they move when the case page or the panel scrolls (the connector follows both ends) and hide while their end is scrolled out of view, until the source is closed or another opens; the line keeps its highlight (none of it drawn with reduced motion). Only received or records-zip files are read; nothing requests a document. Slides in from the right (≈200 ms), a third of the width; Esc closes it.
 - **Leaving a page closes its evidence**, so it never floats over the next screen. On Cases and Chat the evidence is docked as a column beside the content, never over it.
 - **Reads:** `GET /api/wb/progress`, `GET /api/config`, `GET /api/wb/source?id=`.
@@ -94,16 +94,25 @@ Every PDF original (intake files, policy PDFs in the drawer, returned documents)
 
 ## Your account — `/app/account`
 
-Your passkeys for every role; admins also manage users and approve signups here (`/admin/users` redirects here). `/app/users` redirects here.
+Your own account only (every role); a settings layout, each section's title and purpose on the left:
+
+- **Profile:** picture (PNG, JPEG or WebP; cropped to a 256 px square in the browser, then `PUT /api/me/avatar`), full name and organisation (`PATCH /api/me`); email and role read-only (an admin sets them).
+- **Sign-in:** passkeys (add on this device, remove); password change with the current password (`POST /api/me/password`, signs out every other session), or a note when a passkey has replaced the password.
+- **Two-step verification:** the phone's last digits and the Verify chain (`GET /api/me/security`); **Change phone number** sends the chain to the new number (`POST /api/me/phone`) and the number changes only once that phone confirms it (same code entry, tap and mock as login).
+- **Sessions:** where you are signed in (browser and OS from the user agent, IP, time; `GET /api/me/sessions`), sign out one or everywhere else.
+- **Recent activity:** your last 20 sign-in and security events in plain words (`GET /api/me/events`).
+
+Admins manage other people in the Admin portal's **Users** tab. `/app/users` redirects here.
 
 ## Evidence graph — `/app/graph`
 
 The stored evidence graph (shared accounts, clusters, paths); edge sources open the evidence drawer.
 
-## (g) Evaluation — `/admin` (admins only)
+## (g) Admin portal — `/admin` (Evaluation) and `/admin/users` (Users), admins only
 
 - **Purpose:** how well the app finds the culprits, judged by the challenge server, not by us. Admins only: it names the culprits, which would bias anyone working the cases.
-- **Shell:** a header with the logo (back to the workbench), one pill tab **Evaluation**, the dataset badge, Workbench, the user and Log out. No sidebar. Other `/admin/*` paths redirect to `/admin`.
+- **Shell:** a header with the logo (back to the workbench), pill tabs **Evaluation · Users**, the dataset badge, Workbench, the user and Log out. No sidebar. Other `/admin/*` paths redirect to `/admin`.
+- **Users tab:** pending signups (approve with a role, or reject), everyone else (enable or disable), create a user, and the whole sign-in log (`GET /api/admin/users`, `GET /api/admin/events`).
 - **Reads:** `GET /api/admin/evaluation` (`?fresh=1` from "Read results again"). The server side reads `GET /api/{dataset}/team` with the team token (no units).
 - **Records:** every opening is one run in the team's ClickHouse Cloud service, table `audit_clue.eval_runs`: time, dataset, git commit and branch (and whether tracked files had edits), machine, who opened it, every score and the culprit status counts. No names leave the machine.
 - **Shows:** four figures (culprits on the Analyst page of all culprits, with recall; Analyst page that is right, with precision and hits in the first N rows; accusations right and wrong; units metered per culprit found); the Analyst page as a strip of squares in screen order, culprits filled, a line after the first N rows, culprits missing from the page dashed amber; the culprits table (what the server says they did, where the app leaves them: rank, a single warning sign, cleared, only keyed, dismissed, explained away by a named record, or no test at all; their open red flags; our accusation and entries matched); wrong accusations; innocent people on the Analyst page with their red flags; the shared ClickHouse Cloud connection and whether this run was recorded.

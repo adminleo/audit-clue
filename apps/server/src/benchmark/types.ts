@@ -135,6 +135,7 @@ export type HiddenDocument = {
 
 export type PlantedScheme = {
   schemeId: string;
+  label: string;
   patternId: PatternId;
   kind: "solo" | "collusion";
   culpritIds: string[];
@@ -214,6 +215,8 @@ export type RequestTrace = {
 
 export type InvestigatorResult = {
   investigatorName: string;
+  /** Named leads from free records, before any document request. */
+  personLeads?: { personId: string; reason: string }[];
   proposedTxIds: string[];
   accusations: ProposedAccusation[];
   evidence: EvidenceItem[];

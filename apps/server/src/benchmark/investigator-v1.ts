@@ -12,6 +12,7 @@ import { readBundle } from "../evidence/index.ts";
 import { checkProof, type ProofVerdict } from "../evidence/proof.ts";
 import type { DocFacts } from "../evidence/types.ts";
 import { runPeerAnomalyDetection } from "../detectors/anomaly.ts";
+import { pmiHits, pmiWeight } from "../detectors/run.ts";
 import { runDetectorsV1OnFree } from "../detectors/v1.ts";
 import { type CandidateLead, type Investigator, parsePolicyExpenseLimit, runBaselineV0Detectors } from "./runner.ts";
 import type { BenchmarkOracle, FreeRecords, InvestigatorResult, ProposedAccusation, RequestTrace } from "./types.ts";
@@ -390,7 +391,13 @@ export function detectorFamilies(
  * anomaly model), one family per detector. An entry that is a candidate for several people comes first in its lead
  * and lifts the lead's score: one request can settle two cases.
  */
-export function pipelineFamilies(free: FreeRecords): { families: CandidateLead[][]; dressing: CandidateLead[] } {
+/** How graph PMI enters the plan: not at all, as its own leads (#42 as shipped), or corroborating only (default). */
+export type PmiMode = "off" | "standalone" | "corroborate";
+
+export function pipelineFamilies(
+  free: FreeRecords,
+  pmi: PmiMode = "corroborate",
+): { families: CandidateLead[][]; dressing: CandidateLead[] } {
   const byDetector = new Map<string, CandidateLead[]>();
   const add = (k: string, l: CandidateLead) => byDetector.set(k, [...(byDetector.get(k) ?? []), l]);
   for (const l of runBaselineV0Detectors(free)) add("v0", l);
@@ -418,13 +425,44 @@ export function pipelineFamilies(free: FreeRecords): { families: CandidateLead[]
   for (const l of [...byDetector.values()].flat())
     for (const tx of l.candidateTxIds) peopleOfTx.set(tx, (peopleOfTx.get(tx) ?? new Set()).add(l.personId));
   const shared = (tx: string) => (peopleOfTx.get(tx)?.size ?? 1) - 1;
+  // Graph PMI over the same risky entries the leads point at (detectors/run.ts does the same on leads.json).
+  const pmiOf = new Map<string, number>();
+  if (pmi !== "off") {
+    const risky = new Set([...byDetector.values()].flat().flatMap((l) => l.candidateTxIds));
+    const primary = new Set(
+      [...byDetector.values()]
+        .flat()
+        .filter((l) => l.personId && l.patternId !== "PX")
+        .map((l) => l.personId),
+    );
+    const hits = pmiHits(free.ledger, risky);
+    for (const h of pmi === "standalone" ? hits.slice(0, 3) : hits.filter((x) => primary.has(x.leftId))) {
+      const w = pmi === "standalone" ? Math.min(1, 0.5 + h.pmi * 0.08) : pmiWeight(h.pmi);
+      pmiOf.set(h.leftId, Math.max(pmiOf.get(h.leftId) ?? 0, w));
+      if (pmi === "standalone")
+        add("graph_pmi", {
+          leadId: `pmi-${h.leftId}-${h.rightId}`,
+          personId: h.leftId,
+          patternId: "PX",
+          score: w,
+          reason: `High-risk pair with ${h.rightId} (PMI ${h.pmi})`,
+          candidateTxIds: h.sampleTxIds.slice(0, 2),
+        });
+    }
+  }
   const families = [...byDetector.values()].map((ls) =>
     ls.map((l) => {
       const txs = [...l.candidateTxIds].sort((a, b) => shared(b) - shared(a));
-      return { ...l, candidateTxIds: txs, score: Math.min(1, l.score * (1 + 0.25 * shared(txs[0]!))) };
+      const base = Math.min(1, l.score * (1 + 0.25 * shared(txs[0]!)));
+      const w = pmiOf.get(l.personId) ?? 0;
+      return { ...l, candidateTxIds: txs, score: 1 - (1 - base) * (1 - w) };
     }),
   );
-  return { families, dressing: byDetector.get("year_end_reclass") ?? [] };
+  // Results misstated without money moving: year-end reclassification and revenue cut-off (misstatement route).
+  return {
+    families,
+    dressing: [...(byDetector.get("year_end_reclass") ?? []), ...(byDetector.get("revenue_cutoff_cn") ?? [])],
+  };
 }
 
 /**
@@ -447,7 +485,10 @@ export function familiesFromLeads(leads: Lead[]): { families: CandidateLead[][];
       },
     ]);
   }
-  return { families: [...byDetector.values()], dressing: byDetector.get("year_end_reclass") ?? [] };
+  return {
+    families: [...byDetector.values()],
+    dressing: ["year_end_reclass", "revenue_cutoff_cn", "year_end_credit"].flatMap((d) => byDetector.get(d) ?? []),
+  };
 }
 
 /**
@@ -495,6 +536,7 @@ export function planRequests(families: CandidateLead[][]): { txId: string; lead:
 export function makeInvestigator(
   gate: "proven" | "strong",
   source: "families" | "pipeline" | { leads: Lead[] } = "families",
+  pmi: PmiMode = "corroborate",
 ): Investigator {
   // Planned from the shipped pipeline (in memory, or its leads.json): stops on proven people and subjects.
   const planned = source !== "families";
@@ -513,7 +555,7 @@ export function makeInvestigator(
         source === "families"
           ? detectorFamilies(free, all, windows)
           : source === "pipeline"
-            ? pipelineFamilies(free)
+            ? pipelineFamilies(free, pmi)
             : familiesFromLeads(source.leads);
       const directory: Directory = {
         persons: free.staff.map((p) => ({ person_id: p.personId, name: p.name, title: p.title })),
@@ -610,24 +652,34 @@ export function makeInvestigator(
       // Window dressing: no money moves, so there is no benefit to show. The documents must show the bypass
       // (approval by override or self outside every window) on the very entries the ledger shows as misstatements.
       const requested = new Set(proposedTxIds);
+      // The person may be the ledger actor or whoever the documents show bypassing the control on those entries
+      // (the clerk who released a billing hold for the rep's early sale).
       const misstated = dressing.flatMap((lead) => {
         const txIds = lead.candidateTxIds.filter((t) => requested.has(t));
         const documentIds = [...txOfDoc].filter(([, txs]) => txIds.some((t) => txs.has(t))).map(([d]) => d);
-        if (!txIds.length || proven.some((v) => v.personId === lead.personId)) return [];
-        const verdict = checkProof(
-          { person_id: lead.personId, transaction_ids: txIds, document_ids: documentIds, reasoning: "" },
-          built,
-          {
-            received: new Set(documentIds),
-            docText: new Map(docs.map((d) => [d.ref.document_id ?? "", d.text])),
-            entryDate: new Map(all.map((e) => [e.id, e.day])),
-            delegations: windows,
-          },
+        if (!txIds.length) return [];
+        const inDocs = built.evidence
+          .filter((e) => e.stance === "supports" && e.person_id && e.document_id && documentIds.includes(e.document_id))
+          .map((e) => e.person_id!);
+        const people = [...new Set([lead.personId, ...inDocs])].filter(
+          (p) => p && !proven.some((v) => v.personId === p),
         );
-        const ok = (id: string) => verdict.checks.find((c) => c.id === id)?.ok;
-        return ok("citations") && ok("names_person") && ok("concealment")
-          ? [{ personId: lead.personId, txIds, documentIds, verdict, misstatement: lead.reason }]
-          : [];
+        return people.flatMap((personId) => {
+          const verdict = checkProof(
+            { person_id: personId, transaction_ids: txIds, document_ids: documentIds, reasoning: "" },
+            built,
+            {
+              received: new Set(documentIds),
+              docText: new Map(docs.map((d) => [d.ref.document_id ?? "", d.text])),
+              entryDate: new Map(all.map((e) => [e.id, e.day])),
+              delegations: windows,
+            },
+          );
+          const ok = (id: string) => verdict.checks.find((c) => c.id === id)?.ok;
+          return ok("citations") && ok("names_person") && ok("concealment")
+            ? [{ personId, txIds, documentIds, verdict, misstatement: lead.reason }]
+            : [];
+        });
       });
       const chosen =
         gate === "proven"
@@ -645,6 +697,10 @@ export function makeInvestigator(
       }));
       return {
         investigatorName: this.name,
+        personLeads: families
+          .flat()
+          .filter((lead) => lead.personId)
+          .map(({ personId, reason }) => ({ personId, reason })),
         proposedTxIds,
         accusations,
         evidence: built.evidence,

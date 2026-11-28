@@ -2,7 +2,7 @@ import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync,
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { type Dataset, EvidenceItem, Lead } from "@audit-clue/contracts";
-import type { FreeRecords } from "../benchmark/types.ts";
+import type { FreeRecords, LedgerLine } from "../benchmark/types.ts";
 import type { Config } from "../config.ts";
 import type { Db } from "../db.ts";
 import { inside } from "../safe-path.ts";
@@ -55,6 +55,32 @@ export function anomalyLeads(ds: Dataset, free: FreeRecords, limit = 8): Lead[] 
     });
 }
 
+/**
+ * Graph PMI (#42): preparer-approver pairs who meet far more often on risky entries than on routine ones. It says
+ * nothing about which scheme or who benefits, so it only corroborates: it raises a person who already has a pattern
+ * signal of their own (capped weight in the noisy-OR) and never makes a lead on its own.
+ */
+export function pmiHits(ledger: LedgerLine[], risky: Set<string>) {
+  const pairs: WorkflowPair[] = [];
+  const seen = new Set<string>();
+  for (const l of ledger) {
+    if (seen.has(l.entryNumber)) continue;
+    seen.add(l.entryNumber);
+    if (l.preparerId && l.approverId && l.preparerId !== l.approverId)
+      pairs.push({
+        leftId: l.preparerId,
+        rightId: l.approverId,
+        highRisk: risky.has(l.entryNumber),
+        txId: l.entryNumber,
+      });
+  }
+  return computePairPMI(pairs, "preparer_approver", { minHighRiskCount: 2 }).filter((p) => p.pmi > 1.5);
+}
+
+/** Cap of the PMI weight in the noisy-OR (tuned on the default and hardened synthetic sets). */
+export const PMI_MAX_WEIGHT = 0.3;
+export const pmiWeight = (pmi: number) => round3(Math.min(PMI_MAX_WEIGHT, 0.1 + pmi * 0.04));
+
 /** Who a lead is about: the suspect, or on a scheme-first lead the supplier / employee record it runs through. */
 const aboutOf = (l: Lead) => l.person_id || `${l.subject?.kind ?? "subject"}:${l.subject?.id ?? l.lead_id}`;
 
@@ -89,8 +115,15 @@ export function mergeLeads(leads: Lead[]): Lead[] {
         const reason = shared
           ? `${c.reason} (also a candidate for ${shared} other lead${shared > 1 ? "s" : ""})`
           : c.reason;
-        if ((best.get(c.tx_id)?.expected_value ?? -1) < ev)
-          best.set(c.tx_id, { tx_id: c.tx_id, reason, expected_value: ev });
+        const prev = best.get(c.tx_id);
+        const namesActor = c.names_actor || !!prev?.names_actor;
+        if ((prev?.expected_value ?? -1) < ev || namesActor !== !!prev?.names_actor)
+          best.set(c.tx_id, {
+            tx_id: c.tx_id,
+            reason,
+            expected_value: Math.max(ev, prev?.expected_value ?? 0),
+            names_actor: namesActor,
+          });
       }
       const byDetector = new Map<string, number>();
       for (const l of group) {
@@ -103,7 +136,10 @@ export function mergeLeads(leads: Lead[]): Lead[] {
         hypothesis: [...new Set(ranked.map((l) => l.hypothesis))].join(" · "),
         signals: group.flatMap((l) => l.signals),
         suspicion_score: round3(1 - [...byDetector.values()].reduce((p, s) => p * (1 - s), 1)),
-        candidate_tx: [...best.values()].sort((a, b) => b.expected_value - a.expected_value).slice(0, 3),
+        // Entries whose documents name who acted come first, then by expected value.
+        candidate_tx: [...best.values()]
+          .sort((a, b) => Number(b.names_actor) - Number(a.names_actor) || b.expected_value - a.expected_value)
+          .slice(0, 3),
         neighbours: [...neighbours.values()],
       });
     })
@@ -131,24 +167,11 @@ export async function runAllDetectors(
   }
   if (free && switches.anomaly !== false) leads.push(...anomalyLeads(ds, free));
   if (free && switches.graphPmi !== false && leads.length > 0) {
-    const riskyTx = new Set(leads.flatMap((l) => l.signals.flatMap((s) => s.tx_ids)));
-    const pairs: WorkflowPair[] = [];
-    const seenEntry = new Set<string>();
-    for (const l of free.ledger) {
-      if (seenEntry.has(l.entryNumber)) continue;
-      seenEntry.add(l.entryNumber);
-      if (l.preparerId && l.approverId && l.preparerId !== l.approverId) {
-        pairs.push({
-          leftId: l.preparerId,
-          rightId: l.approverId,
-          highRisk: riskyTx.has(l.entryNumber),
-          txId: l.entryNumber,
-        });
-      }
-    }
-    const pmiHits = computePairPMI(pairs, "preparer_approver", { minHighRiskCount: 2 }).filter((p) => p.pmi > 1.5);
-    for (const hit of pmiHits.slice(0, 3)) {
-      const score = round3(Math.min(1, 0.5 + hit.pmi * 0.08));
+    // Corroborating only: a person with a pattern signal of their own gets the weight, nobody else.
+    const primary = new Set(leads.filter((l) => l.person_id && l.pattern_id !== "PX").map((l) => l.person_id));
+    const risky = new Set(leads.flatMap((l) => l.signals.flatMap((s) => s.tx_ids)));
+    for (const hit of pmiHits(free.ledger, risky).filter((h) => primary.has(h.leftId))) {
+      const score = pmiWeight(hit.pmi);
       const summary = `High-risk pair with ${hit.rightId}: PMI=${hit.pmi}, lift=${hit.lift}× (${hit.highRiskCount} risky vs ${hit.normalCount} normal)`;
       leads.push(
         Lead.parse({
@@ -172,6 +195,7 @@ export async function runAllDetectors(
             tx_id,
             reason: `Check correspondence and approvals between ${hit.leftId} and ${hit.rightId} on this entry.`,
             expected_value: score,
+            names_actor: false,
           })),
         }),
       );
