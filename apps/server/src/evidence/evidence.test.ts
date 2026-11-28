@@ -27,6 +27,15 @@ const fixtureRefs = (): DocRef[] =>
       lead_id: "L-1",
     }));
 
+/** A fake docling-serve with the async API: submit → poll (done at once) → result from `answer`. */
+const doclingServe = (answer: () => Response | Promise<Response>, calls: string[] = []) =>
+  (async (url: string) => {
+    calls.push(url);
+    if (url.endsWith("/v1/convert/file/async")) return Response.json({ task_id: "t1", task_status: "pending" });
+    if (url.includes("/v1/status/poll/")) return Response.json({ task_id: "t1", task_status: "success" });
+    return answer();
+  }) as unknown as typeof fetch;
+
 async function fieldGuide(payments?: Map<string, InvoicePayment>) {
   const { docs, skipped } = await readBundle(fixtureRefs());
   return {
@@ -116,29 +125,34 @@ test("name normalisation keeps first name and surname exact", () => {
 test("docling is optional: used when configured, text layer as fallback, images need a reader", async () => {
   const pdf = new Uint8Array(readFileSync(join(FIXTURES, "02-supplier-invoice.pdf")));
   const calls: string[] = [];
-  const docling = (async (url: string) => {
-    calls.push(url);
-    return Response.json({
-      document: {
-        md_content: "",
-        json_content: {
-          texts: [
-            { text: "Invoice", label: "title", prov: [{ page_no: 1, bbox: { l: 10, t: 10, r: 60, b: 20 } }] },
-            {
-              text: "Remittance account: ACCT-111122223333",
-              prov: [{ page_no: 1, bbox: { l: 10, t: 30, r: 200, b: 40 } }],
-            },
-          ],
-          tables: [],
+  const docling = doclingServe(
+    () =>
+      Response.json({
+        document: {
+          md_content: "",
+          json_content: {
+            texts: [
+              { text: "Invoice", label: "title", prov: [{ page_no: 1, bbox: { l: 10, t: 10, r: 60, b: 20 } }] },
+              {
+                text: "Remittance account: ACCT-111122223333",
+                prov: [{ page_no: 1, bbox: { l: 10, t: 30, r: 200, b: 40 } }],
+              },
+            ],
+            tables: [],
+          },
         },
-      },
-    });
-  }) as unknown as typeof fetch;
+      }),
+    calls,
+  );
   const viaDocling = await parseFile(pdf, "inv.pdf", "application/pdf", {
     doclingUrl: "http://docling:5001",
     http: docling,
   });
-  expect(calls).toEqual(["http://docling:5001/v1/convert/file"]);
+  expect(calls).toEqual([
+    "http://docling:5001/v1/convert/file/async",
+    "http://docling:5001/v1/status/poll/t1?wait=0.2",
+    "http://docling:5001/v1/result/t1",
+  ]);
   expect(viaDocling?.fields).toContainEqual({ label: "Remittance account", value: "ACCT-111122223333", page: 1 });
   expect(viaDocling?.fields.find((f) => f.label === "PAYMENT TERMS")?.value).toBe("30 days");
 
@@ -154,8 +168,7 @@ test("docling is optional: used when configured, text layer as fallback, images 
 
 test("docling layout (recorded docling-serve response): quotes located on the page, no duplicate fields", async () => {
   const recorded = readFileSync(join(import.meta.dir, "fixtures", "docling-02-supplier-invoice.json"), "utf8");
-  const http = (async () =>
-    new Response(recorded, { headers: { "Content-Type": "application/json" } })) as unknown as typeof fetch;
+  const http = doclingServe(() => new Response(recorded, { headers: { "Content-Type": "application/json" } }));
   const ref = fixtureRefs().find((r) => r.filename.endsWith(".pdf"))!;
   const { docs } = await readBundle([ref], { doclingUrl: "http://docling:5001", http });
   expect(docs[0]!.kind).toBe("invoice");
@@ -216,12 +229,12 @@ test("bundle is read in parallel: docling calls overlap, results keep the input 
   }));
   let open = 0;
   let peak = 0;
-  const slow = (async () => {
+  const slow = doclingServe(async () => {
     peak = Math.max(peak, ++open);
     await Bun.sleep(20);
     open--;
     return Response.json({ document: { md_content: "", json_content: { texts: [], tables: [] } } });
-  }) as unknown as typeof fetch;
+  });
   const { docs } = await readBundle(refs, { doclingUrl: "http://docling:5001", http: slow, concurrency: 3 });
   expect(peak).toBe(3);
   expect(docs.map((d) => d.ref.zip_path)).toEqual(refs.map((r) => r.zip_path));
@@ -231,7 +244,7 @@ test("docling answers are cached by file hash: the same file is converted once",
   const pdf = new Uint8Array(readFileSync(join(FIXTURES, "02-supplier-invoice.pdf")));
   const cacheDir = join(mkdtempSync(join(tmpdir(), "docling-cache-")), "cache");
   let calls = 0;
-  const docling = (async () => {
+  const docling = doclingServe(() => {
     calls++;
     return Response.json({
       document: {
@@ -244,7 +257,7 @@ test("docling answers are cached by file hash: the same file is converted once",
         },
       },
     });
-  }) as unknown as typeof fetch;
+  });
   const opts = { doclingUrl: "http://docling:5001", http: docling, doclingCacheDir: cacheDir };
   const first = await parseFile(pdf, "a.pdf", "application/pdf", opts);
   const second = await parseFile(pdf, "renamed.pdf", "application/pdf", opts);
@@ -252,4 +265,23 @@ test("docling answers are cached by file hash: the same file is converted once",
   expect(readdirSync(cacheDir)).toHaveLength(1);
   expect(second?.fields).toEqual(first!.fields);
   expect(second?.fields).toContainEqual({ label: "Remittance account", value: "ACCT-111122223333", page: 1 });
+});
+
+test("text-native PDFs skip OCR, images get it; servers without the async API get the sync call", async () => {
+  const pdf = new Uint8Array(readFileSync(join(FIXTURES, "02-supplier-invoice.pdf")));
+  const sent: { url: string; ocr: unknown }[] = [];
+  const syncOnly = (async (url: string, init?: RequestInit) => {
+    sent.push({ url, ocr: init?.body instanceof FormData ? init.body.get("do_ocr") : null });
+    if (url.endsWith("/async")) return new Response("not found", { status: 404 });
+    return Response.json({ document: { md_content: "", json_content: { texts: [], tables: [] } } });
+  }) as unknown as typeof fetch;
+  const opts = { doclingUrl: "http://docling:5001", http: syncOnly };
+  expect((await parseFile(pdf, "inv.pdf", "application/pdf", opts))?.format).toBe("docling");
+  await parseFile(new Uint8Array([0xff, 0xd8]), "scan.jpg", "image/jpeg", opts);
+  expect(sent).toEqual([
+    { url: "http://docling:5001/v1/convert/file/async", ocr: "false" },
+    { url: "http://docling:5001/v1/convert/file", ocr: "false" },
+    { url: "http://docling:5001/v1/convert/file/async", ocr: "true" },
+    { url: "http://docling:5001/v1/convert/file", ocr: "true" },
+  ]);
 });
