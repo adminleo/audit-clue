@@ -13,6 +13,7 @@ import { ReleaseGate } from "../components/ReleaseGate.tsx";
 import { useWb, useWbCtx } from "./data.tsx";
 import { n } from "./format.ts";
 import { Empty, ErrorLine, SourceChip, Working } from "./ui.tsx";
+import { PAGE } from "../page.ts";
 
 const Drafts = z.array(AccusationDraft);
 type Verdict = WbProgress["proof"][number]["verdict"];
@@ -89,7 +90,7 @@ export function AccusationScreen() {
       ? checked.verdict
       : (progress.data?.proof.find((p) => p.draft_id === draftId)?.verdict ?? null);
   return (
-    <div className="mx-auto w-full max-w-[900px] px-4 py-6 md:px-8 md:py-8">
+    <div className={PAGE}>
       <Link
         to={draft ? `/app/cases/c-${draft.person_id}` : "/app/cases"}
         className="text-[13px] text-muted hover:text-ink"

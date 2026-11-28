@@ -11,6 +11,7 @@ import { useApi } from "../api.ts";
 import { ROW_GRID } from "./AnalystPersonRow.tsx";
 import { ExplanationTag } from "./tags.tsx";
 import { Btn, ErrorLine, PageWorking } from "./ui.tsx";
+import { CARD_FRAME } from "../page.ts";
 
 export type SyntheticPerson = SyntheticEvaluation["people"][number];
 
@@ -187,7 +188,7 @@ export function SyntheticCase({ caseId }: { caseId: string }) {
 
   return (
     <div
-      className={`mx-3 mb-3 -mt-[62px] flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-line bg-panel ${dir === "next" ? "wb-page-next" : dir === "prev" ? "wb-page-prev" : ""}`}
+      className={`${CARD_FRAME} mb-3 -mt-[62px] flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-line bg-panel ${dir === "next" ? "wb-page-next" : dir === "prev" ? "wb-page-prev" : ""}`}
     >
       <nav
         aria-label="Breadcrumb"

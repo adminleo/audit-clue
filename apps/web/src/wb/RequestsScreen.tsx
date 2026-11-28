@@ -27,6 +27,7 @@ import {
   Working,
 } from "./ui.tsx";
 import { MOVE, Reveal, rowExit } from "../motion.tsx";
+import { PAGE } from "../page.ts";
 
 const REQUESTS = "/api/wb/requests";
 /** How many suggestions are shown before "Show the rest". */
@@ -334,7 +335,7 @@ function RequestsList() {
     : undefined;
 
   return (
-    <div className="mx-auto w-full max-w-[1200px] px-4 py-6 md:px-8 md:py-8">
+    <div className={PAGE}>
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-[22px] font-semibold tracking-[-0.02em]">Requests</h1>
@@ -570,7 +571,7 @@ function ReturnedView({ requestKey }: { requestKey: string }) {
   const unsettled = d?.checks.filter((c) => c.status === "open").length ?? 0;
 
   return (
-    <div className="mx-auto w-full max-w-[1200px] px-4 py-6 md:px-8 md:py-8">
+    <div className={PAGE}>
       <Link to="/app/requests" className="text-[13px] text-muted hover:text-ink">
         ← Requests
       </Link>

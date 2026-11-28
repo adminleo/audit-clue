@@ -7,6 +7,7 @@ import { ProofScorecard } from "./ProofScorecard.tsx";
 import { AnalystColumnLabels } from "./AnalystPersonRow.tsx";
 import { SyntheticRow, syntheticOrder } from "./SyntheticCase.tsx";
 import { ErrorLine, PageWorking } from "./ui.tsx";
+import { PAGE } from "../page.ts";
 
 const catalog = SyntheticDataset.array();
 
@@ -31,7 +32,7 @@ export function AnalystDatasets({ children }: { children: (dataset: string | und
     setParams(next);
   }
   return (
-    <div className="mx-auto w-full max-w-5xl px-4 py-6 md:px-8 md:py-8">
+    <div className={PAGE}>
       <header className="mb-7 flex flex-wrap items-end justify-between gap-4 border-b border-line pb-5">
         <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Analyst</h1>
         {/* One control like the app's buttons, as wide as its value: "Dataset", the value and a chevron are drawn; the

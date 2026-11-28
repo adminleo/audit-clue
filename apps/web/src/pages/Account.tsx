@@ -25,6 +25,7 @@ import { useSession } from "../session.tsx";
 import { when } from "../wb/format.ts";
 import { Btn } from "../wb/ui.tsx";
 import { MOVE, Reveal, rowExit } from "../motion.tsx";
+import { PAGE } from "../page.ts";
 
 const send = (method: string, body?: unknown): RequestInit => ({
   method,
@@ -41,7 +42,7 @@ const ROLE_LABEL = { admin: "Admin", auditor: "Auditor", viewer: "Viewer" } as c
 export function Account() {
   const { user } = useSession();
   return (
-    <div className="mx-auto w-full max-w-4xl px-4 pb-20 pt-6 md:px-8 md:pt-8">
+    <div className={`${PAGE} pb-20`}>
       <header className="flex items-center gap-4">
         <Avatar user={user} size={56} />
         <div className="min-w-0">
