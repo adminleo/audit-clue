@@ -2,11 +2,18 @@
  * How the audit was done, replayed for one person: the red flags that pointed at them, could / did / gain,
  * the innocent explanations ruled out, what was checked and where it stands. Each step carries its evidence (a
  * chip that opens it beside the replay).
+ *
+ * Drawn as a path beside a legitimate one: every check either matches what a legitimate case looks like (the path
+ * stays on the green lane), departs from it (it swings out to the red lane) or is not settled (amber, between). The
+ * lane is decided here, in code, from the case file's own findings and explanation statuses; nothing is worded or
+ * judged by a model, and the call stays the auditor's.
  * Read-only: nothing here requests documents or records a decision.
  */
 import { type ReactNode, useEffect, useState } from "react";
+import { motion, useReducedMotion } from "motion/react";
 import { z } from "zod";
 import { WbCaseFile, type WbSourceRef, WbTest } from "@audit-clue/contracts";
+import { EASE_OUT } from "../motion.tsx";
 import { useWb } from "./data.tsx";
 import { type StepKind, StepExplanation, StepInfo } from "./explain.tsx";
 import { RelatedReviews } from "../pages/ExpenseReviews.tsx";
@@ -37,20 +44,32 @@ function rememberReplayed(caseId: string) {
   }
 }
 
+/** Where a step puts the case: on the legitimate path, off it, or not settled. "same" keeps the previous lane. */
+type Lane = "legit" | "open" | "off";
+
 type Step = {
   title: string;
   body: ReactNode;
   source?: WbSourceRef | null;
-  tone?: "flag" | "clear" | "open";
+  lane: Lane | "same";
+  /** One line comparing this check with what a legitimate case would show. */
+  contrast?: string;
   /** What kind of step (its plain meaning) and the step in words (what Gemini is asked about). */
   kind: StepKind;
   text: string;
 };
 
-const EXPLANATION: Record<string, { word: string; tone: Step["tone"] }> = {
-  unlikely: { word: "Ruled out", tone: "flag" },
-  open: { word: "Still open", tone: "open" },
-  explains: { word: "Explains it", tone: "clear" },
+/** The lanes, left to right: x (px) in the 48px gutter, and their colours. */
+const LANE: Record<Lane, { x: number; text: string; bg: string; word: string }> = {
+  legit: { x: 8, text: "text-checked", bg: "bg-checked", word: "Legitimate path" },
+  open: { x: 24, text: "text-[#b45309]", bg: "bg-[#b45309]", word: "Not settled" },
+  off: { x: 40, text: "text-fraud", bg: "bg-fraud", word: "Off the legitimate path" },
+};
+
+const EXPLANATION: Record<string, { word: string; lane: Lane }> = {
+  unlikely: { word: "Ruled out", lane: "off" },
+  open: { word: "Still open", lane: "open" },
+  explains: { word: "Explains it", lane: "legit" },
 };
 
 export function AuditReplay({ caseId }: { caseId: string }) {
@@ -78,7 +97,13 @@ export function AuditReplay({ caseId }: { caseId: string }) {
       kind: "signs",
       text: flags.length ? flags.map((t) => t.title).join("; ") : f.card.reason,
       title: `${flags.length || "No"} warning sign${flags.length === 1 ? "" : "s"} pointed at ${f.card.name}`,
-      tone: "flag",
+      lane: flags.length >= 2 ? "off" : flags.length === 1 ? "open" : "legit",
+      contrast:
+        flags.length >= 2
+          ? `A legitimate case trips one warning sign at most; this one trips ${flags.length}.`
+          : flags.length === 1
+            ? "One warning sign alone points neither way."
+            : "No ledger warning sign, as in a legitimate case; what put them here is in the documents.",
       body: flags.length ? (
         // One row per sign: the sign on the left, its source chip in a right-aligned column.
         <ul className="mt-1 space-y-1">
@@ -93,32 +118,64 @@ export function AuditReplay({ caseId }: { caseId: string }) {
         f.card.reason
       ),
     });
-    const q = (label: string, x: WbCaseFile["could"], kind: StepKind) =>
-      steps.push({
-        kind,
-        text: x.finding ?? "Nothing found.",
-        title: label,
-        body: x.finding ?? "Nothing found.",
-        source: x.source,
-        tone: x.finding ? "flag" : "open",
-      });
-    q("Could they do it?", f.could, "could");
-    q("Did they do it?", f.did, "did");
-    q("Did they gain from it?", f.gain, "gain");
-    for (const e of f.explanations)
+    // Could: opportunity is shared with every legitimate colleague in the role, so it never moves the path.
+    steps.push({
+      kind: "could",
+      text: f.could.finding ?? "Nothing found.",
+      title: "Could they do it?",
+      body: f.could.finding ?? "Nothing found.",
+      source: f.could.source,
+      lane: "legit",
+      contrast: f.could.finding
+        ? "A legitimate colleague in the same role could too: opportunity alone proves nothing."
+        : "No opportunity found, as for most legitimate staff.",
+    });
+    steps.push({
+      kind: "did",
+      text: f.did.finding ?? "Nothing found.",
+      title: "Did they do it?",
+      body: f.did.finding ?? "Nothing found.",
+      source: f.did.source,
+      lane: f.did.finding ? "off" : "legit",
+      contrast: f.did.finding
+        ? "A legitimate case has no entries like these."
+        : "Nothing found, as in a legitimate case.",
+    });
+    steps.push({
+      kind: "gain",
+      text: f.gain.finding ?? "Nothing found.",
+      title: "Did they gain from it?",
+      body: f.gain.finding ?? "Nothing found.",
+      source: f.gain.source,
+      lane: f.gain.finding ? "off" : "legit",
+      contrast: f.gain.finding
+        ? "A legitimate case shows no personal gain."
+        : "No personal gain found, as in a legitimate case.",
+    });
+    for (const e of f.explanations) {
+      const x = EXPLANATION[e.status] ?? { word: e.status, lane: "open" as const };
       steps.push({
         kind: "explanation",
         text: e.reason,
-        title: `${EXPLANATION[e.status]?.word ?? e.status}: ${e.question}`,
+        title: `${x.word}: ${e.question}`,
         body: e.reason.charAt(0).toUpperCase() + e.reason.slice(1),
         source: e.source,
-        tone: EXPLANATION[e.status]?.tone,
+        lane: x.lane,
+        // The title names the innocent reason; the line says what it does to the path.
+        contrast:
+          x.lane === "off"
+            ? "This innocent reason would make it legitimate; it does not apply."
+            : x.lane === "legit"
+              ? "This innocent reason applies: back on the legitimate path."
+              : "If this innocent reason holds, the case returns to the legitimate path.",
       });
+    }
     if (f.done.length)
       steps.push({
         kind: "checked",
         text: f.done.map((d) => d.text).join("; "),
         title: "Checked for you",
+        lane: "same",
         body: (
           <ul className="mt-1 list-disc space-y-0.5 pl-4">
             {f.done.map((d, i) => (
@@ -127,10 +184,20 @@ export function AuditReplay({ caseId }: { caseId: string }) {
           </ul>
         ),
       });
+    // Where it ends: counted from the checks above; the auditor's decision, when there is one, wins.
+    const checks = steps.filter((s) => s.lane !== "same" && s.kind !== "could");
+    const off = checks.filter((s) => s.lane === "off").length;
+    const open = checks.filter((s) => s.lane === "open").length;
+    const fraud = f.card.state === "concluded" && f.card.conclusion === "fraud";
     steps.push({
       kind: "stands",
       text: `${STATE_LABEL[f.card.state]}, ${STRENGTH_LABEL[f.card.strength].toLowerCase()}, ${usd(f.card.amount)} at stake.`,
       title: "Where it stands",
+      lane: f.card.state === "cleared" ? "legit" : fraud || off > 0 ? "off" : "open",
+      contrast:
+        `Off the legitimate path at ${off} of ${checks.length} checks` +
+        (open ? `, ${open} not settled` : "") +
+        (f.card.decided ? "." : ". The call is yours."),
       body: (
         <>
           <p>
@@ -142,6 +209,10 @@ export function AuditReplay({ caseId }: { caseId: string }) {
       ),
     });
   }
+  // "same" continues the lane before it; the path starts on the legitimate lane.
+  const lanes: Lane[] = [];
+  for (const s of steps) lanes.push(s.lane === "same" ? (lanes.at(-1) ?? "legit") : s.lane);
+  const reduced = useReducedMotion();
 
   const done = !!f && shown >= steps.length;
   useEffect(() => {
@@ -174,41 +245,75 @@ export function AuditReplay({ caseId }: { caseId: string }) {
           </Btn>
         )}
       </div>
-      <ol className="relative mt-6 space-y-5 border-l-2 border-line pl-6">
-        {steps.slice(0, shown).map((s, i) => (
-          <li key={i} className={shown === Infinity ? "relative" : "wb-tick-in relative"}>
-            <span
-              aria-hidden
-              className={`absolute -left-[31px] top-1 h-3 w-3 rounded-full border-2 border-panel ${
-                s.tone === "flag"
-                  ? "bg-fraud"
-                  : s.tone === "clear"
-                    ? "bg-checked"
-                    : s.tone === "open"
-                      ? "bg-[#b45309]"
-                      : "bg-ink-2"
-              } ${i === shown - 1 && !done ? "wb-pulse" : ""}`}
-            />
-            <p className="flex items-center text-[14px] font-semibold">
-              <span>{s.title}</span>
-              <StepInfo open={info.has(i)} onToggle={() => toggleInfo(i)} title={s.title} />
-            </p>
-            {/* Every step's chip sits in one right-aligned column, beside the first line of what it proves (the
-                warning signs carry one chip per sign, in the same column). */}
-            <div className="mt-0.5 flex items-baseline justify-between gap-4">
-              <div className="min-w-0 flex-1 text-[14px] leading-relaxed text-ink-2">{s.body}</div>
-              {s.source && <SourceChip source={s.source} />}
-            </div>
-            {info.has(i) && f && (
-              <StepExplanation
-                kind={s.kind}
-                cacheKey={`${caseId}:${s.title}`}
-                personId={f.card.person_id}
-                question={`In two or three short sentences for an auditor: what does this step of the audit show about ${f.card.name}, and why does it matter? Step: "${s.title}". Finding: "${s.text}". Cite the ledger entries or documents behind it.`}
-              />
-            )}
-          </li>
+      <p className="mt-5 flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-muted">
+        {(["legit", "off", "open"] as const).map((l) => (
+          <span key={l} className="inline-flex items-center gap-1.5">
+            <span aria-hidden className={`h-2 w-2 rounded-full ${LANE[l].bg}`} />
+            {LANE[l].word}
+          </span>
         ))}
+      </p>
+      <ol className="relative mt-4 space-y-5">
+        {/* The legitimate path: a faint green lane the whole way down; this case's path runs over it or beside it. */}
+        <span aria-hidden className="absolute -top-3 bottom-0 left-[7px] w-0.5 rounded-full bg-checked/25" />
+        {steps.slice(0, shown).map((s, i) => {
+          const lane = LANE[lanes[i]!];
+          const from = LANE[i ? lanes[i - 1]! : "legit"];
+          const last = i === Math.min(shown, steps.length) - 1;
+          return (
+            <li key={i} className={`relative pl-14 ${shown === Infinity ? "" : "wb-tick-in"}`}>
+              {/* From the previous node, through the gap above, into this one: straight on the same lane, a curve
+                  where the path forks off or comes back. It draws itself as the step appears. */}
+              <svg
+                aria-hidden
+                viewBox="0 0 48 30"
+                className={`absolute -top-5 left-0 h-[30px] w-12 overflow-visible ${lane.text}`}
+              >
+                <motion.path
+                  d={`M${from.x} 0 C${from.x} 15 ${lane.x} 15 ${lane.x} 30`}
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  initial={shown === Infinity || reduced ? false : { pathLength: 0 }}
+                  animate={{ pathLength: 1 }}
+                  transition={{ duration: 0.3, ease: EASE_OUT }}
+                />
+              </svg>
+              <span
+                aria-hidden
+                style={{ left: lane.x - 6 }}
+                className={`absolute top-1 h-3 w-3 rounded-full border-2 border-panel ${lane.bg} ${last && !done ? "wb-pulse" : ""}`}
+              />
+              {!last && (
+                <span
+                  aria-hidden
+                  style={{ left: lane.x - 1 }}
+                  className={`absolute bottom-0 top-2.5 w-0.5 ${lane.bg}`}
+                />
+              )}
+              <p className="flex items-center text-[14px] font-semibold">
+                <span>{s.title}</span>
+                <StepInfo open={info.has(i)} onToggle={() => toggleInfo(i)} title={s.title} />
+              </p>
+              {/* Every step's chip sits in one right-aligned column, beside the first line of what it proves (the
+                  warning signs carry one chip per sign, in the same column). */}
+              <div className="mt-0.5 flex items-baseline justify-between gap-4">
+                <div className="min-w-0 flex-1 text-[14px] leading-relaxed text-ink-2">{s.body}</div>
+                {s.source && <SourceChip source={s.source} />}
+              </div>
+              {s.contrast && <p className={`mt-1 text-[13px] ${lane.text}`}>{s.contrast}</p>}
+              {info.has(i) && f && (
+                <StepExplanation
+                  kind={s.kind}
+                  cacheKey={`${caseId}:${s.title}`}
+                  personId={f.card.person_id}
+                  question={`In two or three short sentences for an auditor: how does this step of the audit compare ${f.card.name} with a legitimate case, and why does it matter? Step: "${s.title}". Finding: "${s.text}". Compared with a legitimate case: "${s.contrast ?? ""}". Cite the ledger entries or documents behind it.`}
+                />
+              )}
+            </li>
+          );
+        })}
       </ol>
       {!done && (
         <p className="mt-4 text-[13px] text-muted">Tap any evidence chip to see the rows or document behind it.</p>
