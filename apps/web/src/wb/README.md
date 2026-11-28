@@ -7,11 +7,10 @@ Read this before changing anything under `apps/web/src/wb`. Screen-by-screen det
 ```
 Header:  [logo] Anron Manufacturing · FY2025   Detected | Chat   Jump to… ⌘K   PRACTICE · dry run   0 of 60 requests   (menu)
 
-Detected ► /app/cases                only the people the evidence points at (2+ warning signs, proof or your call); others behind a link
+Detected ► /app/cases                only the people the evidence points at (2+ warning signs, proof or your call); others behind a link; Scan again (re-reads received documents, reruns every detector, 0 requests)
    └──► /app/cases/{case_id}         ← Cases / Name · 2 of 22   ‹ Previous  Next ›   Discuss in Chat
                                      case file (Found by …, Tell me the story, Evidence pack ↓) | evidence docked
    └──► /app/cases/{case_id}         How the audit was done (animated replay) · evidence beside it · "Ask about it in Chat →"
-Red flags (menu) ► /app/tests        "How we found them": tests + every detector; Scan again; Add a red flag; Investigate → Chat
 Chat ──► /app/chat[?case=…|?flag=…]  full-screen guide: who is flagged and why, one case or one red flag at a time
 Menu ──► intake · rules · requests · report (accusations) · graph · account · admin · log out
 ```
@@ -47,7 +46,6 @@ Each person in the private snapshot can also have an optional `explanationTags` 
 | `CasesScreen.tsx`                                                                    | `/app/cases` overview and `/app/cases/:id` case page (breadcrumbs, previous/next, case file, docked evidence, Found by, Your call). |
 | `ChatScreen.tsx`                                                                     | `/app/chat`: the guide. Case intros, story, Gemini questions. Explains and navigates only.                                          |
 | `guide.tsx`                                                                          | Shared: `storySteps()`, `StoryView` (story in the case page), `caseEvidencePack()` + `download()`, `sourceOf()`.                    |
-| `TestsScreen.tsx`                                                                    | `/app/tests`: Red flags.                                                                                                            |
 | `drawer.tsx`                                                                         | Evidence drawer: `open(source_id)`, docked or floating, "How this was computed".                                                    |
 | `data.tsx`                                                                           | `useWb` (GET, refetch on every decision), `useDecide` / `useUndo` (logged decisions with undo toast).                               |
 | `ui.tsx`, `format.ts`                                                                | Labels (`STATE_LABEL`, `STRENGTH_LABEL`), chips, buttons, dialogs, number formats.                                                  |
