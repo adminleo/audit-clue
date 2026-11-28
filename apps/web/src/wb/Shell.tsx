@@ -154,7 +154,8 @@ function Frame() {
       {loading && <div aria-hidden className="wb-loading absolute inset-x-0 top-0 z-40 h-[2px]" />}
       <motion.main
         layoutScroll
-        className="flex min-h-0 flex-1 flex-col overflow-x-auto overflow-y-auto pt-[68px]"
+        // The pill's band: 12px above it (header pt-3), the 50px pill, 12px below it.
+        className="flex min-h-0 flex-1 flex-col overflow-x-auto overflow-y-auto pt-[74px]"
         aria-busy={loading}
       >
         <div key={pageKey(pathname)} className="flex min-h-0 flex-1 flex-col">
