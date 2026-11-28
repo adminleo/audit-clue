@@ -486,7 +486,9 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
     }
 
     if (overclaimedCount === 0 && matchedCount === lineDrafts.length) {
-      const totalDr = drafts.find((d) => d.doc === claimDoc && (d.item.field === "claim_form.claimed" || d.item.field === "claim_form.amount"));
+      const totalDr = drafts.find(
+        (d) => d.doc === claimDoc && (d.item.field === "claim_form.claimed" || d.item.field === "claim_form.amount"),
+      );
       if (totalDr) {
         if (claimantId) totalDr.item.person_id ??= claimantId;
         set(totalDr, "refutes", "expense receipt invariant", `all ${matchedCount} claimed line(s) match receipts`);

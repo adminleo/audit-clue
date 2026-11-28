@@ -244,7 +244,7 @@ async function runSyntheticBundle(
       lead_id: "L-INV",
     };
   });
-  const { docs, skipped } = await readBundle(refs, { doclingUrl: null });
+  const { docs, skipped } = await readBundle(refs, { doclingUrl: null, roots: [dir] });
   expect(skipped).toHaveLength(0);
   const res = buildEvidence(docs, { dataset: "practice", directory });
   for (const item of res.evidence) {
