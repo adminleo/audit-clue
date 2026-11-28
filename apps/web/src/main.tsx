@@ -2,6 +2,7 @@ import { type PropsWithChildren, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router";
 import { Evaluation } from "./admin/Evaluation.tsx";
+import { UsersAdmin } from "./admin/UsersAdmin.tsx";
 import { Layout } from "./Layout.tsx";
 import { DocumentViewer } from "./pages/DocumentViewer.tsx";
 import { Entry } from "./pages/Entry.tsx";
@@ -15,7 +16,7 @@ import { Landing } from "./pages/Landing.tsx";
 import { Legal } from "./pages/Legal.tsx";
 import { Login } from "./pages/Login.tsx";
 import { Signup } from "./pages/Signup.tsx";
-import { Users } from "./pages/Users.tsx";
+import { Account } from "./pages/Account.tsx";
 import { AccusationScreen } from "./wb/AccusationsScreen.tsx";
 import { CasesScreen } from "./wb/CasesScreen.tsx";
 import { ChatScreen } from "./wb/ChatScreen.tsx";
@@ -117,19 +118,12 @@ createRoot(document.getElementById("root")!).render(
               </Page>
             }
           />
-          <Route
-            path="account"
-            element={
-              <Page>
-                <Users />
-              </Page>
-            }
-          />
+          <Route path="account" element={<Account />} />
           <Route path="users" element={<Navigate to="/app/account" replace />} />
         </Route>
         <Route path="admin" element={<Layout />}>
           <Route index element={<Evaluation />} />
-          <Route path="users" element={<Navigate to="/app/account" replace />} />
+          <Route path="users" element={<UsersAdmin />} />
           <Route path="*" element={<Navigate to="/admin" replace />} />
         </Route>
       </Routes>

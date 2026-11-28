@@ -1,17 +1,8 @@
+/** Admin portal → Users: approve signups, create users, enable or disable accounts, and the sign-in log. */
 import { type FormEvent, useState } from "react";
-import { browserSupportsWebAuthn, startRegistration } from "@simplewebauthn/browser";
-import {
-  AuthEventsResponse,
-  PasskeysResponse,
-  type Role,
-  type User,
-  UserResponse,
-  UsersResponse,
-  WebauthnOptions,
-} from "@audit-clue/contracts";
+import { AuthEventsResponse, type Role, type User, UserResponse, UsersResponse } from "@audit-clue/contracts";
 import { api, useApi } from "../api.ts";
 import { useSession } from "../session.tsx";
-
 const ROLES: { value: Role; label: string; what: string }[] = [
   { value: "auditor", label: "Auditor", what: "runs requests, prepares accusations" },
   { value: "viewer", label: "Viewer", what: "reads cases and evidence, e.g. a judge" },
@@ -26,91 +17,15 @@ const send = (method: string, body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
-export function Users() {
+export function UsersAdmin() {
   const { user: me } = useSession();
+  // `.workbench` gives the table, select and buttons the shared look they were built for.
   return (
-    <div className="space-y-10">
-      <MyPasskeys />
-      {me.role === "admin" && <UserAdmin me={me} />}
+    <div className="workbench">
+      <UserAdmin me={me} />
     </div>
   );
 }
-
-/** The logged-in user's passkeys: add one on this device, remove old ones. */
-function MyPasskeys() {
-  const keys = useApi("/api/auth/passkeys", PasskeysResponse);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const supported = browserSupportsWebAuthn();
-
-  async function add() {
-    setBusy(true);
-    setError(null);
-    try {
-      const { ticket, options } = await api("/api/auth/passkey/register/options", WebauthnOptions, send("POST", {}));
-      const response = await startRegistration({ optionsJSON: options as never });
-      await api("/api/auth/passkey/register", PasskeysResponse, send("POST", { ticket, response }));
-      keys.reload();
-    } catch (err) {
-      const e = err as Error;
-      setError(e.name === "NotAllowedError" ? "Passkey cancelled." : e.message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function remove(id: string) {
-    setError(null);
-    try {
-      await api(`/api/auth/passkeys/${encodeURIComponent(id)}`, PasskeysResponse, { method: "DELETE" });
-      keys.reload();
-    } catch (err) {
-      setError((err as Error).message);
-    }
-  }
-
-  const list = keys.data?.passkeys ?? [];
-  return (
-    <div>
-      <h1 className="text-[26px] font-semibold tracking-[-0.025em]">Your passkeys</h1>
-      <p className="mt-1 max-w-2xl text-[14px] text-muted">
-        A passkey logs you in with Touch ID, Face ID or your device PIN, no password. Once you add one, your password no
-        longer works for login. Releasing an accusation always needs the confirmation on your phone as well.
-      </p>
-      {(error || keys.error) && (
-        <p role="alert" className="mt-3 text-[14px] text-refutes">
-          {error ?? keys.error}
-        </p>
-      )}
-      <ul className="m-0 mt-4 max-w-2xl list-none divide-y divide-line rounded-xl border border-line bg-panel p-0 text-[14px]">
-        {!list.length && <li className="px-4 py-3 text-muted">No passkey yet.</li>}
-        {list.map((k) => (
-          <li key={k.credential_id} className="flex items-center gap-4 px-4 py-2.5">
-            <span className="font-medium">Passkey</span>
-            <span className="num text-[12px] text-muted">added {k.created_at.slice(0, 16).replace("T", " ")}</span>
-            <span className="num text-[12px] text-muted">
-              {k.last_used_at ? `last used ${k.last_used_at.slice(0, 16).replace("T", " ")}` : "not used yet"}
-            </span>
-            <button
-              onClick={() => void remove(k.credential_id)}
-              className="ml-auto bg-transparent p-0 text-[13px] font-normal text-muted hover:text-ink"
-            >
-              Remove
-            </button>
-          </li>
-        ))}
-      </ul>
-      {supported ? (
-        <button disabled={busy} onClick={() => void add()} className="mt-4">
-          {busy ? "Waiting for your device…" : "Add passkey"}
-        </button>
-      ) : (
-        <p className="mt-4 text-[13px] text-muted">This browser does not support passkeys.</p>
-      )}
-    </div>
-  );
-}
-
 function UserAdmin({ me }: { me: User }) {
   const users = useApi("/api/admin/users", UsersResponse);
   const events = useApi("/api/admin/events", AuthEventsResponse);
@@ -355,7 +270,9 @@ function UserAdmin({ me }: { me: User }) {
         <div>
           <h2 className="mt-0 text-[17px] font-semibold">Sign-in log</h2>
           <ul className="m-0 mt-4 list-none max-h-[32rem] divide-y divide-line overflow-y-auto rounded-xl border border-line bg-panel text-[13px]">
-            {!events.data?.events.length && <li className="px-4 py-3 text-muted">No events yet.</li>}
+            {!events.data?.events.length && (
+              <li className="px-4 py-3 text-muted">{events.data ? "No events yet." : (events.error ?? "Reading…")}</li>
+            )}
             {events.data?.events.map((e, i) => (
               <li key={i} className="flex gap-4 px-4 py-2.5">
                 <span className="num w-28 shrink-0 text-[12px] text-muted">{e.ts.slice(5, 16).replace("T", " ")}</span>

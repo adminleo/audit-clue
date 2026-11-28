@@ -12,7 +12,7 @@ import { useDrawer } from "./drawer.tsx";
 const Hits = z.array(WbSearchHit);
 type Hit = z.infer<typeof WbSearchHit>;
 
-/** The palette; `open` is owned by the shell so the profile menu item and the shortcut share it. */
+/** The palette; `open` is owned by the shell, which opens it on ⌘K / Ctrl+K. */
 export function Jump({ open, setOpen }: { open: boolean; setOpen: (o: boolean) => void }) {
   const navigate = useNavigate();
   const drawer = useDrawer();

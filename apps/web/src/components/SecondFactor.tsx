@@ -13,7 +13,7 @@ const POLL_MS = 1500;
 const Polled = z.object({ status: z.string() }).loose();
 const DONE = new Set(["approved", "phone_verified", "submitted"]);
 
-const CHANNEL_LABEL: Record<string, string> = {
+export const CHANNEL_LABEL: Record<string, string> = {
   whatsapp_interactive: "Tap “Yes” in WhatsApp",
   whatsapp: "Code in WhatsApp",
   sms: "Code by SMS",
