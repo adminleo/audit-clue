@@ -32,6 +32,7 @@ import { PracticeResults } from "./PracticeResults.tsx";
 import { ExpectedValue } from "./RequestsScreen.tsx";
 import { n, usd } from "./format.ts";
 import { CriterionTag, TagLegend } from "./tags.tsx";
+import { ScanButton } from "./scan.tsx";
 import {
   Btn,
   ConfirmDialog,
@@ -186,16 +187,19 @@ function CasesOverview({ list }: { list: WbCaseCard[] }) {
             </p>
           )}
         </div>
-        <p
-          className="hidden items-center gap-1.5 text-[12px] text-muted md:flex"
-          aria-label="J and K move, Enter opens"
-        >
-          <kbd className={KEY}>J</kbd>
-          <kbd className={KEY}>K</kbd>
-          <span className="mr-2">move</span>
-          <kbd className={KEY}>Enter</kbd>
-          <span>opens</span>
-        </p>
+        <div className="flex items-center gap-4">
+          <p
+            className="hidden items-center gap-1.5 text-[12px] text-muted md:flex"
+            aria-label="J and K move, Enter opens"
+          >
+            <kbd className={KEY}>J</kbd>
+            <kbd className={KEY}>K</kbd>
+            <span className="mr-2">move</span>
+            <kbd className={KEY}>Enter</kbd>
+            <span>opens</span>
+          </p>
+          <ScanButton />
+        </div>
       </div>
       <div className="mt-6 text-[12px] text-muted">
         <TagLegend />
@@ -515,7 +519,7 @@ function YourCall({ file, onRequested }: { file: WbCaseFile; onRequested: () => 
   );
 }
 
-/** "Found by": the red flags that put this person on the list, each linking to the Red flags page. */
+/** "Found by": the red flags that put this person on the list. */
 function FoundBy({ ids }: { ids: string[] }) {
   const tests = useWb(ids.length ? "/api/wb/tests" : null, Tests);
   const titles = ids.map((id) => tests.data?.find((t) => t.test_id === id)).filter((t): t is WbTest => !!t);
@@ -526,12 +530,7 @@ function FoundBy({ ids }: { ids: string[] }) {
       {titles.map((t, i) => (
         <span key={t.test_id}>
           {i > 0 && ", "}
-          <Link
-            to="/app/tests"
-            className="text-ink-2 underline decoration-line-2 underline-offset-2 hover:decoration-ink"
-          >
-            {t.title}
-          </Link>
+          <span className="text-ink-2">{t.title}</span>
         </span>
       ))}
     </p>

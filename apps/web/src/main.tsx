@@ -25,7 +25,6 @@ import { ReportScreen } from "./wb/ReportScreen.tsx";
 import { RequestsScreen } from "./wb/RequestsScreen.tsx";
 import { RulesScreen } from "./wb/RulesScreen.tsx";
 import { WorkbenchShell } from "./wb/Shell.tsx";
-import { TestsScreen } from "./wb/TestsScreen.tsx";
 import "./style.css";
 
 /** Pages from outside the six steps (graph, account) sit in the same column as the step screens. */
@@ -53,7 +52,7 @@ createRoot(document.getElementById("root")!).render(
           <Route index element={<Navigate to="cases" replace />} />
           <Route path="intake/*" element={<IntakeScreen />} />
           <Route path="rules/*" element={<RulesScreen />} />
-          <Route path="tests" element={<TestsScreen />} />
+          <Route path="tests" element={<Navigate to="/app/cases" replace />} />
           <Route path="cases/:caseId?" element={<CasesScreen />} />
           <Route
             path="leads"
