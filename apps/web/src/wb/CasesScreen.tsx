@@ -18,6 +18,7 @@ import {
 import { api } from "../api.ts";
 import { useDecide, useWb, useWbCtx } from "./data.tsx";
 import { DrawerContent, useDrawer } from "./drawer.tsx";
+import { CaseGuide, caseEvidencePack, download, StoryView } from "./guide.tsx";
 import { n, of, usd } from "./format.ts";
 import {
   Btn,
@@ -441,8 +442,9 @@ function YourCall({ file, onRequested }: { file: WbCaseFile; onRequested: () => 
   );
 }
 
-function CaseFileView({ caseId }: { caseId: string }) {
+function CaseFileView({ caseId, story, onStory }: { caseId: string; story: boolean; onStory: (on: boolean) => void }) {
   const state = useWb(`/api/wb/cases/${caseId}`, WbCaseFileSchema);
+  const [packing, setPacking] = useState(false);
   const decide = useDecide();
   const { open } = useDrawer();
   const file = state.data?.card.case_id === caseId ? state.data : undefined;
@@ -456,7 +458,13 @@ function CaseFileView({ caseId }: { caseId: string }) {
   }, [file, caseId, open]);
   if (state.error) return <ErrorLine error={state.error} />;
   if (!file) return <Working>Opening the case file…</Working>;
+  if (story) return <StoryView file={file} onDone={() => onStory(false)} />;
   const c = file.card;
+  async function pack() {
+    setPacking(true);
+    download(await caseEvidencePack(file!), file!.card.name);
+    setPacking(false);
+  }
   return (
     <article className="flex flex-col gap-7">
       <header className="flex items-start justify-between gap-4">
@@ -478,16 +486,31 @@ function CaseFileView({ caseId }: { caseId: string }) {
             {!c.decided && <span className="text-faint"> · placed by the AI</span>}
           </p>
         </div>
-        <StrengthChip
-          strength={c.strength}
-          decided={file.strength_decided}
-          onConfirm={() =>
-            void decide(
-              { target: { kind: "case", id: c.case_id }, action: "confirm_strength" },
-              `Evidence strength confirmed for ${c.name}`,
-            )
-          }
-        />
+        <div className="flex shrink-0 flex-col items-end gap-2">
+          <div className="flex gap-1.5">
+            <Btn size="sm" onClick={() => onStory(true)}>
+              Tell me the story
+            </Btn>
+            <Btn
+              size="sm"
+              disabled={packing}
+              onClick={() => void pack()}
+              title="One page for an auditor: each claim with the rows or passage behind it"
+            >
+              {packing ? "Packing…" : "Evidence pack ↓"}
+            </Btn>
+          </div>
+          <StrengthChip
+            strength={c.strength}
+            decided={file.strength_decided}
+            onConfirm={() =>
+              void decide(
+                { target: { kind: "case", id: c.case_id }, action: "confirm_strength" },
+                `Evidence strength confirmed for ${c.name}`,
+              )
+            }
+          />
+        </div>
       </header>
 
       <div className="grid grid-cols-3 gap-3">
@@ -541,8 +564,17 @@ function CaseFileView({ caseId }: { caseId: string }) {
 export function CasesScreen() {
   const { caseId } = useParams();
   const navigate = useNavigate();
-  const { setDocked } = useDrawer();
+  const { setDocked, stack } = useDrawer();
   const cards = useWb("/api/wb/cases", Cards);
+  const file = useWb(caseId ? `/api/wb/cases/${caseId}` : null, WbCaseFileSchema);
+  // Drawer tabs: the evidence behind a claim, or the Guide. Opening a source shows the evidence again.
+  const [tab, setTab] = useState<"evidence" | "guide">("evidence");
+  const [seenStack, setSeenStack] = useState(stack);
+  if (seenStack !== stack) {
+    setSeenStack(stack);
+    if (stack.length) setTab("evidence");
+  }
+  const [storyFor, setStoryFor] = useState<string | null>(null);
   const list = useMemo(() => ordered(cards.data ?? []), [cards.data]);
   // The keyboard cursor follows the open case until the arrows move it.
   const [moved, setMoved] = useState<{ from: string | undefined; to: string } | null>(null);
@@ -599,10 +631,39 @@ export function CasesScreen() {
           ))}
       </Column>
       <Column className="bg-panel">
-        {caseId ? <CaseFileView caseId={caseId} /> : <Working>Opening the first case…</Working>}
+        {caseId ? (
+          <CaseFileView caseId={caseId} story={storyFor === caseId} onStory={(on) => setStoryFor(on ? caseId : null)} />
+        ) : (
+          <Working>Opening the first case…</Working>
+        )}
       </Column>
-      <aside className="min-h-0 overflow-hidden border-l border-line bg-panel" aria-label="Evidence">
-        <DrawerContent docked />
+      <aside
+        className="flex min-h-0 flex-col overflow-hidden border-l border-line bg-panel"
+        aria-label="Evidence and Guide"
+      >
+        <div role="tablist" className="flex gap-1 border-b border-line px-4 pt-2">
+          {(["evidence", "guide"] as const).map((t) => (
+            <button
+              key={t}
+              role="tab"
+              aria-selected={tab === t}
+              onClick={() => setTab(t)}
+              className={`-mb-px border-b-2 px-3 py-1.5 text-[13px] ${tab === t ? "border-ink font-medium text-ink" : "border-transparent text-muted hover:text-ink"}`}
+            >
+              {t === "evidence" ? "Evidence" : "Guide"}
+            </button>
+          ))}
+        </div>
+        <div className="min-h-0 flex-1">
+          {tab === "evidence" ? (
+            <DrawerContent docked />
+          ) : (
+            <CaseGuide
+              file={file.data?.card.case_id === caseId ? file.data : undefined}
+              onStory={() => caseId && setStoryFor(caseId)}
+            />
+          )}
+        </div>
       </aside>
     </div>
   );
