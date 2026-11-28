@@ -1,14 +1,14 @@
 """
 Zero-unit deep check on:
-1. Leslie K. Dunman (p-00115) — beat Q4 target ($3,928,700) by ONLY $5,604.23 ($3,934,304.23)!
+1. <person> (p-XXXXX) — beat Q4 target ($3,928,700) by ONLY $5,604.23 ($3,934,304.23)!
    Inspect ALL her Q4 invoices (manual, REV 002, Dec 15-31, Nov $2.34M spike, new customers, unpaid invoices!).
-2. Diego C. Blackley (p-00179) — Q4 invoices (manual, REV 002, Dec 15-31, top invoices) to pick best 1-unit PBC check!
+2. <person> (p-XXXXX) — Q4 invoices (manual, REV 002, Dec 15-31, top invoices) to pick best 1-unit PBC check!
 3. ALL 8 Sales Reps: check Nov/Dec mega-invoices, REV 002 bursts, and ANY invoice where ship_dt > 2025-12-31 or ship_dt > invoice_dt!
 4. ALL 16 Early-Billed Customers: check EXACT dates of ALL Q4 early-billed invoices & who is the SR & who released!
 5. ALL 350 Staff: list ALL senior/privileged roles (Buyers, Dept Mgrs, Stores Supervisors, Finance, Sales, HR, Payroll, Execs)
    and check which roles have ZERO culprits yet!
 6. Check ALL General/Property/Treasury/Inventory/AP entries for ANY other single-preparer or unusual pattern
-   (e.g., Jordan G. Thornbrook, Mateo Y. Thornley, Robert E. Langman, Wei H. Fenton [Procurement Director!], Buyers!).
+   (e.g., <person>, <person>, <person>, <person> [Procurement Director!], Buyers!).
 """
 
 from __future__ import annotations
@@ -49,33 +49,33 @@ smap = cogs.groupby("inv")["dt"].min().to_dict()
 rev["ship"] = pd.to_datetime(rev["Document number"].map(smap))
 rev["gap"] = (rev["ship"] - rev["dt"]).dt.days
 
-# 1. LESLIE K. DUNMAN Q4 FULL DISSECTION
-les = rev[(rev["sr"] == "428802") & (rev["d"] >= "2025-10-01") & (rev["d"] <= "2025-12-31")].sort_values("d")
+# 1. <person> K. <person> Q4 FULL DISSECTION
+les = rev[(rev["sr"] == "<employee-no>") & (rev["d"] >= "2025-10-01") & (rev["d"] <= "2025-12-31")].sort_values("d")
 print("=" * 80)
-print(f"1. LESLIE K. DUNMAN (428802) Q4 DISSECTION: n={len(les)} sum=${les['Credit'].sum():,.2f} (Target=$3,928,700 -> +$5,604.23!)")
+print(f"1. <person> K. <person> (<employee-no>) Q4 DISSECTION: n={len(les)} sum=${les['Credit'].sum():,.2f} (Target=$3,928,700 -> +$5,604.23!)")
 print("=" * 80)
-print("\n--- Leslie Q4 MANUAL (Early-Billed, Preparer != SYSTEM) ---")
+print("\n--- <person> Q4 MANUAL (Early-Billed, Preparer != SYSTEM) ---")
 for _, r in les[les["Preparer"] != "SYSTEM"].iterrows():
     print(f"  MAN: {r['Entry number']} {r['d']} ship={str(r['ship'])[:10]} gap={r['gap']:>4.0f}d ${r['Credit']:>10,.2f} | {r['acc'][:19]} | {r['cust']:<34} | Prep={r['Preparer']}")
 
-print("\n--- Leslie Q4 SERVICE REVENUE 002 (ALL!) ---")
+print("\n--- <person> Q4 SERVICE REVENUE 002 (ALL!) ---")
 for _, r in les[les["acc"].str.contains("002")].iterrows():
     print(f"  SV2: {r['Entry number']} {r['d']} ${r['Credit']:>10,.2f} | {r['cust']:<36} | Prep={r['Preparer']} | {r['Document number']}")
 
-print("\n--- Leslie Q4 DEC 15-31 (ALL!) ---")
+print("\n--- <person> Q4 DEC 15-31 (ALL!) ---")
 for _, r in les[les["d"] >= "2025-12-15"].iterrows():
     sh = str(r["ship"])[:10] if pd.notna(r["ship"]) else "NO-COGS"
     print(f"  DEC: {r['Entry number']} {r['d']} ship={sh} ${r['Credit']:>10,.2f} | {r['acc'][:19]} | {r['cust']:<34} | Prep={r['Preparer']}")
 
-print("\n--- Leslie Q4 TOP 15 LARGEST INVOICES (WHY DID NOV HIT $2.34M?!) ---")
+print("\n--- <person> Q4 TOP 15 LARGEST INVOICES (WHY DID NOV HIT $2.34M?!) ---")
 for _, r in les.sort_values("Credit", ascending=False).head(15).iterrows():
     sh = str(r["ship"])[:10] if pd.notna(r["ship"]) else "NO-COGS"
     print(f"  BIG: {r['Entry number']} {r['d']} ship={sh} ${r['Credit']:>11,.2f} | {r['acc'][:19]} | {r['cust']:<34} | Prep={r['Preparer']}")
 
-# Check Leslie's Nov mega-invoices: did customers PAY them?!
+# Check <person>'s Nov mega-invoices: did customers PAY them?!
 cr = df[(df["Source"] == "Cash Receipts") & (df["acc"] == "AR 001 Accounts receivable")].copy()
 cr["cust"] = cr["Memo"].str.extract(r"Deposit\s*-\s*(.+)$")
-print("\n--- Checking payment status of Leslie's TOP 10 Q4 customers ---")
+print("\n--- Checking payment status of <person>'s TOP 10 Q4 customers ---")
 les_c = les.groupby("cust").agg(q4_n=("Credit", "count"), q4_rev=("Credit", "sum"), max_d=("d", "max"), sample=("Entry number", "last")).sort_values("q4_rev", ascending=False)
 for cname, r in les_c.head(12).iterrows():
     c_cr = cr[(cr["cust"] == cname) & (cr["d"] >= "2025-11-01")]["Credit"].sum()
@@ -97,8 +97,8 @@ print("\nQ4 MANUAL EARLY-BILLED by Sales Rep:")
 for sr, g in q4[q4["Preparer"] != "SYSTEM"].groupby("sr"):
     print(f"  SR {sr} ({emp_map.get(sr,'?'):<20}): n={len(g):2d} tot=${g['Credit'].sum():>10,.2f} | max_d={g['d'].max()} | max_ship={str(g['ship'].max())[:10]} | sample={g['Entry number'].iloc[-1]}")
 
-print("\nDiego C. Blackley (541303) Q4 DEC 15-31 largest 10 invoices:")
-dcb = q4[(q4["sr"] == "541303") & (q4["d"] >= "2025-12-15")].sort_values("Credit", ascending=False)
+print("\n<person> (<employee-no>) Q4 DEC 15-31 largest 10 invoices:")
+dcb = q4[(q4["sr"] == "<employee-no>") & (q4["d"] >= "2025-12-15")].sort_values("Credit", ascending=False)
 for _, r in dcb.head(10).iterrows():
     sh = str(r["ship"])[:10] if pd.notna(r["ship"]) else "NO-COGS"
     print(f"  DCB: {r['Entry number']} {r['d']} ship={sh} ${r['Credit']:>10,.2f} | {r['acc'][:19]} | {r['cust']:<34} | Prep={r['Preparer']}")
@@ -128,10 +128,10 @@ sup_cat = suppliers.set_index("Name")["Category"].to_dict()
 
 # Check ALL suppliers where >= 2 invoices are paid <= 5d AND NOT disclosed AND NOT already checked!
 checked_sups = {
-    "Pellwell Fasteners Ltd", "Belley Seals Co", "Quorport Consulting Inc", "Kilview Radiation Electronics Co",
-    "Holwood Fasteners Inc", "Torwick Power Systems Inc", "Paxbridge Legal Services Co",
-    "Vexford Security LLC", "Yarview Consulting Ltd", "Belham Cleaning LLC", "Lumhaven Cleaning Co",
-    "Rinmill Seals Corp", "Zimdale Actuators Inc",
+    "<counterparty>", "<counterparty>", "<counterparty>", "<counterparty>",
+    "<counterparty>", "<counterparty>", "<counterparty>",
+    "<counterparty>", "<counterparty>", "<counterparty>", "<counterparty>",
+    "<counterparty>", "<counterparty>",
 }
 print("Remaining UNCHECKED, UNDISCLOSED suppliers with >= 2 fast pays (lag <= 5d when med >= 14d):")
 for sup, g in ap.groupby("sup"):

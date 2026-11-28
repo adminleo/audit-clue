@@ -2,6 +2,8 @@
 
 Zero-unit Python exploration, anomaly-matrix, and Docling benchmarking scripts used to investigate the free Audit Clue downloads (`ledger.csv.gz` + `records.zip`) without calling `/pbc` or `/accuse`.
 
+> **These scripts are methods, not answers:** names, person IDs, employee numbers and counterparties are replaced by placeholders (`<person>`, `p-XXXXX`, `<employee-no>`, `<counterparty>`); fill them from your own dataset.
+
 > **Compliance with `AGENTS.md`:** Scripts that make direct API calls (`/pbc` or `/accuse`) are intentionally excluded. All live document requests belong in `apps/server/src/pbc/client.ts`, and accusations go exclusively through the server's 2FA gate.
 
 ## How to run (0 metered units)
@@ -20,13 +22,13 @@ Path resolution is handled centrally by `analysis/_paths.py` (checks `AUDIT_CLUE
 
 ## Script inventory
 
-| Group                  | Scripts                                                                                                                                                    | Purpose                                                                                                                                 |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| **Profiling & EDA**    | `profile_data.py`, `visualize_and_explore.py`                                                                                                              | Free-data profiling, ledger/zip schema checks, exploratory charts                                                                       |
-| **Broad anomaly scan** | `forensic_scan.py`, `full_anomaly_matrix.py`, `deep_leads.py`, `zero_unit_checklist.py`                                                                    | Multi-pattern zero-unit scan across GL wires, AP duplicates, payroll ghosts, expense thresholds, Benford/round numbers, and disclosures |
-| **Targeted sweeps**    | `check_remaining_patterns.py`, `hunt_remaining3.py`, `deep_remaining3.py`, `pinpoint_last3.py`, `hunt_last2.py`, `deep_dive_last2.py`, `surgical_last2.py` | Deep checks of trial balances, covenants, accruals/reversals, delegations, stock counts, fixed-asset capitalization, and AP-to-CD match |
-| **Blind-spot & edge**  | `check_blindspots.py`, `laser_last2.py`, `check_leslie_and_sales.py`, `find_culprit6.py`, `check_final_clues.py`, `investigate_c6.py`, `check_ostmark.py`  | `<$25k` goods AP with approver (3-way-match bypass) + fast payment lag, early-billed revenue cutoffs, post-final-pay checks, self-appr  |
-| **Docling benchmarks** | `benchmark_docling.py`, `benchmark_pdf_raw.py`, `plot_benchmark.py`, `summarize_pbc.py`                                                                    | PDF/image parsing latency benchmarks and local cached-bundle summarizer                                                                 |
+| Group                  | Scripts                                                                                                                                                                 | Purpose                                                                                                                                 |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| **Profiling & EDA**    | `profile_data.py`, `visualize_and_explore.py`                                                                                                                           | Free-data profiling, ledger/zip schema checks, exploratory charts                                                                       |
+| **Broad anomaly scan** | `forensic_scan.py`, `full_anomaly_matrix.py`, `deep_leads.py`, `zero_unit_checklist.py`                                                                                 | Multi-pattern zero-unit scan across GL wires, AP duplicates, payroll ghosts, expense thresholds, Benford/round numbers, and disclosures |
+| **Targeted sweeps**    | `check_remaining_patterns.py`, `hunt_remaining3.py`, `deep_remaining3.py`, `pinpoint_last3.py`, `hunt_last2.py`, `deep_dive_last2.py`, `surgical_last2.py`              | Deep checks of trial balances, covenants, accruals/reversals, delegations, stock counts, fixed-asset capitalization, and AP-to-CD match |
+| **Blind-spot & edge**  | `check_blindspots.py`, `laser_last2.py`, `check_expense_and_sales.py`, `find_culprit6.py`, `check_final_clues.py`, `investigate_c6.py`, `check_undisclosed_supplier.py` | `<$25k` goods AP with approver (3-way-match bypass) + fast payment lag, early-billed revenue cutoffs, post-final-pay checks, self-appr  |
+| **Docling benchmarks** | `benchmark_docling.py`, `benchmark_pdf_raw.py`, `plot_benchmark.py`, `summarize_pbc.py`                                                                                 | PDF/image parsing latency benchmarks and local cached-bundle summarizer                                                                 |
 
 ---
 

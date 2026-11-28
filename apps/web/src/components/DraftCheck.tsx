@@ -1,8 +1,8 @@
 import { type FormEvent, useState } from "react";
-import { Link } from "react-router";
 import { z } from "zod";
 import { type AccusationDraft, PayloadValidation, ProofVerdict } from "@audit-clue/contracts";
 import { api } from "../api.ts";
+import { SourceChip } from "../wb/ui.tsx";
 
 export function DraftCheck({
   draft,
@@ -115,9 +115,7 @@ export function DraftCheck({
                   reset();
                 }}
               />
-              <Link className="num" to={`/app/entry/${encodeURIComponent(id)}`}>
-                {id}
-              </Link>
+              <SourceChip source={{ source_id: `tx:${id}`, label: id }} />
             </div>
           ))}
         </fieldset>
@@ -134,7 +132,7 @@ export function DraftCheck({
                   reset();
                 }}
               />
-              <Link to={`/app/doc/${encodeURIComponent(id)}`}>{documentLabels[id] ?? "Supporting record"}</Link>
+              <SourceChip source={{ source_id: `doc:${id}`, label: documentLabels[id] ?? "Supporting record" }} />
               <span className="num break-all text-[11px] text-muted">{id}</span>
             </div>
           ))}

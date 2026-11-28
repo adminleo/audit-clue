@@ -114,6 +114,7 @@ export async function runAllDetectors(
 
 /** Publish only complete lead files. Startup preserves any existing review state; the CLI can explicitly refresh. */
 export async function ensureDetectorLeads(cfg: Config, db: Db, refresh = false, switches: DetectSwitches = {}) {
+  // Fixed file names inside the dataset's state folder only (path guard, #24).
   const path = inside(cfg.stateDir, "leads.json");
   if (!refresh && existsSync(path)) return;
   const leads = await runAllDetectors(cfg.dataset, db, join(cfg.dataDir, "records"), switches);

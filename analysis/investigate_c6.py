@@ -1,7 +1,7 @@
 """Zero-unit deep forensic check for Practice Culprit #6:
-1. Compare cached Pellwell (GJ-2025-0013887) vs Ostmark (GJ-2025-0010262)
-2. ALL Ostmark Actuators Inc & fast-pay goods/services suppliers in ledger
-3. Nora S. Keston (p-00105) staff record, expense claims, payroll, reports
+1. Compare cached <counterparty> (GJ-2025-0013887) vs <counterparty> (GJ-2025-0010262)
+2. ALL <counterparty> & fast-pay goods/services suppliers in ledger
+3. <person> (p-XXXXX) staff record, expense claims, payroll, reports
 4. ALL early-billed sales invoices (cross-quarter / cross-year, Laura vs Dev, ALL customers)
 5. ALL Credit notes in Jan 2026 & late 2025
 6. Check ALL other <$25k goods AP with Approver (Rinport, Varburn, Varpoint, Zimgate, Monwell, etc.)
@@ -37,7 +37,7 @@ print("Sup cols:", list(sup.columns))
 print("Cust cols:", list(cust.columns))
 
 print("\n" + "=" * 80)
-print("1. COMPARE CACHED PELLWELL (GJ-2025-0013887) DOCS")
+print("1. COMPARE CACHED <counterparty> (GJ-2025-0013887) DOCS")
 print("=" * 80)
 import json
 tx_p = json.loads((CACHE / "tx" / "GJ-2025-0013887.json").read_text(encoding="utf-8"))
@@ -50,7 +50,7 @@ for doc in tx_p.get("documents", []):
         print(txt[:1200])
 
 print("\n" + "=" * 80)
-print("2. ALL OSTMARK ACTUATORS INC & FAST-PAY GOODS SUPPLIERS IN LEDGER")
+print("2. ALL <counterparty> INC & FAST-PAY GOODS SUPPLIERS IN LEDGER")
 print("=" * 80)
 ap = ledger[(ledger["Source"] == "Purchases") & (ledger["AccCode"].str.startswith("AP 001")) & (ledger["Credit"] > 0)].copy()
 cd = ledger[(ledger["Source"] == "Cash disbursements") & (ledger["AccCode"].str.startswith("AP 001")) & (ledger["Debit"] > 0)].copy()
@@ -81,24 +81,24 @@ print("Goods suppliers with n_lag_le5 >= 2 OR n_appr_lt25k >= 2:")
 hot_g = g_stats[(g_stats["n_lag_le5"] >= 2) | (g_stats["n_appr_lt25k"] >= 2)].sort_values(["n_lag_le5", "n_appr_lt25k"], ascending=False)
 print(hot_g.to_string(index=False))
 
-print("\nALL Ostmark Actuators Inc AP invoices:")
-ost = ap[ap["sup"] == "Ostmark Actuators Inc"].sort_values("d")
+print("\nALL <counterparty> AP invoices:")
+ost = ap[ap["sup"] == "<counterparty>"].sort_values("d")
 print(ost[["Entry number", "d", "inv", "Credit", "Approver", "lag"]].to_string(index=False))
 
-print("\nALL Rinport Fasteners LLC AP invoices:")
-rin = ap[ap["sup"] == "Rinport Fasteners LLC"].sort_values("d")
+print("\nALL <counterparty> AP invoices:")
+rin = ap[ap["sup"] == "<counterparty>"].sort_values("d")
 print(rin[["Entry number", "d", "inv", "Credit", "Approver", "lag"]].to_string(index=False))
 
-print("\nNora S. Keston (p-00105) staff record & claims:")
-nora_row = staff[staff["Person ID"] == "p-00105"]
+print("\n<person> (p-XXXXX) staff record & claims:")
+nora_row = staff[staff["Person ID"] == "p-XXXXX"]
 print(nora_row.to_string(index=False))
-nora_exp = ledger[(ledger["Source"] == "Expense claims") & (ledger["Preparer ID"] == "p-00105") & (ledger["Credit"] > 0)]
-print(f"Nora expense claims: {len(nora_exp)}")
+nora_exp = ledger[(ledger["Source"] == "Expense claims") & (ledger["Preparer ID"] == "p-XXXXX") & (ledger["Credit"] > 0)]
+print(f"<person> expense claims: {len(nora_exp)}")
 if len(nora_exp):
     print(nora_exp[["Entry number", "d", "Credit", "Approver", "Memo"]].head(5).to_string(index=False))
 nora_empno = str(nora_row["Employee no"].iloc[0])
 nora_pay = ledger[(ledger["Source"] == "Payroll") & (ledger["Memo"].str.contains(nora_empno, na=False)) & (ledger["Debit"] > 0)]
-print(f"Nora payroll sample: {nora_pay['Entry number'].iloc[0] if len(nora_pay) else 'none'}")
+print(f"<person> payroll sample: {nora_pay['Entry number'].iloc[0] if len(nora_pay) else 'none'}")
 
 # Also check if ANY staff member has last name Blackbrook or first name Esme
 print("\nAny staff named Blackbrook or Esme:")

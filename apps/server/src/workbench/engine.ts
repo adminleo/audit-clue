@@ -2,7 +2,7 @@
  * The workbench for one dataset: computes the analysis once, keeps auditor decisions in their log, and answers
  * every /api/wb/* question. Nothing here calls /pbc except `send`, which goes through the cached client.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   type WbCaseFile,
@@ -27,6 +27,7 @@ import { parseFile } from "../evidence/parse/index.ts";
 import { readReceived } from "../evidence/index.ts";
 import type { PbcClient } from "../pbc/client.ts";
 import type { Store } from "../store.ts";
+import { ensureDetectorLeads } from "../detectors/run.ts";
 import { analyse, type Analysis } from "./analysis.ts";
 import { type CaseContext, caseCards, caseFile, caseRequestsUsed } from "./cases.ts";
 import { decided, Decisions } from "./decisions.ts";
@@ -48,6 +49,14 @@ export class WbError extends Error {
 }
 
 type Actor = { user_id: string; name: string };
+export type ProposedFlag = {
+  flag_id: string;
+  title: string;
+  description: string;
+  by: string;
+  at: string;
+  status: "waiting for a detector";
+};
 
 /** What each target kind accepts, and which actions need a reason or a value. */
 const ACTIONS: Record<string, { actions: string[]; reason?: string[]; value?: string[] }> = {
@@ -88,8 +97,54 @@ export class Workbench {
     this.decisions = new Decisions(join(cfg.stateDir, "decisions.jsonl"));
   }
 
+  // ---- proposed red flags --------------------------------------------------------------------
+
+  private get proposedPath() {
+    return join(this.cfg.stateDir, "proposed_flags.json");
+  }
+
+  /** Red flags an auditor asked for in plain words; a detector (or the policy-to-rule compiler) turns them into runs. */
+  proposedFlags(): ProposedFlag[] {
+    if (!existsSync(this.proposedPath)) return [];
+    return JSON.parse(readFileSync(this.proposedPath, "utf8")) as ProposedFlag[];
+  }
+
+  proposeFlag(body: { title: string; description: string }, actor: Actor): ProposedFlag {
+    const title = body.title.trim().slice(0, 120);
+    const description = body.description.trim().slice(0, 1000);
+    if (title.length < 3 || description.length < 10)
+      throw new WbError(400, "Give the red flag a short name and say in a sentence who it should catch.");
+    const flag: ProposedFlag = {
+      flag_id: `pf-${Date.now().toString(36)}`,
+      title,
+      description,
+      by: actor.name,
+      at: new Date().toISOString(),
+      status: "waiting for a detector",
+    };
+    mkdirSync(this.cfg.stateDir, { recursive: true });
+    writeFileSync(this.proposedPath, JSON.stringify([...this.proposedFlags(), flag], null, 2) + "\n");
+    return flag;
+  }
+
+  /**
+   * "Scan again": runs every detector over the free data (0 units), rewrites state/{dataset}/leads.json and
+   * recomputes red flags and cases. Auditor decisions stay as they are.
+   */
+  async scan(): Promise<{ leads: number; people: number; red_flags: number }> {
+    // The team's shared detect entry (every detector, free data only) writes leads.json atomically.
+    const leads = (await ensureDetectorLeads(this.cfg, this.db, true)) ?? [];
+    this.analysisP = null;
+    const a = await this.analysis();
+    return {
+      leads: leads.length,
+      people: new Set(leads.map((l) => l.person_id)).size,
+      red_flags: a.runs.filter((r) => r.hits.some((h) => !h.explained)).length,
+    };
+  }
+
   analysis(): Promise<Analysis> {
-    this.analysisP ??= analyse(this.cfg, this.db).catch((err) => {
+    this.analysisP ??= analyse(this.cfg, this.db, this.store.leads()).catch((err) => {
       this.analysisP = null;
       throw err;
     });

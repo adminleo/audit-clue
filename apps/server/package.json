@@ -15,7 +15,8 @@
     "proof:golden": "bun --env-file=../../.env src/evidence/golden-cli.ts",
     "docling:bench": "bun --env-file=../../.env src/evidence/bench.ts",
     "graph": "bun --env-file=../../.env src/graph/cli.ts",
-    "verify-trail": "bun --env-file=../../.env src/audit/cli.ts"
+    "verify-trail": "bun --env-file=../../.env src/audit/cli.ts",
+    "e2e": "bun --env-file=../../.env src/e2e/cli.ts"
   },
   "dependencies": {
     "@audit-clue/contracts": "workspace:*",

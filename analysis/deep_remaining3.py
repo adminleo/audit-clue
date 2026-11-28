@@ -354,9 +354,9 @@ def main() -> None:
     p("Non-supplier wires with n >= 3 (excluding tax authorities):")
     p(w_grp[(w_grp["n"] >= 3) & (~w_grp["payee"].str.contains("Federal|State Department"))].sort_values("tot", ascending=False).to_string(index=False))
 
-    # Check Petra A. Radmore (p-00111) payroll jump & Alex R. Thornton (p-00038) gap!
+    # Check <person> (p-XXXXX) payroll jump & <person> (p-XXXXX) gap!
     p("\n================ 6. PAYROLL INDIVIDUAL ANOMALIES ================")
-    for emp_no in ["682269", "700018", "184731", "821582", "729688"]:
+    for emp_no in ["<employee-no>", "<employee-no>", "<employee-no>", "<employee-no>", "<employee-no>"]:
         sub = pay[pay["emp"] == emp_no].sort_values("dt")
         info = staff_by_emp.get(emp_no, {})
         p(f"  EMP {emp_no} {info.get('Name')} ({info.get('Person ID')}, {info.get('Title')}, mgr={info.get('Manager')}):")
