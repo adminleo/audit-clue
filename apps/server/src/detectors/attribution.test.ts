@@ -1,8 +1,13 @@
 /** Document attribution and the replay dataset builder (generic fixtures, no API, no units). */
 import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { EvidenceItem, Lead } from "@audit-clue/contracts";
 import { entryOfFile, placeDocuments } from "../evidence/replay-dataset.ts";
+import { loadConfig } from "../config.ts";
 import { attributeLeads } from "./attribution.ts";
+import { receivedDocs, storedEvidence } from "./run.ts";
 
 const lead = Lead.parse({
   lead_id: "v1-duplicate_ap_altered-supplier-00001-GJ-2025-0000101",
@@ -82,4 +87,33 @@ test("replay placement: documents go to the entry in their file name, shared rec
   );
   expect(placed.get("doc-1")?.tx).toBe("GJ-2025-0000884");
   expect(placed.get("doc-2")?.tx).toBe("GJ-2025-0000884");
+});
+
+test("a document naming the actor raises the lead's score and the leads come back in score order", () => {
+  const low = { ...lead, lead_id: "low", suspicion_score: 0.3 };
+  const other = { ...lead, lead_id: "other", person_id: "p-00099", subject: null, suspicion_score: 0.6 };
+  const out = attributeLeads(
+    [other, low],
+    [item("e1", "p-00020", "change_history.bank_change", "doc-a")],
+    [{ document_id: "doc-a", tx_ids: ["GJ-2025-0000101"], text: "" }],
+  );
+  expect(out[0]!.lead_id).toBe("low");
+  expect(out[0]!.suspicion_score).toBeGreaterThan(0.6);
+});
+
+test("a rescan keeps the names: stored evidence and the PBC cache are read back", () => {
+  const root = mkdtempSync(join(tmpdir(), "attr-"));
+  const cfg = loadConfig("practice", {}, root);
+  mkdirSync(cfg.stateDir, { recursive: true });
+  mkdirSync(join(cfg.cacheDir, "pbc"), { recursive: true });
+  writeFileSync(
+    join(cfg.stateDir, "evidence.jsonl"),
+    JSON.stringify(item("e1", "p-00020", "change_history.bank_change", "doc-a")) + "\nnot json\n",
+  );
+  writeFileSync(
+    join(cfg.cacheDir, "pbc", "GJ-2025-0000101.json"),
+    JSON.stringify({ documents: [{ document_id: "doc-a" }], _requested_ids: ["GJ-2025-0000101"] }),
+  );
+  const out = attributeLeads([lead], storedEvidence(cfg), receivedDocs(cfg));
+  expect(out[0]!.person_id).toBe("p-00020");
 });

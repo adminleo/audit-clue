@@ -1,7 +1,7 @@
-import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { type Dataset, type EvidenceItem, Lead } from "@audit-clue/contracts";
+import { type Dataset, EvidenceItem, Lead } from "@audit-clue/contracts";
 import type { FreeRecords } from "../benchmark/types.ts";
 import type { Config } from "../config.ts";
 import type { Db } from "../db.ts";
@@ -185,7 +185,12 @@ export async function ensureDetectorLeads(cfg: Config, db: Db, refresh = false, 
   // Fixed file names inside the dataset's state folder only (path guard, #24).
   const path = inside(cfg.stateDir, "leads.json");
   if (!refresh && existsSync(path)) return;
-  const leads = await runAllDetectors(cfg.dataset, db, join(cfg.dataDir, "records"), switches);
+  // Free data finds the schemes; documents already received name who acted, so a rescan keeps those names.
+  const leads = attributeLeads(
+    await runAllDetectors(cfg.dataset, db, join(cfg.dataDir, "records"), switches),
+    storedEvidence(cfg),
+    receivedDocs(cfg),
+  );
   mkdirSync(cfg.stateDir, { recursive: true });
   const temp = inside(cfg.stateDir, `leads.json.${randomUUID()}`);
   try {
@@ -200,6 +205,42 @@ export async function ensureDetectorLeads(cfg: Config, db: Db, refresh = false, 
   return leads;
 }
 
+/** Evidence the reader already wrote (state/{dataset}/evidence.jsonl); unreadable lines are skipped. */
+export function storedEvidence(cfg: Config): EvidenceItem[] {
+  const path = inside(cfg.stateDir, "evidence.jsonl");
+  if (!existsSync(path)) return [];
+  return readFileSync(path, "utf8")
+    .split("\n")
+    .flatMap((line) => {
+      try {
+        const r = line.trim() ? EvidenceItem.safeParse(JSON.parse(line)) : null;
+        return r?.success ? [r.data] : [];
+      } catch {
+        return [];
+      }
+    });
+}
+
+/** Received documents and the entries they were requested for, from the PBC cache (cache/{dataset}/pbc). */
+export function receivedDocs(cfg: Config): ReceivedDoc[] {
+  const dir = join(cfg.cacheDir, "pbc");
+  if (!existsSync(dir)) return [];
+  const txOf = new Map<string, Set<string>>();
+  for (const f of readdirSync(dir).filter((x) => x.endsWith(".json"))) {
+    try {
+      const res = JSON.parse(readFileSync(inside(dir, f), "utf8")) as {
+        documents?: { document_id: string }[];
+        _requested_ids?: string[];
+      };
+      for (const d of res.documents ?? [])
+        txOf.set(d.document_id, new Set([...(txOf.get(d.document_id) ?? []), ...(res._requested_ids ?? [])]));
+    } catch {
+      continue;
+    }
+  }
+  return [...txOf].map(([document_id, txs]) => ({ document_id, tx_ids: [...txs], text: "" }));
+}
+
 /**
  * After the evidence reader: scheme-first leads in leads.json get the person their received documents name
  * (detectors/attribution.ts). Leads that already have a person, and every review status, stay as they are.
@@ -209,7 +250,8 @@ export function attributeDetectorLeads(cfg: Config, evidence: EvidenceItem[], do
   if (!existsSync(path)) return 0;
   const leads = Lead.array().parse(JSON.parse(readFileSync(path, "utf8")));
   const next = attributeLeads(leads, evidence, docs);
-  const named = next.filter((l, i) => l.person_id && !leads[i]!.person_id).length;
+  const before = new Map(leads.map((l) => [l.lead_id, l.person_id]));
+  const named = next.filter((l) => l.person_id && !before.get(l.lead_id)).length;
   if (!named) return 0;
   const temp = inside(cfg.stateDir, `leads.json.${randomUUID()}`);
   writeFileSync(temp, JSON.stringify(next, null, 2) + "\n");

@@ -17,7 +17,9 @@ export type ReceivedDoc = { document_id: string; tx_ids: string[]; text: string 
 
 export function attributeLeads(leads: Lead[], evidence: EvidenceItem[], docs: ReceivedDoc[]): Lead[] {
   const txOfDoc = new Map(docs.map((d) => [d.document_id, d.tx_ids]));
-  return leads.map((lead) => {
+  return leads.map(attribute).sort((a, b) => b.suspicion_score - a.suspicion_score);
+
+  function attribute(lead: Lead): Lead {
     if (lead.person_id || !lead.subject) return lead;
     const entries = new Set([...lead.candidate_tx.map((c) => c.tx_id), ...lead.signals.flatMap((s) => s.tx_ids)]);
     const ownDocs = new Set(docs.filter((d) => d.tx_ids.some((t) => entries.has(t))).map((d) => d.document_id));
@@ -47,9 +49,12 @@ export function attributeLeads(leads: Lead[], evidence: EvidenceItem[], docs: Re
       );
     if (!actor || !items) return { ...lead, neighbours };
     const docIds = [...new Set(items.map((e) => e.document_id!))];
+    const weight = Math.min(1, 0.5 + 0.1 * docIds.length);
     return {
       ...lead,
       person_id: actor,
+      // A document naming who acted is independent of the free-data signal: combine as a noisy-OR.
+      suspicion_score: Math.round((1 - (1 - lead.suspicion_score) * (1 - weight)) * 1000) / 1000,
       status: lead.status === "open" ? "suspect" : lead.status,
       evidence_ids: [...new Set([...lead.evidence_ids, ...items.map((e) => e.evidence_id)])],
       neighbours,
@@ -64,10 +69,10 @@ export function attributeLeads(leads: Lead[], evidence: EvidenceItem[], docs: Re
             5,
           ),
           zip_paths: [],
-          weight: Math.min(1, 0.5 + 0.1 * docIds.length),
+          weight,
           base_rate: 0,
         },
       ],
     };
-  });
+  }
 }
