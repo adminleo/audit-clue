@@ -62,6 +62,7 @@ const evaluation = (dataset: string): Omit<Evaluation, "run"> => ({
   missed: 0,
   detected: [],
   other_cases: 0,
+  schemes: [],
   accusations: [],
   units: { metered: 4, transaction: 4, question_documents: 0 },
   cloud: { host: "example.invalid:8443", ok: true, error: null },

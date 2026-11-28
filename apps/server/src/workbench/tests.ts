@@ -47,6 +47,16 @@ const NEAR_BAND = 0.9;
 const NEAR_SHARE = 0.25;
 const MIN_CLAIMS = 10;
 const DUPLICATE_DAYS = 60;
+/** A pay month shared by at least half the people with one job title (3 or more) is a company pay run. */
+const MIN_PAY_PEERS = 3;
+const SHARED_SPIKE = 0.5;
+/** Claims with cents just under the limit: at least this many, and this far above the company's rate. */
+const MIN_CENTS_CLAIMS = 4;
+const NEAR_Z = 3;
+/** An unlisted payee is unusual for its preparer when paid at least this often and this many times their usual. */
+const MIN_REPEATS = 3;
+const REPEAT_FACTOR = 3;
+const MIN_OWN_PAYEES = 3;
 const TAX_PAYEE = /\b(revenue|tax|treasury|customs|irs)\b/i;
 const SERVICE_ACCOUNT = /service|installation|maintenance|support/i;
 
@@ -90,6 +100,15 @@ const paySpike: TestDef = {
       months: number;
       lines: number;
     }>(PAY_SPIKE_SQL);
+    // How many people of each job title spiked in each month: most of a title at once is a company pay run.
+    const titleOf = (emp: string) => f.people.get(f.byEmployeeNo.get(emp) ?? "")?.title;
+    const peers = new Map<string, number>();
+    for (const p of f.people.values()) peers.set(p.title, (peers.get(p.title) ?? 0) + 1);
+    const together = new Map<string, number>();
+    for (const r of rows) {
+      const title = titleOf(r.emp);
+      if (title) together.set(`${title}|${r.month}`, (together.get(`${title}|${r.month}`) ?? 0) + 1);
+    }
     return run(
       {
         test_id: this.test_id,
@@ -97,12 +116,15 @@ const paySpike: TestDef = {
         title: this.title,
         population: await count(f, "source = 'Payroll'"),
         unit: "payroll lines",
-        rule: `A month's wages above ${SPIKE_FACTOR}× the employee's own median month (employees paid in at least ${MIN_PAY_MONTHS} months).`,
+        rule: `A month's wages above ${SPIKE_FACTOR}× the employee's own median month (employees paid in at least ${MIN_PAY_MONTHS} months). A month in which at least half the people with the same job title (${MIN_PAY_PEERS} or more) spike together is a company pay run, such as a bonus or commission, and is explained.`,
         query: PAY_SPIKE_SQL,
       },
       rows.map((r) => {
         const pid = f.byEmployeeNo.get(r.emp);
         const ratio = r.wages / r.med;
+        const title = titleOf(r.emp);
+        const group = title ? (peers.get(title) ?? 0) : 0;
+        const shared = title ? (together.get(`${title}|${r.month}`) ?? 0) : 0;
         return {
           key: r.tx,
           tx_ids: [r.tx],
@@ -111,7 +133,10 @@ const paySpike: TestDef = {
           amount: r.wages - r.med,
           actors: pid ? [pid] : [],
           keyed: [],
-          explained: null,
+          explained:
+            title && group >= MIN_PAY_PEERS && shared / group >= SHARED_SPIKE
+              ? `same month as ${shared - 1} of the other ${group - 1} ${title.toLowerCase()} staff: a company pay run (bonus or commission)`
+              : null,
           detail: `${r.month.slice(0, 7)} wages ${r.wages.toFixed(2)} vs median ${r.med.toFixed(2)} (${ratio.toFixed(1)}×)`,
           meta: { emp: r.emp, month: r.month, wages: r.wages, median: r.med, ratio, months: r.months },
         };
@@ -224,7 +249,7 @@ const overLimit: TestDef = {
 
 const claimsSql = (limit: number) => `SELECT ${EMPLOYEE_NO_OF_MEMO} AS emp, document_number AS doc, any(tx_id) AS tx,
   toString(min(posting_date)) AS day, sum(toFloat64(ifNull(debit, 0))) AS amt, toUInt32(count()) AS lines
-FROM ledger WHERE source = 'Expense Claims' GROUP BY emp, doc HAVING amt >= ${limit * NEAR_BAND} AND amt < ${limit}`;
+FROM ledger WHERE source = 'Expense Claims' GROUP BY emp, doc HAVING emp != '' AND amt >= ${limit * NEAR_BAND} AND amt < ${limit}`;
 
 const binomialZ = (k: number, n: number, p: number) =>
   n > 0 && p > 0 && p < 1 ? (k - n * p) / Math.sqrt(n * p * (1 - p)) : 0;
@@ -246,24 +271,16 @@ const expenseNearLimit: TestDef = {
         )
       ).map((r) => [r.emp, r.n]),
     );
-    const nearBy = new Map<string, number>();
-    const nonWholeNearBy = new Map<string, number>();
-    let totalNonWholeNear = 0;
-    for (const c of near) {
-      nearBy.set(c.emp, (nearBy.get(c.emp) ?? 0) + 1);
-      if (Math.round(c.amt * 100) % 100 !== 0) {
-        nonWholeNearBy.set(c.emp, (nonWholeNearBy.get(c.emp) ?? 0) + 1);
-        totalNonWholeNear += 1;
-      }
-    }
-    const allClaimsTotal = [...totals.values()].reduce((s, v) => s + v, 0);
-    const nonWholeBaseRate = totalNonWholeNear / Math.max(allClaimsTotal, 1);
-    const share = (emp: string) => (nearBy.get(emp) ?? 0) / Math.max(totals.get(emp) ?? 1, 1);
+    // Whole-number amounts near the limit are allowances or per diems; only amounts cut to the cent count.
+    const whole = (amt: number) => Math.round(amt * 100) % 100 === 0;
+    const cents = new Map<string, number>();
+    for (const c of near) if (!whole(c.amt)) cents.set(c.emp, (cents.get(c.emp) ?? 0) + 1);
+    const allClaims = [...totals.values()].reduce((s, v) => s + v, 0);
+    const baseRate = [...cents.values()].reduce((s, v) => s + v, 0) / Math.max(allClaims, 1);
     const flagged = (emp: string) => {
-      const nClaims = totals.get(emp) ?? 0;
-      if (nClaims >= MIN_CLAIMS && share(emp) >= NEAR_SHARE) return true;
-      const nw = nonWholeNearBy.get(emp) ?? 0;
-      return nw >= 4 && binomialZ(nw, nClaims, nonWholeBaseRate) >= 3;
+      const n = totals.get(emp) ?? 0;
+      const k = cents.get(emp) ?? 0;
+      return (n >= MIN_CLAIMS && k / n >= NEAR_SHARE) || (k >= MIN_CENTS_CLAIMS && binomialZ(k, n, baseRate) >= NEAR_Z);
     };
     return run(
       {
@@ -272,7 +289,7 @@ const expenseNearLimit: TestDef = {
         title: this.title,
         population: await count(f, "source = 'Expense Claims'"),
         unit: "expense claim lines",
-        rule: `Claims between ${limit * NEAR_BAND} and ${limit} (the second-approval limit). A claimant with at least ${MIN_CLAIMS} claims and ${NEAR_SHARE * 100} % or more of them in that band is an exception; the rest are within the usual spread.`,
+        rule: `Claims between ${limit * NEAR_BAND} and ${limit} (the second-approval limit). Whole-number amounts are allowances or per diems and are explained. A claimant is an exception when their claims with cents in that band are ${NEAR_SHARE * 100} % or more of at least ${MIN_CLAIMS} claims, or at least ${MIN_CENTS_CLAIMS} and far above the company's rate (binomial z ≥ ${NEAR_Z}); the rest are within the usual spread.`,
         query: claimsSql(limit),
       },
       near.map((c) => {
@@ -285,9 +302,13 @@ const expenseNearLimit: TestDef = {
           amount: c.amt,
           actors: pid ? [pid] : [],
           keyed: [],
-          explained: flagged(c.emp) ? null : "claimant's share near the limit is within the usual spread",
-          detail: `${c.doc} · ${c.amt.toFixed(2)} (${nearBy.get(c.emp)} of ${totals.get(c.emp)} claims near ${limit})`,
-          meta: { emp: c.emp, near: nearBy.get(c.emp) ?? 0, claims: totals.get(c.emp) ?? 0, limit },
+          explained: whole(c.amt)
+            ? "whole-number amount: an allowance or per diem"
+            : flagged(c.emp)
+              ? null
+              : "claimant's share near the limit is within the usual spread",
+          detail: `${c.doc} · ${c.amt.toFixed(2)} (${cents.get(c.emp) ?? 0} of ${totals.get(c.emp)} claims just under ${limit} with cents)`,
+          meta: { emp: c.emp, near: cents.get(c.emp) ?? 0, claims: totals.get(c.emp) ?? 0, limit },
         };
       }),
     );
@@ -326,25 +347,64 @@ const journalPayments: TestDef = {
       amt: number;
     }>(JOURNAL_PAY_SQL);
     const suppliers = f.suppliers.map((s) => s.toLowerCase());
-    const hits: Hit[] = [];
-    for (const r of rows) {
+    const pays = rows.flatMap((r) => {
       const payee = payeeOf(r.memo);
-      if (!payee || suppliers.some((s) => r.memo.toLowerCase().includes(s))) continue;
-      const lessor = f.lessors.has(payee.toLowerCase());
-      hits.push({
+      if (!payee || suppliers.some((s) => r.memo.toLowerCase().includes(s))) return [];
+      const known = TAX_PAYEE.test(payee)
+        ? "tax authority"
+        : f.lessors.has(payee.toLowerCase())
+          ? "lessor in the rent records"
+          : null;
+      // The preparer starts the payment; an approver who only signed it off is shown, not suspected.
+      return [{ r, payee, actor: r.p ?? r.a, known }];
+    });
+    // How often each preparer paid each unlisted payee, against what is usual for them: their median over three or
+    // more such payees, else the company's. A payee several preparers pay is the company's, not tied to one person.
+    const paid = new Map<string, Map<string, number>>();
+    const preparersOf = new Map<string, Set<string>>();
+    for (const { payee, actor, known } of pays) {
+      if (known || !actor) continue;
+      const byPayee = paid.get(actor) ?? new Map<string, number>();
+      byPayee.set(payee, (byPayee.get(payee) ?? 0) + 1);
+      paid.set(actor, byPayee);
+      preparersOf.set(payee, (preparersOf.get(payee) ?? new Set()).add(actor));
+    }
+    const median = (values: number[]) => {
+      const s = [...values].sort((a, b) => a - b);
+      const mid = s.length >> 1;
+      return !s.length ? 0 : s.length % 2 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2;
+    };
+    const company = median([...paid.values()].flatMap((m) => [...m.values()]));
+    const usualFor = new Map(
+      [...paid].map(([p, m]) => [p, m.size >= MIN_OWN_PAYEES ? median([...m.values()]) : company] as const),
+    );
+    const hits: Hit[] = pays.map(({ r, payee, actor, known }) => {
+      const times = actor ? (paid.get(actor)?.get(payee) ?? 0) : 0;
+      const usual = (actor && usualFor.get(actor)) || company;
+      const unusual = times >= MIN_REPEATS && times >= REPEAT_FACTOR * usual;
+      const alone = !!r.p && r.p === r.a && !delegationOn(f, r.p, r.day);
+      const preparers = preparersOf.get(payee)?.size ?? 0;
+      return {
         key: r.tx,
         tx_ids: [r.tx],
         lines: r.lines,
         day: r.day,
         amount: r.amt,
-        // The approver owns the control; a preparer who also approved it acted alone.
-        actors: r.a ? [r.a] : [],
-        keyed: r.p && r.p !== r.a ? [r.p] : [],
-        explained: TAX_PAYEE.test(payee) ? "tax authority" : lessor ? "lessor in the rent records" : null,
+        actors: actor ? [actor] : [],
+        keyed: r.a && r.a !== actor ? [r.a] : [],
+        explained:
+          known ??
+          (alone
+            ? null
+            : preparers > 1
+              ? `paid by ${preparers} different preparers: not tied to one person`
+              : unusual
+                ? null
+                : `paid about as often as the preparer's other unlisted payees (${times}×, usually ${usual}×)`),
         detail: `${payee} · ${r.memo}`,
-        meta: { payee },
-      });
-    }
+        meta: { payee, times, usual },
+      };
+    });
     return run(
       {
         test_id: this.test_id,
@@ -352,7 +412,7 @@ const journalPayments: TestDef = {
         title: this.title,
         population: await count(f, "source = 'General'"),
         unit: "journal lines",
-        rule: "A general journal that pays cash out to a payee not on the supplier list; tax authorities and lessors in the rent records are explained.",
+        rule: `A general journal that pays cash out to a payee not on the supplier list. Explained: tax authorities, lessors in the rent records, a payee several preparers pay, and a payee its preparer pays about as often as their other unlisted payees. Open: a payment its preparer approved alone outside any delegation, or a payee only one preparer pays, at least ${MIN_REPEATS} times and ${REPEAT_FACTOR}× more often than usual for them (their median over ${MIN_OWN_PAYEES} or more unlisted payees, else the company's). The case is about the preparer; an approver who only signed it off is shown.`,
         query: JOURNAL_PAY_SQL,
       },
       hits,
@@ -473,8 +533,9 @@ const duplicateInvoice: TestDef = {
           lines: first.lines + second.lines,
           day: second.day,
           amount: second.billed,
-          // Whoever keyed the second, re-numbered invoice past the duplicate check.
-          actors: rekeyed && second.p ? [second.p] : [],
+          // Whoever keyed them is shown, never the case: the supplier's change history and the payment instruction
+          // name who acted (the scheme-first lead on the supplier).
+          actors: [],
           keyed: [...new Set([first.p, second.p].filter((x): x is string => !!x))],
           explained,
           detail: `${supplierOf(second.memo)} · ${second.billed.toFixed(2)} billed ${Math.round(gap)} days apart (${inv1} / ${inv2})${bothPaid ? ", both paid" : ""}`,
@@ -489,7 +550,7 @@ const duplicateInvoice: TestDef = {
         title: this.title,
         population: await count(f, "source = 'Accounts Payable'"),
         unit: "payables lines",
-        rule: `Two supplier invoices from the same supplier for the same amount within ${DUPLICATE_DAYS} days, both paid. Explained: a credit note for that amount, or a fixed amount billed every period. The person who keyed a re-numbered second invoice (same digits, new suffix) is the one the case is about.`,
+        rule: `Two supplier invoices from the same supplier for the same amount within ${DUPLICATE_DAYS} days, both paid. Explained: a credit note for that amount, or a fixed amount billed every period. Whoever keyed them is shown, never the case: the supplier's change history and the payment instruction name who acted.`,
         query: AP_SQL,
       },
       hits,

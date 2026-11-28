@@ -26,6 +26,8 @@ export type Analysis = {
   lastDay: string;
   /** Unexplained hits where the person is an actor, by person. */
   byActor: Map<string, { run: TestRun; hit: Hit }[]>;
+  /** Every detector's leads, scheme-first ones (a supplier or employee record, no person yet) included. */
+  leads: Lead[];
 };
 
 const REPS_SQL = `WITH inv AS (
@@ -72,5 +74,6 @@ export async function analyse(cfg: Config, db: Db, leads: Lead[] = []): Promise<
     firstDay: span?.first ?? "",
     lastDay: span?.last ?? "",
     byActor,
+    leads,
   };
 }

@@ -5,13 +5,16 @@
  */
 import { z } from "zod";
 import {
+  criterionOf,
   detectedCases,
   type EvalAccusation,
   type EvalCulprit,
   type EvalDetectedRow,
+  type EvalScheme,
   type EvalStatus,
   type Evaluation,
   flagsByPerson,
+  type Lead,
   type WbCaseCard,
   type WbTest,
 } from "@audit-clue/contracts";
@@ -19,6 +22,7 @@ import { Cloud } from "../cloud.ts";
 import { recordRun } from "./runs.ts";
 import type { Config } from "../config.ts";
 import type { PbcClient } from "../pbc/client.ts";
+import { detectorTitle } from "../workbench/detectors.ts";
 import { type Workbench, WbError } from "../workbench/engine.ts";
 import type { TestRun } from "../workbench/tests.ts";
 
@@ -66,6 +70,8 @@ export type EvalInput = {
   tests: readonly WbTest[];
   /** Hits on each person that a record explained away. */
   explained: ReadonlyMap<string, Explanation[]>;
+  /** Schemes found on a supplier, payee or employee record that no document has tied to a person yet. */
+  schemes: readonly EvalScheme[];
   cloud: Evaluation["cloud"];
 };
 
@@ -102,6 +108,16 @@ export function explainedByPerson(runs: readonly TestRun[]): Map<string, Explana
 
 const int = (v: number | null | undefined) => Math.round(v ?? 0);
 
+/** Scheme-first leads that no received document has tied to a person yet, with the tag of what found them. */
+export function openSchemes(leads: readonly Lead[]): EvalScheme[] {
+  return leads.flatMap((l) => {
+    if (l.person_id || !l.subject || l.status === "cleared") return [];
+    const detector = l.signals[0]?.detector_id ?? "";
+    const { tag } = criterionOf({ test_id: detector, title: detectorTitle(detector) });
+    return [{ label: l.subject.label, kind: l.subject.kind, tag, suspicion_score: l.suspicion_score }];
+  });
+}
+
 export function evaluate(input: EvalInput): Evaluation {
   const { team, people, cards, tests, explained } = input;
 
@@ -132,6 +148,10 @@ export function evaluate(input: EvalInput): Evaluation {
   const dismissed = new Set(
     tests.filter((t) => t.status === "dismissed").flatMap((t) => t.people.map((p) => p.person_id)),
   );
+  // On an open red flag in any role: someone who only keyed flagged entries is still on it, never a case.
+  const onFlags = new Set(
+    tests.filter((t) => t.unexplained > 0 && t.status !== "dismissed").flatMap((t) => t.people.map((p) => p.person_id)),
+  );
 
   // Before results are released, the culprits we know are the ones our accusations got right.
   const named =
@@ -146,7 +166,10 @@ export function evaluate(input: EvalInput): Evaluation {
         .sort((a, b) => Number(b.correct === true) - Number(a.correct === true))[0] ?? null;
     const card = pid ? cardOf.get(pid) : undefined;
     const rank = pid ? (rankOf.get(pid) ?? null) : null;
-    const own = pid ? (flags.get(pid) ?? []) : [];
+    const own = pid ? (flags.get(pid) ?? []).map((f) => f.tag) : [];
+    // The server's account names the supplier or payee: is that scheme on the request plan yet?
+    const what = f.what?.toLowerCase() ?? "";
+    const scheme = what ? input.schemes.find((s) => what.includes(s.label.toLowerCase())) : undefined;
     const status: EvalStatus = !pid
       ? "unknown"
       : rank
@@ -155,13 +178,15 @@ export function evaluate(input: EvalInput): Evaluation {
           ? card.state === "cleared" || (card.state === "concluded" && card.conclusion !== "fraud")
             ? "cleared"
             : "single_flag"
-          : own.length
-            ? "keyed_only"
-            : dismissed.has(pid)
-              ? "dismissed"
-              : explained.get(pid)?.length
-                ? "explained"
-                : "not_flagged";
+          : scheme
+            ? "scheme_found"
+            : onFlags.has(pid)
+              ? "keyed_only"
+              : dismissed.has(pid)
+                ? "dismissed"
+                : explained.get(pid)?.length
+                  ? "explained"
+                  : "not_flagged";
     return {
       name: f.name,
       title: f.title ?? (pid ? (people.get(pid)?.title ?? null) : null),
@@ -185,7 +210,7 @@ export function evaluate(input: EvalInput): Evaluation {
     person_id: c.person_id,
     name: c.name,
     reason: c.reason,
-    flags: flags.get(c.person_id) ?? [],
+    flags: (flags.get(c.person_id) ?? []).map((f) => f.tag),
     culprit: culpritIds.has(c.person_id),
   }));
 
@@ -213,6 +238,7 @@ export function evaluate(input: EvalInput): Evaluation {
     missed,
     detected: rows,
     other_cases: cards.length - rows.length,
+    schemes: [...input.schemes],
     accusations,
     units: {
       metered: units,
@@ -275,6 +301,7 @@ export async function evaluationFor(
     cards,
     tests,
     explained: explainedByPerson(a.runs),
+    schemes: openSchemes(a.leads),
     cloud,
   });
   if (!cloudClient || !cloud?.ok) return e;

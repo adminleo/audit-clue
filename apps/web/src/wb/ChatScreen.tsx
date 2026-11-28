@@ -6,7 +6,15 @@
 import { type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { z } from "zod";
-import { flagsByPerson, isDetected, WbCaseCard, WbCaseFile, WbProgress, WbTest } from "@audit-clue/contracts";
+import {
+  countedFlags,
+  flagsByPerson,
+  isDetected,
+  WbCaseCard,
+  WbCaseFile,
+  WbProgress,
+  WbTest,
+} from "@audit-clue/contracts";
 import { api } from "../api.ts";
 import { useLlmEnabled } from "../components/llm.ts";
 import { useWb } from "./data.tsx";
@@ -311,7 +319,7 @@ export function ChatScreen() {
 
   const p = progress.data;
   // The same people as the Detected page: two or more warning signs, proof, or the auditor's call.
-  const detected = list.filter((c) => isDetected(c, new Set(flagsOf.get(c.person_id) ?? []).size));
+  const detected = list.filter((c) => isDetected(c, countedFlags(flagsOf.get(c.person_id))));
   const first = detected[0] ?? list[0];
   const name = (id: string | null) => list.find((c) => c.case_id === id)?.name.split(" ")[0];
   const suggestions = current
@@ -353,7 +361,7 @@ export function ChatScreen() {
                         <span className="font-medium">{c.name}</span> <span className="text-ink-2">· {c.reason}</span>
                         {(flagsOf.get(c.person_id) ?? []).length > 0 && (
                           <span className="mt-0.5 block text-[12px] text-muted">
-                            Warning signs: {(flagsOf.get(c.person_id) ?? []).join(" · ")}
+                            Warning signs: {(flagsOf.get(c.person_id) ?? []).map((f) => f.tag).join(" · ")}
                           </span>
                         )}
                       </button>

@@ -22,6 +22,7 @@ const STATUS: Record<EvalStatus, (c: EvalCulprit) => string> = {
   detected: (c) => `#${c.rank} on the Analyst page`,
   single_flag: () => "A case with one warning sign: not on the Analyst page",
   cleared: () => "A case the auditor cleared",
+  scheme_found: () => "Their scheme is on the request plan; no document names them yet",
   keyed_only: () => "Only keyed flagged entries: never a case",
   dismissed: () => "Flagged only by tests the auditor dismissed",
   explained: (c) => `Explained away: ${c.explained[0]?.reason ?? "by a record"}`,
@@ -264,6 +265,23 @@ function Report({ e }: { e: EvaluationData }) {
           </p>
         )}
       </Section>
+
+      {e.schemes.length > 0 && (
+        <Section
+          title="Schemes waiting for a document"
+          note="Found on a supplier, payee or employee record. Who acted is not in the ledger: one request for the entry whose documents name them (Requests → Find who acted) turns them into a case."
+        >
+          <ul className="divide-y divide-line border-y border-line">
+            {e.schemes.map((s) => (
+              <li key={`${s.kind}-${s.label}`} className="flex flex-wrap items-baseline gap-x-3 py-2.5 text-[14px]">
+                <span className="font-medium">{s.label}</span>
+                <span className="rounded border border-line-2 bg-bg px-1.5 py-px text-[11px] text-ink-2">{s.tag}</span>
+                <span className="text-[13px] text-muted">{s.kind.replace(/_/g, " ")}</span>
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
 
       {wrong.length > 0 && (
         <Section title="Wrong accusations" note="Sent, and the server says the person is innocent.">

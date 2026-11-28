@@ -4,15 +4,16 @@
  * auditor and proposes the next call. The AI only drafts: states, strength and conclusions become solid
  * through auditor decisions, and only the auditor can conclude fraud.
  */
-import type {
-  EvidenceItem,
-  WbCaseCard,
-  WbCaseFile,
-  WbCaseState,
-  WbExplanation,
-  WbQuestion,
-  WbDecision,
-  WbStrength,
+import {
+  criterionOf,
+  type EvidenceItem,
+  type WbCaseCard,
+  type WbCaseFile,
+  type WbCaseState,
+  type WbExplanation,
+  type WbQuestion,
+  type WbDecision,
+  type WbStrength,
 } from "@audit-clue/contracts";
 import type { Analysis } from "./analysis.ts";
 import { type Decisions, decided } from "./decisions.ts";
@@ -203,7 +204,7 @@ function payeeProfile(a: Analysis, personId: string, hits: Hit[]): Profile {
     reason: `${n(payees.length)} unlisted ${plural(payees.length, "payee")} · ${usd(sum(hits))}`,
     could: could(a, personId, /manual journals|release payment/i, "approve"),
     did: {
-      finding: `Approved ${n(hits.length)} journal ${plural(hits.length, "payment")} to ${n(payees.length)} ${plural(payees.length, "payee")} not on the supplier list${selfApproved ? `, ${n(selfApproved)} of them prepared by themselves` : ""}`,
+      finding: `Prepared ${n(hits.length)} journal ${plural(hits.length, "payment")} to ${n(payees.length)} ${plural(payees.length, "payee")} not on the supplier list${selfApproved ? `, ${n(selfApproved)} of them approved by themselves` : ""}`,
       number: usd(sum(hits)),
       source: ref(`hits:payee_not_in_master:${personId}`, "ledger"),
     },
@@ -440,58 +441,6 @@ function shipmentProfile(a: Analysis, personId: string, hits: Hit[]): Profile {
   };
 }
 
-function duplicateProfile(a: Analysis, personId: string, hits: Hit[]): Profile {
-  const run = a.run("duplicate_invoice");
-  const rekeyed = run.hits.filter((h) => Number(h.meta.rekeyed) && !h.explained);
-  const mine = rekeyed.filter((h) => h.actors.includes(personId)).length;
-  const share = Math.round((mine / Math.max(rekeyed.length, 1)) * 100);
-  return {
-    reason: `${n(hits.length)} re-keyed ${plural(hits.length, "duplicate")}`,
-    could: could(a, personId, /supplier invoices|duplicate check|bank details|supplier master/i, "payables"),
-    did: {
-      finding: `Keyed ${n(hits.length)} re-numbered duplicate ${plural(hits.length, "invoice")}, both paid`,
-      number: usd(sum(hits)),
-      source: ref(`hits:duplicate_invoice:${personId}`, "ledger"),
-    },
-    gain: nothing,
-    explanations: [
-      explanation(
-        `${personId}:dup:credit`,
-        "A credit note reversed it?",
-        "unlikely",
-        "no credit for the same supplier and amount",
-        ref(`hits:duplicate_invoice:${personId}`, "ledger"),
-      ),
-      explanation(
-        `${personId}:dup:share`,
-        "They just key most invoices?",
-        "unlikely",
-        `keyed ${of(mine, rekeyed.length)} re-numbered duplicates (${share} %)`,
-        ref("test:duplicate_invoice", "ledger"),
-      ),
-      explanation(
-        `${personId}:dup:twice`,
-        "Two real deliveries?",
-        "open",
-        "only the two invoices and their goods receipts can say",
-        null,
-      ),
-    ],
-    done: [
-      {
-        text: `${n(run.population)} payables lines compared by supplier and amount`,
-        source: ref("test:duplicate_invoice", "ledger"),
-      },
-      {
-        text: `${n(run.hits.length)} same-amount pairs matched to their payments`,
-        source: ref("test:duplicate_invoice", "ledger"),
-      },
-      { text: `Recurring fixed fees set aside as explained`, source: ref("test:duplicate_invoice", "ledger") },
-    ],
-    default_source: `hits:duplicate_invoice:${personId}`,
-  };
-}
-
 function profile(a: Analysis, personId: string, testId: string, hits: Hit[]): Profile {
   switch (testId) {
     case "pay_spike":
@@ -505,13 +454,11 @@ function profile(a: Analysis, personId: string, testId: string, hits: Hit[]): Pr
       return expenseProfile(a, personId, hits);
     case "no_shipment":
       return shipmentProfile(a, personId, hits);
-    case "duplicate_invoice":
-      return duplicateProfile(a, personId, hits);
     default: {
       const run = a.run(testId);
       return {
-        // Detector findings carry their own one-line why: show it rather than a count.
-        reason: run.title,
+        // Detector findings: the reason line names the criterion; the finding below carries the detector's why.
+        reason: criterionOf(run).tag,
         could: nothing,
         did: {
           finding: hits[0]?.detail
@@ -548,7 +495,10 @@ function models(ctx: CaseContext): CaseModel[] {
     if (!found.length || !a.facts.people.has(personId)) return [];
     const byTest = new Map<string, Hit[]>();
     for (const f of found) byTest.set(f.run.test_id, [...(byTest.get(f.run.test_id) ?? []), f.hit]);
-    const primary = [...byTest].sort((x, y) => sum(y[1]) - sum(x[1]))[0]![0];
+    // The main finding: a workbench test (its case file answers the three questions) before a detector's generic
+    // finding, then the money behind it.
+    const generic = (testId: string) => Number(testId.startsWith("det_"));
+    const primary = [...byTest].sort((x, y) => generic(x[0]) - generic(y[0]) || sum(y[1]) - sum(x[1]))[0]![0];
     return [
       {
         case_id: caseIdOf(personId),
@@ -594,6 +544,8 @@ function build(ctx: CaseContext, m: CaseModel) {
   const aiState: WbCaseState = pursued || STRENGTH_RANK[strength] >= 2 ? "investigating" : "lead";
   const state = stateDecision ? STATE_OF[stateDecision.action as (typeof STATE_ACTIONS)[number]] : aiState;
   const p = a.facts.people.get(m.person_id)!;
+  // The reason line names the main finding's criterion, then its detail; the chips carry the other criteria.
+  const { tag } = criterionOf(a.run(m.primary));
   const explanations = [...primary.explanations, ...others.flatMap((o) => o.explanations)];
   // An auditor can rule on each explanation; their call replaces the drafted status.
   const ruled = explanations.map((e) => {
@@ -605,7 +557,7 @@ function build(ctx: CaseContext, m: CaseModel) {
     case_id: m.case_id,
     person_id: m.person_id,
     name: p.name,
-    reason: `${shortTitle(p.title)} · ${primary.reason}`,
+    reason: `${shortTitle(p.title)} · ${primary.reason === tag ? tag : `${tag} · ${primary.reason}`}`,
     strength,
     state,
     amount: money(m.amount),

@@ -59,8 +59,14 @@ export function ExpectedValue({ s }: { s: Pick<WbSuggestion, "units" | "settles"
         many ? "bg-accent text-white" : "border border-line-2 text-ink-2"
       }`}
     >
-      <span className="num">{n(s.units)}</span> {s.units === 1 ? "request" : "requests"} · settles{" "}
-      <span className="num">{n(s.settles.length)}</span> {s.settles.length === 1 ? "case" : "cases"}
+      <span className="num">{n(s.units)}</span> {s.units === 1 ? "request" : "requests"} ·{" "}
+      {s.settles.length ? (
+        <>
+          settles <span className="num">{n(s.settles.length)}</span> {s.settles.length === 1 ? "case" : "cases"}
+        </>
+      ) : (
+        "names who acted"
+      )}
       {many && <span>· several people at once</span>}
     </span>
   );
@@ -137,12 +143,14 @@ function SuggestionCard({
         <div className="min-w-0 flex-1 space-y-3">
           <ExpectedValue s={s} />
           <p className="text-[15px] font-medium leading-snug">{s.purpose}</p>
-          <p className="text-[13px] text-ink-2">
-            <span className="text-muted">
-              Settles <span className="num">{n(s.settles.length)}</span> {s.settles.length === 1 ? "case" : "cases"}:
-            </span>{" "}
-            <CaseNames settles={s.settles} />
-          </p>
+          {s.settles.length > 0 && (
+            <p className="text-[13px] text-ink-2">
+              <span className="text-muted">
+                Settles <span className="num">{n(s.settles.length)}</span> {s.settles.length === 1 ? "case" : "cases"}:
+              </span>{" "}
+              <CaseNames settles={s.settles} />
+            </p>
+          )}
           {s.outcomes.length > 0 && (
             <ul className="space-y-2">
               {s.outcomes.map((o, i) => (

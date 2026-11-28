@@ -16,11 +16,13 @@ export type SuggestionModel = {
   outcomes: { if: string; then: string }[];
   amount: number;
   test_id: string;
+  /** The scheme-first lead a request asks about (its documents name who acted). */
+  lead_id?: string;
 };
 
 export const caseIdOf = (personId: string) => `c-${personId}`;
 
-const WIRES_PER_APPROVER = 3;
+const WIRES_PER_PREPARER = 3;
 const sum = (hits: Hit[]) => hits.reduce((s, h) => s + h.amount, 0);
 
 const unexplained = (run: TestRun) => run.hits.filter((h) => !h.explained && h.actors.length);
@@ -80,7 +82,7 @@ export function buildSuggestions(a: Analysis): SuggestionModel[] {
     });
   }
 
-  // Journal payments: one wire per unlisted payee shows who really got the money. Only each approver's
+  // Journal payments: one wire per unlisted payee shows who really got the money. Only each preparer's
   // largest few payees are worth a request; the rest follow from what those answers show.
   const wires = unexplained(a.run("payee_not_in_master"));
   const payees = new Map<string, Hit[]>();
@@ -90,24 +92,24 @@ export function buildSuggestions(a: Analysis): SuggestionModel[] {
       [...payees]
         .filter(([, hits]) => hits.some((h) => h.actors.includes(p)))
         .sort((x, y) => sum(y[1]) - sum(x[1]))
-        .slice(0, WIRES_PER_APPROVER)
+        .slice(0, WIRES_PER_PREPARER)
         .map(([payee]) => payee),
     ),
   );
   for (const [payee, hits] of payees) {
     if (!worth.has(payee)) continue;
     const best = top(hits)!;
-    const approvers = actorsOf(hits);
+    const preparers = actorsOf(hits);
     out.push({
       suggestion_id: `s-wire-${payee.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
       label: "Request wire details",
       purpose: `See who received the ${n(hits.length)} ${plural(hits.length, "wire")} to ${payee} (${usd(sum(hits))}): beneficiary name, bank account and any contract.`,
       tx_ids: best.tx_ids,
-      settles: approvers.map(caseIdOf),
+      settles: preparers.map(caseIdOf),
       outcomes: [
         {
           if: "The account belongs to an employee or their relative",
-          then: `${approvers.map(name).join(", ")}: Proven`,
+          then: `${preparers.map(name).join(", ")}: Proven`,
         },
         { if: "A real supplier with a contract", then: `explains the ${payee} wires; other payees stay open` },
       ],
@@ -117,15 +119,6 @@ export function buildSuggestions(a: Analysis): SuggestionModel[] {
   }
 
   out.push(
-    ...perActor(a.run("duplicate_invoice"), (p, h, all) => ({
-      label: "Request both invoices",
-      purpose: `Compare the two ${String(h.meta.supplier)} invoices for ${usd(h.amount)} that ${name(p)} keyed: dates, delivery and bank account (${n(all.length)} such pairs in total).`,
-      tx_ids: h.tx_ids,
-      outcomes: [
-        { if: "Two invoices for one delivery", then: `${name(p)}: Proven, ${usd(sum(all))} paid twice` },
-        { if: "Two real deliveries", then: `this pair explained; ${n(all.length - 1)} other pairs stay open` },
-      ],
-    })),
     ...perActor(a.run("self_approval"), (p, h) => ({
       label: "Request approval trail",
       purpose: `See who signed off ${h.tx_ids[0]} (${usd(h.amount)}) that ${name(p)} prepared and approved, and any delegation on file.`,
@@ -164,7 +157,33 @@ export function buildSuggestions(a: Analysis): SuggestionModel[] {
     })),
   );
 
+  // Schemes on a supplier or employee record: who acted is not in the ledger. One request for the entry whose
+  // documents name them; the person they name becomes a case.
+  const behind = new Map<string, number>();
+  for (const run of a.runs)
+    for (const h of run.hits)
+      if (h.meta.lead_id) behind.set(String(h.meta.lead_id), (behind.get(String(h.meta.lead_id)) ?? 0) + h.amount);
+  for (const l of a.leads) {
+    const first = l.candidate_tx.find((c) => c.names_actor) ?? l.candidate_tx[0];
+    if (l.person_id || !l.subject || !first || l.status === "cleared") continue;
+    out.push({
+      suggestion_id: `s-subject-${l.lead_id}`,
+      label: "Find who acted",
+      purpose: `${l.subject.label}: ${first.reason}`,
+      tx_ids: [first.tx_id],
+      settles: [],
+      outcomes: [
+        { if: "A document names who acted", then: "they become a case on this scheme's entries" },
+        { if: "The documents show an ordinary transaction", then: `${l.subject.label} is cleared` },
+      ],
+      amount: behind.get(l.lead_id) ?? 0,
+      test_id: `det_${l.signals[0]?.detector_id ?? "lead"}`,
+      lead_id: l.lead_id,
+    });
+  }
+
+  // A scheme request names one person, like a request on one case; ties go to the money behind it.
   return out
-    .sort((x, y) => y.settles.length - x.settles.length || y.amount - x.amount)
+    .sort((x, y) => Math.max(y.settles.length, 1) - Math.max(x.settles.length, 1) || y.amount - x.amount)
     .map((s) => ({ ...s, tx_ids: [...new Set(s.tx_ids)] }));
 }
