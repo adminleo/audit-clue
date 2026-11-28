@@ -68,7 +68,7 @@ export type EvalInput = {
   cloud: Evaluation["cloud"];
 };
 
-/** "Clara N. Merwell" → "clara n merwell"; accents and punctuation dropped. */
+/** "Jordan A. Example" → "jordan a example"; accents and punctuation dropped. */
 const norm = (s: string) =>
   s
     .normalize("NFKD")
@@ -76,7 +76,7 @@ const norm = (s: string) =>
     .toLowerCase()
     .replace(/[^a-z]+/g, " ")
     .trim();
-/** The same without middle initials, for "Clara Merwell" vs "Clara N. Merwell". */
+/** The same without middle initials, for "Jordan Example" vs "Jordan A. Example". */
 const loose = (s: string) =>
   norm(s)
     .split(" ")
