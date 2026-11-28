@@ -655,12 +655,13 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
   }, [prev, next, navigate]);
 
   return (
+    // The white header reaches up behind the floating nav pill (Shell's 74px band), so the pill sits inside it.
     <div
-      className={`flex min-h-0 flex-1 flex-col ${dir === "next" ? "wb-page-next" : dir === "prev" ? "wb-page-prev" : ""}`}
+      className={`-mt-[74px] flex min-h-0 flex-1 flex-col ${dir === "next" ? "wb-page-next" : dir === "prev" ? "wb-page-prev" : ""}`}
     >
       <nav
         aria-label="Breadcrumb"
-        className="flex items-center gap-2 border-b border-line bg-panel px-4 py-2.5 text-[14px] md:gap-3 md:px-8"
+        className="flex items-center gap-2 border-b border-line bg-panel px-4 pb-2.5 pt-[74px] text-[14px] md:gap-3 md:px-8"
       >
         <Link
           to="/app/cases"
