@@ -193,6 +193,53 @@ export const AccusationDraft = z.object({
   created_at: timestamp().default(now),
 });
 
+/** Exact organizer-facing fields. Local validation returns only these fields for human review. */
+export const SubmissionPayload = z.strictObject({
+  name: z.string().trim().min(1),
+  employee_id: z.string().trim().min(1),
+  transaction_ids: z.array(TxId).min(1).max(100),
+  document_ids: z.array(z.string().min(1)).min(1).max(20),
+  reasoning: z.string().trim().min(50).max(4000),
+});
+export const PayloadValidation = z.object({
+  valid: z.boolean(),
+  issues: z.array(z.string()),
+  payload: SubmissionPayload.nullable(),
+});
+/** Proof check of a draft against received documents (apps/server/src/evidence/proof.ts). */
+export const ProofVerdict = z.object({
+  person_id: z.string(),
+  verdict: z.enum(["proven", "strong", "insufficient"]),
+  checks: z.array(z.object({ id: z.string(), ok: z.boolean(), detail: z.string(), evidence_ids: z.array(z.string()) })),
+  missing: z.array(z.string()),
+});
+/** A human releases a draft below "proven": the reason goes to the audit trail. */
+export const ProofOverride = z.strictObject({
+  verdict: z.enum(["strong", "insufficient"]),
+  reason: z.string().trim().min(20).max(1000),
+});
+const ReviewParty = z.object({ person_id: z.string().nullable(), name: z.string() });
+export const ExpenseReview = z.object({
+  tx_id: TxId,
+  claim_number: z.string(),
+  claimant: ReviewParty.extend({ person_id: z.string() }),
+  approver: ReviewParty,
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  claim_quote: z.string(),
+  receipt_quote: z.string(),
+  claimed: z.number(),
+  receipted: z.number(),
+  difference: z.number(),
+  claim_doc_id: z.string(),
+  receipt_doc_id: z.string(),
+  draft: AccusationDraft,
+});
+export type ExpenseReview = z.infer<typeof ExpenseReview>;
+export type SubmissionPayload = z.infer<typeof SubmissionPayload>;
+export type PayloadValidation = z.infer<typeof PayloadValidation>;
+export type ProofVerdict = z.infer<typeof ProofVerdict>;
+export type ProofOverride = z.infer<typeof ProofOverride>;
+
 /** One Gemini call, written to the ClickHouse trail table llm_calls. */
 export const LlmCall = z.object({
   call_id: z.string(),
@@ -288,8 +335,9 @@ export const PlannerNext = z.object({
   units: z.int(),
 });
 
+export const PLANNER_BATCH_LIMIT = 3;
 export const PbcRequestBody = z.object({
-  tx_ids: z.array(TxId).min(1),
+  tx_ids: z.array(TxId).min(1).max(PLANNER_BATCH_LIMIT),
   reason: z.string().min(10),
   lead_id: z.string().nullable().default(null),
 });

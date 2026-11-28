@@ -255,11 +255,34 @@ export const baselineV0Investigator: Investigator = {
   },
 };
 
-/** Converts documentary evidence + leads into accusations only when supporting proof exists and nothing refutes. */
+const DECISIVE_INVARIANT_FIELDS = new Set([
+  "change_history.forged_approval",
+  "payee_setup.keyed_address",
+  "account_holder.holder_address",
+  "claim_form.line",
+  "change_history.record_created",
+  "change_history.bank_change",
+  "change_history.release_hold",
+  "bank_change_history.payroll_bank_change",
+  "personnel.hr_actions_none",
+  "registry.owner",
+  "registry.officer",
+]);
+
+/** Converts documentary evidence + leads into accusations only when strong proof exists and nothing refutes. */
 export function buildAccusationsFromEvidence(leads: CandidateLead[], evidence: EvidenceItem[]): ProposedAccusation[] {
+  // Ghost-employee records created without HR authorization are instruments, not perpetrators.
+  const ghostTargetIds = new Set<string>();
+  for (const item of evidence) {
+    if (item.field === "change_history.record_created" && item.stance === "supports") {
+      const target = item.extracted_value?.match(/\b(p-\d{5})\b/)?.[1];
+      if (target && target !== item.person_id) ghostTargetIds.add(target);
+    }
+  }
+
   const byPerson = new Map<string, EvidenceItem[]>();
   for (const item of evidence) {
-    if (!item.person_id) continue;
+    if (!item.person_id || ghostTargetIds.has(item.person_id)) continue;
     byPerson.set(item.person_id, [...(byPerson.get(item.person_id) ?? []), item]);
   }
   const leadByPerson = new Map<string, CandidateLead>();
@@ -267,19 +290,21 @@ export function buildAccusationsFromEvidence(leads: CandidateLead[], evidence: E
 
   const out: ProposedAccusation[] = [];
   for (const [personId, items] of byPerson) {
-    const supports = items.filter((i) => i.stance === "supports");
+    const strongSupports = items.filter((i) => i.stance === "supports" && i.confidence >= 1);
     const refutes = items.filter((i) => i.stance === "refutes");
-    if (supports.length === 0 || refutes.length > 0) continue;
-    const txIds = [...new Set(supports.map((i) => i.tx_id).filter((x): x is string => Boolean(x)))];
+    if (strongSupports.length === 0 || refutes.length > 0) continue;
+    const hasDecisive = strongSupports.some((i) => DECISIVE_INVARIANT_FIELDS.has(i.field));
+    if (!hasDecisive && strongSupports.length < 2) continue;
+    const txIds = [...new Set(strongSupports.map((i) => i.tx_id).filter((x): x is string => Boolean(x)))];
     const fallbackTxs = leadByPerson.get(personId)?.candidateTxIds ?? [];
     const citedTxs = txIds.length ? txIds : fallbackTxs.slice(0, 1);
     if (!citedTxs.length) continue;
-    const docIds = [...new Set(supports.map((i) => i.document_id).filter((x): x is string => Boolean(x)))];
+    const docIds = [...new Set(strongSupports.map((i) => i.document_id).filter((x): x is string => Boolean(x)))];
     out.push({
       personId,
       txIds: citedTxs,
       documentIds: docIds,
-      reason: supports.map((s) => `${s.field}: ${s.compared_to?.value ?? s.quote}`).join("; "),
+      reason: strongSupports.map((s) => `${s.field}: ${s.compared_to?.value ?? s.quote}`).join("; "),
     });
   }
   return out;

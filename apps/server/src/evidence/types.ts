@@ -53,6 +53,7 @@ export type DocKind =
   | "personnel_file"
   | "change_history"
   | "vendor_change_history"
+  | "bank_change_history"
   | "claim_form"
   | "expense_receipt"
   | "contract_file"

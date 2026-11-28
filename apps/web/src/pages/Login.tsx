@@ -1,5 +1,5 @@
 import { type FormEvent, useCallback, useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { Link, useLocation, useNavigate } from "react-router";
 import { browserSupportsWebAuthn, startAuthentication } from "@simplewebauthn/browser";
 import {
   type LoginResponse as Challenge,
@@ -25,6 +25,12 @@ const post = (body: unknown): RequestInit => ({
 
 export function Login() {
   const navigate = useNavigate();
+  const destination = useLocation().state?.returnTo;
+  const approved = useCallback(() => {
+    const path =
+      typeof destination === "string" && /^\/(?:app|admin)(?:\/|\?|$)/.test(destination) ? destination : "/app";
+    void navigate(path, { replace: true });
+  }, [destination, navigate]);
   const [step, setStep] = useState<Step>({ kind: "password" });
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -55,7 +61,7 @@ export function Login() {
       const response = await startAuthentication({ optionsJSON: options as never });
       const r = await api("/api/auth/passkey/login", PasskeyLoginResponse, post({ ticket, response }));
       if (r.challenge) setStep({ kind: "factor", challenge: r.challenge });
-      else void navigate("/app", { replace: true });
+      else approved();
     } catch (err) {
       const e = err as Error;
       setError(e.name === "NotAllowedError" ? "Passkey cancelled." : e.message);
@@ -64,7 +70,6 @@ export function Login() {
     }
   }
 
-  const approved = useCallback(() => void navigate("/app", { replace: true }), [navigate]);
   const restart = useCallback((message: string) => {
     setStep({ kind: "password" });
     setError(message);

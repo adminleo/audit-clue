@@ -6,7 +6,7 @@ import { EvidenceItem, GraphEdge } from "@audit-clue/contracts";
 import { loadConfig } from "../config.ts";
 import type { Db } from "../db.ts";
 import { PbcClient } from "../pbc/client.ts";
-import { buildEvidence, type InvoicePayment, normAddr, normName } from "./build.ts";
+import { buildEvidence, type InvariantSwitches, type InvoicePayment, normAddr, normName } from "./build.ts";
 import { readBundle, readReceived } from "./index.ts";
 import { readFacts } from "./facts.ts";
 import { parseFile } from "./parse/index.ts";
@@ -228,6 +228,7 @@ async function runSyntheticBundle(
     persons: [] as Array<{ person_id: string; name: string }>,
     suppliers: [] as Array<{ supplier_id: string; name: string }>,
   },
+  invariants?: InvariantSwitches,
 ) {
   const dir = mkdtempSync(join(tmpdir(), "inv-test-"));
   const refs: DocRef[] = files.map((f) => {
@@ -246,7 +247,7 @@ async function runSyntheticBundle(
   });
   const { docs, skipped } = await readBundle(refs, { doclingUrl: null, roots: [dir] });
   expect(skipped).toHaveLength(0);
-  const res = buildEvidence(docs, { dataset: "practice", directory });
+  const res = buildEvidence(docs, { dataset: "practice", directory, invariants });
   for (const item of res.evidence) {
     EvidenceItem.parse(item);
     const doc = docs.find((d) => d.ref.document_id === item.document_id)!;
@@ -732,4 +733,62 @@ test("the parallel reader keeps the path guard: files outside the allowed folder
   expect(refused).toContain("outside the allowed folders");
   const { docs } = await readBundle(fixtureRefs(), { roots: [FIXTURES] });
   expect(docs.length).toBe(fixtureRefs().length);
+});
+
+test("invariant 4b + switches: post-termination payroll bank change triggers supports, contrary active employment refutes, and rules toggle independently", async () => {
+  const postTermFiles = [
+    {
+      id: "D-PF-TERM",
+      filename: "personnel_file-p-00840.html",
+      content: `<!doctype html><html><head><title>Personnel file 840001</title></head><body>
+        <table><tr><th>Employee</th><td>Dana Q. Stone</td></tr>
+        <tr><th>Person ID</th><td>p-00840</td></tr>
+        <tr><th>Leave date</th><td>2025-06-15</td></tr>
+        <tr><th>Payroll account</th><td>ACCT-444400001111</td></tr></table></body></html>`,
+    },
+    {
+      id: "D-BCH-POST",
+      filename: "bank_change_history-p-00840.csv",
+      content: [
+        "Record,Payroll bank detail change history",
+        'Source,"Example Corp"',
+        "Employee number,840001",
+        "Name,Dana Q. Stone",
+        "Person ID,p-00840",
+        "",
+        "Changed on,Old account,New account,Request",
+        "2025-06-20,ACCT-444400001111,ACCT-999988887777,portal edit",
+      ].join("\n"),
+    },
+  ];
+
+  // Enabled → flags post-termination bank change with exact verbatim quote.
+  const on = await runSyntheticBundle(postTermFiles);
+  const flagged = on.evidence.find((e) => e.field === "bank_change_history.payroll_bank_change")!;
+  expect(flagged).toMatchObject({ stance: "supports", person_id: "p-00840", quote: "ACCT-999988887777" });
+  expect(flagged.compared_to?.value).toContain("on/after leave date 2025-06-15");
+
+  // Switched OFF independently → stays neutral while preserving extracted quote.
+  const off = await runSyntheticBundle(postTermFiles, undefined, { payrollAuthAndBankChanges: false });
+  expect(off.evidence.find((e) => e.field === "bank_change_history.payroll_bank_change")?.stance).toBe("neutral");
+
+  // Pre-leave bank change preserves contrary `refutes` evidence.
+  const active = await runSyntheticBundle([
+    postTermFiles[0]!,
+    {
+      id: "D-BCH-PRE",
+      filename: "bank_change_history-p-00840.csv",
+      content: [
+        "Record,Payroll bank detail change history",
+        'Source,"Example Corp"',
+        "Employee number,840001",
+        "Name,Dana Q. Stone",
+        "Person ID,p-00840",
+        "",
+        "Changed on,Old account,New account,Request",
+        "2025-04-10,ACCT-444400001111,ACCT-555511112222,signed form",
+      ].join("\n"),
+    },
+  ]);
+  expect(active.evidence.find((e) => e.field === "bank_change_history.payroll_bank_change")?.stance).toBe("refutes");
 });

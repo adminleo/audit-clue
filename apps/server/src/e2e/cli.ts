@@ -6,13 +6,12 @@
  * Never spends units: on `practice` / `final` it only reads documents already received. Requests are made only
  * for `local-<name>` datasets, whose documents come from `data/<dataset>/pbc/` and never touch the API.
  */
-import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { verifyTrail, trailPath } from "../audit/trail.ts";
 import { loadConfig } from "../config.ts";
 import { openDb } from "../db.ts";
-import { runDetectors } from "../detectors/v0.ts";
+import { ensureDetectorLeads } from "../detectors/run.ts";
 import { goldenDir, replayGolden } from "../evidence/golden.ts";
 import { readReceived } from "../evidence/index.ts";
 import { buildFromFreeData } from "../graph/store.ts";
@@ -54,12 +53,7 @@ await step(
 
 const leads = await step(
   "detect",
-  async () => {
-    const found = await runDetectors(cfg.dataset, db);
-    mkdirSync(cfg.stateDir, { recursive: true });
-    writeFileSync(join(cfg.stateDir, "leads.json"), JSON.stringify(found, null, 2) + "\n");
-    return found;
-  },
+  async () => (await ensureDetectorLeads(cfg, db, true)) ?? [],
   (l) => `${l.length} leads for ${new Set(l.map((x) => x.person_id)).size} people → state/${cfg.dataset}/leads.json`,
 );
 

@@ -1,6 +1,6 @@
 /** The logged-in user for the workbench. Unauthenticated visitors are sent to /login. */
 import { createContext, type ReactNode, useContext, useEffect, useState } from "react";
-import { useNavigate } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 import { type User, UserResponse } from "@audit-clue/contracts";
 import { api } from "./api.ts";
 
@@ -14,14 +14,23 @@ export function useSession() {
 
 export function RequireSession({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
+  const { pathname, search } = useLocation();
   const [user, setUser] = useState<User | null>(null);
 
   useEffect(() => {
+    let live = true;
     api("/api/me", UserResponse).then(
-      (r) => setUser(r.user),
-      () => navigate("/login", { replace: true }),
+      (r) => {
+        if (live) setUser(r.user);
+      },
+      () => {
+        if (live) void navigate("/login", { replace: true, state: { returnTo: pathname + search } });
+      },
     );
-  }, [navigate]);
+    return () => {
+      live = false;
+    };
+  }, [navigate, pathname, search]);
 
   async function logout() {
     await fetch("/api/auth/logout", { method: "POST" }).catch(() => undefined);

@@ -41,7 +41,7 @@ Details: [PARTNERS.md](PARTNERS.md).
 
 ## Setup
 
-Requires [Bun](https://bun.sh) ≥ 1.3 and Node.js ≥ 22 (for the `vp` toolchain).
+Requires [Bun](https://bun.sh) ≥ 1.3, Node.js ≥ 22 for the `vp` toolchain, and `unzip` for ingesting company records. On Windows, run the server and its native chDB dependency in WSL2 Linux.
 
 ```bash
 git clone https://github.com/adminleo/audit-clue.git && cd audit-clue
@@ -53,6 +53,19 @@ bun run dev                      # API http://localhost:8787 + web http://localh
 ```
 
 The first start downloads the free data (no token needed) into `data/{dataset}/raw/` and loads it into chDB. `bun run ingest` reloads it (stop the server first). Production: `bun run build && bun run start` serves API and web on :8787.
+
+### Rehearse an investigation
+
+1. Set `AUDIT_CLUE_DATASET=practice`, `AUDIT_CLUE_DRY_RUN=1`, `AUDIT_CLUE_ENV=local`, and `VONAGE_MODE=mock` in the local environment. Run `bun run user:dev-admin` for the development login. Its password is in `state/DEV-CREDENTIALS.txt` and the local login code appears in the server console.
+2. If your team has a saved PBC cache with `tx/` and `docs/` folders, run `bun apps/server/src/review/import.ts <cache-directory>` from the repo root. The importer records the original grants and documents locally. See the [review reader](apps/server/src/review/README.md).
+3. Start the app, sign in, and open **Evidence reviews**. Select a comparison, open each original, check the claimant and approver, then validate the draft. Remove a required citation to see the reviewer feedback. Validation displays the payload locally.
+4. Open **Request planner** to inspect the next evidence question and its unit cost. Search the cached entries to reopen the paperwork. The lead board loads the free-data detectors on first use. See the [detector guide](apps/server/src/detectors/README.md).
+
+### Final on Sunday, 29 November 2026
+
+At 09:00 Berlin time, select the Final dataset and confirm the free ledger and company policies have loaded. Prioritize open questions that one entry could settle for multiple people. Record the source of each amount and any plausible innocent explanation. Keep Practice and Final grants in their own dataset.
+
+Use 13:30 as the team's internal review target. A second reviewer should open the cited entries and original documents, check which action each person took, and resolve missing citations. The designated human releases the reviewed accusations through the organizer's API, checks the standing list and completes the event opt-in by 14:00. For the 15:30 finalist demos, select one Final case with a live evidence question and a traceable source. [Cortea brief](https://audit-clue.exe.xyz/) · [Event schedule](https://luma.com/bbh)
 
 ## Run the whole pipeline, or bring your own company
 
