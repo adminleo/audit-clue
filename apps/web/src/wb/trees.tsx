@@ -49,7 +49,7 @@ export function CaseTree({
   proof: ProofVerdict;
   docNames: Record<string, string>;
 }) {
-  const { open } = useDrawer();
+  const { open, docked } = useDrawer();
   const around = useWb(`/api/wb/people/${encodeURIComponent(personId)}/around`, WbAround);
   const tests = useWb("/api/wb/tests", Tests);
   const next = useNextRequest().get(`c-${personId}`);
@@ -60,7 +60,7 @@ export function CaseTree({
       label,
       status,
       onSelect: (from) => {
-        launchFlight(from);
+        launchFlight(from, { instant: docked });
         open(id);
       },
     });
@@ -119,7 +119,7 @@ export function CaseTree({
       status: proof.verdict === "proven" ? "proven" : "missing",
       children: kids,
     };
-  }, [proof, docNames, around.data, tests.data, next, personId, open]);
+  }, [proof, docNames, around.data, tests.data, next, personId, open, docked]);
 
   return (
     <div className="mt-4">

@@ -4,6 +4,8 @@
  * in the document, else the highlighted row), while the source lands as a sheet laid on the desk (`wb-paper-land`).
  * The three marks then stay tied to what they mark: they move when either side scrolls and hide while their end is
  * scrolled out of view, until the source is closed or another one opens. With reduced motion none of it is drawn.
+ * Beside the docked panel (the case page) the flight is `instant`: the source shows at once and the pen draws over it,
+ * every time, so clicking from chip to chip is never held up; a new flight always clears the last one's marks.
  */
 
 // Fast enough for something opened all day (Emil Kowalski's rule of thumb: UI motion under 300 ms per step): the
@@ -16,13 +18,15 @@ const SAFETY_MS = 2400;
 const FRESH_MS = 900;
 const SVG = "http://www.w3.org/2000/svg";
 
-let launched: { el: Element; rect: DOMRect; at: number } | null = null;
+let launched: { el: Element; rect: DOMRect; at: number; instant: boolean } | null = null;
+/** The flight on screen now: only one at a time, so rapid clicks never stack loops. */
+let current: (() => void) | null = null;
 /** Sources whose flight has landed in this page session. */
 const flown = new Set<string>();
 
 /** Called by the element that opens a source, just before it opens. */
-export function launchFlight(from: Element) {
-  launched = { el: from, rect: from.getBoundingClientRect(), at: performance.now() };
+export function launchFlight(from: Element, { instant = false }: { instant?: boolean } = {}) {
+  launched = { el: from, rect: from.getBoundingClientRect(), at: performance.now(), instant };
 }
 
 const reduced = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
@@ -193,9 +197,11 @@ export function land(target: HTMLElement, source?: string): () => void {
   // The launch is used up only by a flight that lands: an effect run twice (React's dev check) or cancelled early
   // flies again instead of losing it.
   const from = launched;
-  if (!from || performance.now() - from.at > FRESH_MS || reduced() || (source && flown.has(source))) return () => {};
+  if (!from || performance.now() - from.at > FRESH_MS || reduced() || (!from.instant && source && flown.has(source)))
+    return () => {};
+  current?.();
 
-  target.classList.add("wb-paper-wait");
+  if (!from.instant) target.classList.add("wb-paper-wait");
   const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#2547d0";
   const pen = {
     fill: "none",
@@ -277,8 +283,10 @@ export function land(target: HTMLElement, source?: string): () => void {
       const tr = target.getBoundingClientRect();
       target.style.setProperty("--land-x", `${b.x - tr.left}px`);
       target.style.setProperty("--land-y", `${Math.max(0, b.y - tr.top)}px`);
-      target.classList.remove("wb-paper-wait");
-      target.classList.add("wb-paper-land");
+      if (!from.instant) {
+        target.classList.remove("wb-paper-wait");
+        target.classList.add("wb-paper-land");
+      }
     }
     if (lineAt === null || lt < LINE_MS + LOOP_MS) {
       raf = requestAnimationFrame(frame);
@@ -312,7 +320,9 @@ export function land(target: HTMLElement, source?: string): () => void {
     window.removeEventListener("resize", follow);
     svg.remove();
     target.classList.remove("wb-paper-wait");
+    if (current === finish) current = null;
   };
+  current = finish;
 
   raf = requestAnimationFrame(frame);
   // Frames can be paused (a hidden tab): the source never stays hidden waiting for the pen.
