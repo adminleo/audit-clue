@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { PracticeResultsResponse } from "@audit-clue/contracts";
 import { PracticeEvaluation } from "./PracticeEvaluation.tsx";
+import { WbDataProvider } from "./data.tsx";
 
 const people = ["p-1", "p-2", "p-3"].map((person_id) => ({
   person_id,
@@ -14,10 +15,17 @@ const people = ["p-1", "p-2", "p-3"].map((person_id) => ({
 }));
 const evaluated_at = "2026-05-01T12:00:00.000Z";
 const render = (result?: PracticeResultsResponse, error?: string) =>
-  renderToStaticMarkup(<PracticeEvaluation result={result} error={error} />);
+  renderToStaticMarkup(
+    <WbDataProvider>
+      <PracticeEvaluation result={result} error={error} />
+    </WbDataProvider>,
+  );
 
 test("Practice computes missed, precision and recall from current documentary proof", () => {
   const html = render({ people, proof: { proven_right: 2, proven_total: 4, proven_wrong: 2, evaluated_at } });
+  expect(html).toContain("Practice evaluation</h2>");
+  expect(html).toContain("Re-evaluate Practice</button>");
+  expect(html).not.toMatch(/<button[^>]+ disabled=/);
   for (const [name, value] of [
     ["Culprits proven", "2 of 3"],
     ["Missed", "1"],
@@ -43,6 +51,7 @@ test("unavailable references, missing proof and failed loads do not look like ze
     expect(html).not.toContain("0%");
   }
   expect(render(null)).toContain("unavailable");
+  expect(render(null)).toMatch(/<button[^>]+ disabled=/);
   expect(render({ people })).toContain("proof scores are unavailable");
   expect(render(undefined, "Could not read test ledger")).toContain("Could not read test ledger");
 });

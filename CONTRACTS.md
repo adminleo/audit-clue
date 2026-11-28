@@ -106,7 +106,7 @@ Graph: `nodes:[{id, type:"person"|"supplier"|"customer"|"entry"|"document"|"bank
 
 ### Analyst and Admin evaluation
 
-`GET /api/wb/practice-results` returns checker-confirmed people for the matching Practice ledger. Its optional `proof` contains current proof totals and the time of comparison. An unavailable reference yields no score.
+`GET /api/wb/practice-results` returns checker-confirmed people for the matching Practice ledger. Its optional `proof` contains current proof totals and the time of comparison. `POST /api/wb/practice-results` reruns the local investigation and compares the refreshed evidence with that reference. An unavailable reference yields no score.
 `GET /api/benchmarks/synthetic/:id` reads the latest completed report or evaluates the published seed on first use. `POST` on the same route evaluates it again. New reports include an ISO `evaluated_at` completion time.
 `GET /api/admin/evaluation?fresh=1&rescan=1` also rescores all six published synthetic datasets. The `synthetic` array contains each completed dataset, its metrics and its completion time. Ordinary Admin reads return the available summaries.
 

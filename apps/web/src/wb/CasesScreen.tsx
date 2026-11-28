@@ -2,7 +2,7 @@
  * Cases: an overview of every case (↑ ↓, Enter), and one page per case with breadcrumbs, back, previous and next,
  * the case file and its evidence docked next to it (← → move between cases, Backspace goes back).
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { z } from "zod";
 import { AnimatePresence, motion } from "motion/react";
@@ -21,13 +21,13 @@ import { useWb } from "./data.tsx";
 import { DrawerContent, useDrawer } from "./drawer.tsx";
 import { AuditReplay } from "./replay.tsx";
 import { AccusationsLine, CaseAccusation, useAccusationStates } from "./CaseAccusation.tsx";
+import { caseShown, leaveCase } from "./morph.ts";
 import { AnalystDatasets } from "./AnalystDatasets.tsx";
 import { PracticeEvaluation } from "./PracticeEvaluation.tsx";
 import { analystPeople, type AnalystPerson } from "./analyst-people.ts";
 import { AnalystColumnLabels, AnalystPersonRow } from "./AnalystPersonRow.tsx";
 import { n } from "./format.ts";
 import { TagLegend } from "./tags.tsx";
-import { ScanButton } from "./scan.tsx";
 import { Btn, ErrorLine, PageWorking, useWide } from "./ui.tsx";
 
 const Cards = z.array(WbCaseCardSchema);
@@ -97,17 +97,7 @@ function CasesOverview({ dataset }: { dataset?: string }) {
   );
   return (
     <>
-      {isPractice && (
-        <section aria-labelledby="practice-evaluation" className="mb-7">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 id="practice-evaluation" className="text-[22px] font-semibold tracking-[-0.02em]">
-              Practice evaluation
-            </h2>
-            <ScanButton label="Re-evaluate Practice" />
-          </div>
-          <PracticeEvaluation result={practice.data} error={practice.error} />
-        </section>
-      )}
+      {isPractice && <PracticeEvaluation result={practice.data} error={practice.error} />}
       <section aria-labelledby="investigation-findings">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
@@ -144,7 +134,6 @@ function CasesOverview({ dataset }: { dataset?: string }) {
               <kbd className={KEY}>Enter</kbd>
               <span>opens</span>
             </p>
-            {!isPractice && <ScanButton />}
           </div>
         </div>
         {cards.error && <ErrorLine error={cards.error} />}
@@ -211,6 +200,13 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
       close();
     };
   }, [setDocked, close]);
+  // A clicked row's card grows into this one, which waits hidden until it lands; leaving to the list hands the card
+  // back to its row (morph.ts). Before paint, so the page never flashes ahead of the card.
+  const cardRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (cardRef.current) caseShown(caseId, cardRef.current);
+    return () => leaveCase(caseId);
+  }, [caseId]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).closest("input, textarea, select, [contenteditable], [role=dialog]")) return;
@@ -223,12 +219,15 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
   }, [prev, next, navigate]);
 
   return (
+    // One big card, 12px in from the window on every side (Shell lowers the pill to sit 12px inside its top edge);
+    // its white header reaches up behind the pill, so the breadcrumb sits 12px under it.
     <div
-      className={`flex min-h-0 flex-1 flex-col ${dir === "next" ? "wb-page-next" : dir === "prev" ? "wb-page-prev" : ""}`}
+      ref={cardRef}
+      className={`mx-3 mb-3 -mt-[62px] flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-line bg-panel ${dir === "next" ? "wb-page-next" : dir === "prev" ? "wb-page-prev" : ""}`}
     >
       <nav
         aria-label="Breadcrumb"
-        className="flex items-center gap-2 border-b border-line bg-panel px-4 py-2.5 text-[14px] md:gap-3 md:px-8"
+        className="flex items-center gap-2 border-b border-line bg-panel px-4 pb-2.5 pt-[74px] text-[14px] md:gap-3 md:px-8"
       >
         <Link
           to="/app/cases"

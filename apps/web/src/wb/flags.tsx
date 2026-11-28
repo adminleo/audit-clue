@@ -1,7 +1,7 @@
 /**
  * Asking for a new red flag in plain words. It is saved for the team (state/{dataset}/proposed_flags.json) and
  * waits for a detector: a developer adds one in apps/server/src/detectors (see its README), and the next
- * "Scan again" shows it as a red flag with its people. Nothing here runs SQL or spends requests.
+ * detector run shows it as a red flag with its people. Nothing here runs SQL or spends requests.
  */
 import { type FormEvent, useState } from "react";
 import { z } from "zod";

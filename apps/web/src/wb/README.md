@@ -5,13 +5,11 @@ Read this before changing anything under `apps/web/src/wb`. Screen-by-screen det
 ## Navigation in one picture
 
 ```
-Header:  [logo] Anron Manufacturing · FY2025   Detected | Chat   Jump to… ⌘K   PRACTICE · dry run   0 of 60 requests   (menu)
+Header:  [logo → Analyst]   PRACTICE · dry run   (profile menu)          Jump to… ⌘K from any screen
 
-Detected ► /app/cases                only the people the evidence points at (2+ warning signs, proof or your call); others behind a link; Scan again (re-reads received documents, reruns every detector, 0 requests)
-   └──► /app/cases/{case_id}         ← Cases / Name · 2 of 22   ‹ Previous  Next ›   Discuss in Chat
-                                     case file (Found by …, Tell me the story, Evidence pack ↓) | evidence docked
-   └──► /app/cases/{case_id}         How the audit was done (animated replay) · evidence beside it · "Ask about it in Chat →"
-Chat ──► /app/chat[?case=…|?flag=…]  full-screen guide: who is flagged and why, one case or one red flag at a time
+Analyst ► /app/cases                 only the people the evidence points at (2+ warning signs, proof or your call); others behind a link
+   └──► /app/cases/{case_id}         ← Analyst / Name · 2 of 22   ‹ Previous  Next ›
+                                     How the audit was done (replayed once per session) · second opinion · case file | evidence docked
 Menu ──► intake · rules · requests · report (accusations) · graph · account · admin · log out
 ```
 
@@ -51,28 +49,28 @@ Open **Admin → Evaluation** to see the same category colours on the challenge 
 
 | File                                                                                  | What                                                                                                                                |
 | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `Shell.tsx`                                                                           | Header (three tabs, dataset badge, requests pill, user menu), providers, floating drawer, toast.                                    |
+| `Shell.tsx`                                                                           | Header pill (logo, dataset badge, profile menu), providers, floating drawer, toast.                                                 |
 | `CasesScreen.tsx`                                                                     | `/app/cases` overview and `/app/cases/:id` case page (breadcrumbs, previous/next, case file, docked evidence, Found by, Your call). |
 | ~~`ChatScreen.tsx`~~ (removed)                                                        | `/app/chat`: the guide. Case intros, story, Gemini questions. Explains and navigates only.                                          |
 | `guide.tsx`                                                                           | Shared: `storySteps()`, `StoryView` (story in the case page), `caseEvidencePack()` + `download()`, `sourceOf()`.                    |
-| `drawer.tsx`                                                                          | Evidence drawer: `open(source_id)`, docked or floating, "How this was computed".                                                    |
+| `morph.ts`                                                                            | The Analyst row ⇄ case card transition (a white ghost card carries the shape across; clicks only).                                  |
+| `drawer.tsx`                                                                          | Evidence drawer: `open(source_id)`, docked or floating; shows the original, the key rows or the passage.                            |
 | `data.tsx`                                                                            | `useWb` (GET, refetch on every decision), `useDecide` / `useUndo` (logged decisions with undo toast).                               |
 | `ui.tsx`, `format.ts`                                                                 | Labels (`STATE_LABEL`, `STRENGTH_LABEL`), chips, buttons, dialogs, number formats.                                                  |
 | `IntakeScreen`, `RulesScreen`, `RequestsScreen`, `AccusationsScreen` (Report removed) | Workflow screens behind the user menu.                                                                                              |
 
 ## Rules (keep them)
 
-1. **The auditor decides.** The AI places cases as Lead / Investigating (dashed); Supported, Concluded and Cleared come from logged auditor decisions (solid, who and when on hover). Chat and the story never decide or send.
-2. **Every claim opens its source.** Numbers and chips call `drawer.open(source_id)`; the drawer shows the rows or passage and how it was computed.
-3. **Evidence never covers the work.** Cases and Chat dock it as a column; leaving a page closes it.
+1. **The auditor decides.** The AI places cases as Lead / Investigating (dashed); Supported, Concluded and Cleared come from logged auditor decisions (solid, who and when on hover). The story and the second opinion never decide or send.
+2. **Every claim opens its source.** Numbers and chips call `drawer.open(source_id)`; the drawer shows the rows or passage behind it.
+3. **Evidence never covers the work.** The case page docks it as a column; leaving a page closes it.
 4. **Plain words.** Red flags, "Lines that trip it", "Money not explained", "Investigate these people", "Not a problem…", "N of 60 requests". Never "units", "tests", "exceptions" in the UI.
 5. **Practice vs Final is unmistakable.** The badge is red on the Final, on every screen.
-6. **Gemini words, sources prove.** Answers come from `/api/llm/ask`; only sentences with a verified source are shown, tagged "Worded by Gemini".
 
 ## Motion and phones
 
 - **Motion** (`../motion.tsx`, the Motion library; rules in PAGES.md, "Visual and interaction rules"): screen changes are instant; the clicked Previous/Next slides the case page sideways (`.wb-page-next` / `.wb-page-prev`, direction in the navigation state; the arrow keys change cases instantly). Tab indicators slide (`TabIndicator`), content that opens below something grows its height (`Reveal`), list rows glide when the list changes (`layout`) and fold away when removed (`rowExit`), and overlays leave the way they came. A thin bar under the header runs while any `/api/wb/*` read is in flight (`useLoading()` in `data.tsx`), shown after 150 ms so quick loads never flash it. Reduced motion (system setting) removes movement and keeps fades.
-- **Phones and tablets** (< 1024 px, `useWide()` in `ui.tsx`): evidence opens as a bottom sheet instead of a docked column and does not open by itself; the header shows the logo, the three tabs, "0/60" and the menu (the grey PRACTICE badge hides on phones, the red FINAL badge never does); case rows, the case file, Red flags and Chat stack into one column. Workflow screens in the menu get the padding pass only (wide tables scroll sideways).
+- **Phones and tablets** (< 1024 px, `useWide()` in `ui.tsx`): evidence opens as a bottom sheet instead of a docked column and does not open by itself; the header pill shows the logo, the dataset badge and the profile menu; case rows and the case file stack into one column. Workflow screens in the menu get the padding pass only (wide tables scroll sideways).
 
 ## Run it locally next to another checkout
 

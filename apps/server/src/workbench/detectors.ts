@@ -2,7 +2,7 @@
  * Every detector's findings as red flags. Detectors (`apps/server/src/detectors`, whoever wrote them) write their
  * leads to state/{dataset}/leads.json; each detector becomes one red flag here, each lead's entries its hits, the
  * lead's person the actor. Detectors the workbench already runs as its own test are left out, so nothing shows
- * twice. A new detector shows up on the next scan without touching the workbench.
+ * twice. A new detector shows up on the next detector run (`bun run detect`) without touching the workbench.
  */
 import type { Lead } from "@audit-clue/contracts";
 import type { Facts } from "./facts.ts";
