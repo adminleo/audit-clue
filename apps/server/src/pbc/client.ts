@@ -7,11 +7,12 @@
  * time (≤1 per second, SCOPE §3), so budget and repeat checks never race.
  */
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import type { z } from "zod";
-import { PbcLogEntry, type Unavailable } from "@audit-clue/contracts";
+import { PbcLogEntry, TxId, type Unavailable } from "@audit-clue/contracts";
 import { appendTrail, trailPath } from "../audit/trail.ts";
 import type { Config } from "../config.ts";
+import { assertSafeId, inside, safeFileName } from "../safe-path.ts";
 
 export const MAX_IDS_PER_REQUEST = 3; // "Three IDs always fit" (SCOPE F13)
 const MIN_REQUEST_GAP_MS = 1000;
@@ -70,7 +71,9 @@ export class PbcClient {
   }
 
   cached(txId: string): PbcResponse | null {
-    const path = join(this.pbcDir, `${txId}.json`);
+    // Only real entry numbers become file names; anything else is simply not cached.
+    if (!TxId.safeParse(txId).success) return null;
+    const path = inside(this.pbcDir, `${txId}.json`);
     return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : null;
   }
 
@@ -173,7 +176,10 @@ export class PbcClient {
     const units = data.metered?.transaction_units || ids.length;
     // Cache the whole response under each ID; per-ID attribution is not given by the server.
     for (const t of ids) {
-      await Bun.write(join(this.pbcDir, `${t}.json`), JSON.stringify({ ...data, _requested_ids: ids }, null, 2));
+      await Bun.write(
+        inside(this.pbcDir, `${TxId.parse(t)}.json`),
+        JSON.stringify({ ...data, _requested_ids: ids }, null, 2),
+      );
     }
     return this.append({
       ...base,
@@ -188,14 +194,26 @@ export class PbcClient {
   }
 
   // ---- documents (downloads are not metered, SCOPE F10) ---------------------
+  /** Cache file for a document. Its ID and name come from the API, so both are checked before they touch the disk. */
   localPath(doc: Pick<PbcDocument, "document_id" | "filename">): string {
-    return join(this.docDir, `${doc.document_id}__${basename(doc.filename)}`);
+    return inside(this.docDir, `${assertSafeId(doc.document_id, "document_id")}__${safeFileName(doc.filename)}`);
+  }
+
+  /** Download URL on the configured host only: the path comes from the API response. */
+  downloadUrl(downloadPath: string): string {
+    const base = new URL(this.cfg.baseUrl);
+    if (!downloadPath.startsWith("/api/") || downloadPath.startsWith("//")) {
+      throw new Error(`unexpected download_path ${JSON.stringify(downloadPath)}`);
+    }
+    const url = new URL(downloadPath, base);
+    if (url.origin !== base.origin) throw new Error("download_path leaves the configured host");
+    return url.href;
   }
 
   async download(doc: PbcDocument): Promise<string> {
     const path = this.localPath(doc);
     if (existsSync(path)) return path;
-    const res = await this.http(`${this.cfg.baseUrl}${doc.download_path}`, { headers: this.headers() });
+    const res = await this.http(this.downloadUrl(doc.download_path), { headers: this.headers() });
     if (!res.ok) throw new Error(`download ${doc.document_id} failed: HTTP ${res.status}`);
     const body = new Uint8Array(await res.arrayBuffer());
     const expected = res.headers.get("X-Content-SHA256");

@@ -1,12 +1,13 @@
 /**
  * Second factor via Vonage Verify v2. One request runs a fallback workflow (default SMS only), e.g.
  * WhatsApp tap-to-approve → SMS code → voice call; each step waits `channel_timeout` seconds before the next.
- * A mock exists for local development only.
+ * Calls go through the official Vonage Node SDK (@vonage/verify2), which signs every request with an application
+ * JWT: a Vonage application ID and its private key. A mock exists for local development only.
  */
-import { createSign, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
+import { randomInt, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
-
-const VERIFY_URL = "https://api.nexmo.com/v2/verify";
+import { Auth } from "@vonage/auth";
+import { Verify2 } from "@vonage/verify2";
 
 /** Workflow channels we send to a phone number (Vonage Verify v2 channel names). */
 export const CHANNELS = ["whatsapp_interactive", "whatsapp", "sms", "voice"] as const;
@@ -35,59 +36,58 @@ export function parseWorkflow(value: string | undefined): Channel[] {
   return steps as Channel[];
 }
 
-const b64url = (s: string | Buffer) => Buffer.from(s).toString("base64url");
-
-/** RS256 application JWT for Vonage APIs (application ID + private key). */
-export function applicationJwt(applicationId: string, privateKey: string, nowS = Math.floor(Date.now() / 1000)) {
-  const head = b64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
-  const body = b64url(JSON.stringify({ application_id: applicationId, iat: nowS, exp: nowS + 300, jti: randomUUID() }));
-  const sig = createSign("RSA-SHA256").update(`${head}.${body}`).sign(privateKey);
-  return `${head}.${body}.${b64url(sig)}`;
+/** The two SDK calls we use; tests pass a fake. */
+export interface VerifyClient {
+  newRequest(params: {
+    brand: string;
+    codeLength: 6;
+    channelTimeout: number;
+    workflow: { channel: Channel; to: string; from?: string }[];
+  }): Promise<{ requestId: string }>;
+  checkCode(requestId: string, code: string): Promise<string>;
 }
-
-type VonageAuth = { basic: { key: string; secret: string } } | { jwt: { applicationId: string; privateKey: string } };
 
 export class VonageVerify implements Verifier {
   readonly mock = false;
   constructor(
-    private readonly auth: VonageAuth,
+    private readonly client: VerifyClient,
     readonly workflow: readonly Channel[] = ["sms"],
     private readonly opts: { brand?: string; channelTimeout?: number; whatsappFrom?: string } = {},
   ) {}
 
-  private header() {
-    if ("jwt" in this.auth) return "Bearer " + applicationJwt(this.auth.jwt.applicationId, this.auth.jwt.privateKey);
-    return "Basic " + Buffer.from(`${this.auth.basic.key}:${this.auth.basic.secret}`).toString("base64");
-  }
-
   async start(phone: string) {
     const to = phone.replace(/^\+/, "");
-    const res = await fetch(VERIFY_URL, {
-      method: "POST",
-      headers: { Authorization: this.header(), "Content-Type": "application/json" },
-      body: JSON.stringify({
+    try {
+      const { requestId } = await this.client.newRequest({
         brand: this.opts.brand ?? "Audit Clue",
-        code_length: 6,
-        channel_timeout: this.opts.channelTimeout ?? 60,
+        codeLength: 6,
+        channelTimeout: this.opts.channelTimeout ?? 60,
         workflow: this.workflow.map((channel) =>
           channel === "whatsapp" && this.opts.whatsappFrom
             ? { channel, to, from: this.opts.whatsappFrom }
             : { channel, to },
         ),
-      }),
-    });
-    if (!res.ok) throw new Error(`verify start failed: HTTP ${res.status}`);
-    return ((await res.json()) as { request_id: string }).request_id;
+      });
+      return requestId;
+    } catch (e) {
+      // SDK errors carry the HTTP response; log the status and Vonage's title only, never request data.
+      throw new Error(`verify start failed: ${describe(e)}`);
+    }
   }
 
   async check(requestId: string, code: string) {
-    const res = await fetch(`${VERIFY_URL}/${encodeURIComponent(requestId)}`, {
-      method: "POST",
-      headers: { Authorization: this.header(), "Content-Type": "application/json" },
-      body: JSON.stringify({ code }),
-    });
-    return res.ok && ((await res.json()) as { status?: string }).status === "completed";
+    try {
+      return (await this.client.checkCode(requestId, code)) === "completed";
+    } catch {
+      // A wrong code, an expired request or too many attempts come back as an HTTP error.
+      return false;
+    }
   }
+}
+
+function describe(e: unknown): string {
+  const r = (e as { response?: { status?: number; statusText?: string } }).response;
+  return r?.status ? `HTTP ${r.status} ${r.statusText ?? ""}`.trim() : ((e as Error).name ?? "error");
 }
 
 /** Local development only: the code goes to the server log, never anywhere else; a tap is simulated by a route. */
@@ -125,13 +125,13 @@ export function verifierFromEnv(env: Record<string, string | undefined> = Bun.en
     channelTimeout: env.VONAGE_CHANNEL_TIMEOUT ? Number(env.VONAGE_CHANNEL_TIMEOUT) : undefined,
     whatsappFrom: env.VONAGE_WHATSAPP_FROM,
   };
-  // Vonage: Basic auth for synchronous calls; asynchronous flows with callbacks (tap-to-approve) use an application JWT.
-  if (env.VONAGE_APPLICATION_ID && env.VONAGE_PRIVATE_KEY_PATH) {
-    const privateKey = readFileSync(env.VONAGE_PRIVATE_KEY_PATH, "utf8");
-    return new VonageVerify({ jwt: { applicationId: env.VONAGE_APPLICATION_ID, privateKey } }, workflow, opts);
-  }
-  if (workflow.includes("whatsapp_interactive"))
-    throw new Error("whatsapp_interactive needs VONAGE_APPLICATION_ID and VONAGE_PRIVATE_KEY_PATH (callbacks)");
-  if (!env.VONAGE_API_KEY || !env.VONAGE_API_SECRET) throw new Error("VONAGE_API_KEY / VONAGE_API_SECRET missing");
-  return new VonageVerify({ basic: { key: env.VONAGE_API_KEY, secret: env.VONAGE_API_SECRET } }, workflow, opts);
+  if (!env.VONAGE_APPLICATION_ID || !env.VONAGE_PRIVATE_KEY_PATH)
+    throw new Error("VONAGE_APPLICATION_ID / VONAGE_PRIVATE_KEY_PATH missing (Verify v2 uses an application JWT)");
+  const auth = new Auth({
+    apiKey: env.VONAGE_API_KEY ?? null,
+    apiSecret: env.VONAGE_API_SECRET ?? null,
+    applicationId: env.VONAGE_APPLICATION_ID,
+    privateKey: readFileSync(env.VONAGE_PRIVATE_KEY_PATH, "utf8"),
+  });
+  return new VonageVerify(new Verify2(auth) as unknown as VerifyClient, workflow, opts);
 }

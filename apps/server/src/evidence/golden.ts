@@ -62,7 +62,7 @@ export async function replayGolden(cfg: Config, db: Db): Promise<GoldenRow[]> {
           ]
         : [];
     });
-    const { docs } = await readBundle(refs);
+    const { docs } = await readBundle(refs, { roots: [docDir] });
     const built = buildEvidence(docs, {
       dataset: cfg.dataset,
       directory,
