@@ -52,3 +52,10 @@ A header on every page shows: dataset badge (PRACTICE grey / FINAL red), dry-run
 - **Reads:** `GET /api/admin/{overview,monthly,people,accounts,funnel}`, `GET /api/admin/records/{table}`.
 - **Shows:** ledger overview figures; leads and units funnel; entries per month stacked by source (after-year-end months shaded); top preparers, top approvers and self-approvers; account debit/credit/net; records tables (staff, suppliers, customers, disclosures, delegations, access rights, authority matrix) with person IDs linked to the case file.
 - **Actions:** isolate one source in the chart; filter accounts and records rows; open a person case file; download the source CSV.
+
+## (h) Figures — `/admin/figures` and `/admin/figures/{figure_id}`
+
+- **Purpose:** turn the dataset into pictures worth showing a judge, drawn by F13 Espresso from requests the server writes from chDB.
+- **Reads:** `GET /api/admin/espresso`, `GET /api/admin/figures/presets`, `GET /api/admin/figures`, `GET /api/admin/figures/{figure_id}`.
+- **Shows:** key status and expiry; ledger figures (entries by source and per month, top preparers, self-approvals, Finance org chart, payment-rights Venn, approval limits, delegations Gantt, disclosures timeline, leads by status, lead lifecycle flowchart, fraud-pattern mind map), each with the exact words sent; a "draw anything" studio (labels, 55 label languages, optional photo); a gallery of every figure. Detail page: the drawing, a drawing↔photo blend when a photo came back, timing and size.
+- **Actions:** draw, redraw, draw all missing; download SVG or photo; edit a free request's words and draw again.

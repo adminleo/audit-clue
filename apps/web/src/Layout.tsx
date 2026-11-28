@@ -14,6 +14,7 @@ export const APP_NAV: readonly NavItem[] = [
 
 export const ADMIN_NAV: readonly NavItem[] = [
   ["/admin", "Overview"],
+  ["/admin/figures", "Figures"],
   ["/admin/records", "Records"],
 ];
 
@@ -35,7 +36,7 @@ export function DatasetMeta() {
 export function Layout({ area, nav, other }: { area: string; nav: readonly NavItem[]; other: NavItem }) {
   return (
     <>
-      <header>
+      <header className="app-header">
         <Link to="/" className="brand">
           Audit Clue <span className="muted">{area}</span>
         </Link>

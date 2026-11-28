@@ -324,6 +324,115 @@ export const AdminFunnel = z.object({
   evidence_items: z.int(),
 });
 
+// ---- Figures drawn by F13 Espresso (admin dashboard) ------------------------
+
+/** Label languages Espresso accepts (F13 Espresso API, "Limits"). */
+export const ESPRESSO_LANGUAGES = [
+  "en",
+  "fr",
+  "de",
+  "es",
+  "it",
+  "pt-PT",
+  "pt-BR",
+  "nl",
+  "ca",
+  "eu",
+  "gl",
+  "cy",
+  "ga",
+  "mt",
+  "sv",
+  "da",
+  "nb",
+  "fi",
+  "is",
+  "pl",
+  "cs",
+  "sk",
+  "hu",
+  "sl",
+  "hr",
+  "ro",
+  "et",
+  "lv",
+  "lt",
+  "bg",
+  "sr",
+  "sr-Latn",
+  "bs",
+  "mk",
+  "sq",
+  "el",
+  "tr",
+  "uk",
+  "ru",
+  "be",
+  "zh-Hans",
+  "zh-Hant",
+  "ja",
+  "ko",
+  "id",
+  "ms",
+  "fil",
+  "vi",
+  "th",
+  "hi",
+  "bn",
+  "ar",
+  "fa",
+  "ur",
+  "he",
+] as const;
+export const EspressoLanguage = z.enum(ESPRESSO_LANGUAGES);
+
+/** What to draw. `labels`/`language` shape drawings only; `photo` drawings and diagrams. */
+export const FigureRequest = z.object({
+  request: z.string().trim().min(3).max(8000),
+  labels: z.boolean().default(true),
+  language: EspressoLanguage.default("en"),
+  photo: z.boolean().default(false),
+  /** Draw again even when the same request was drawn before. */
+  fresh: z.boolean().default(false),
+});
+
+export const FigureStatus = z.enum(["pending", "done", "error"]);
+
+export const Figure = z.object({
+  figure_id: z.string(),
+  dataset: Dataset,
+  status: FigureStatus,
+  request: z.string(),
+  labels: z.boolean(),
+  language: EspressoLanguage,
+  photo: z.boolean(),
+  preset_id: z.string().nullable(),
+  created_at: timestamp(),
+  finished_at: timestamp().nullable(),
+  latency_ms: z.int().nullable(),
+  svg_bytes: z.int().nullable(),
+  has_photo: z.boolean(),
+  error: z.object({ status: z.int().nullable(), code: z.string(), message: z.string() }).nullable(),
+});
+
+/** A figure built from this dataset's own data; the server writes the request text. */
+export const FigurePreset = z.object({
+  preset_id: z.string(),
+  title: z.string(),
+  description: z.string(),
+  request: z.string().nullable(),
+  /** Why this preset can't be drawn yet (e.g. no leads), else null. */
+  unavailable: z.string().nullable(),
+  figure: Figure.nullable(),
+});
+
+export const EspressoStatus = z.object({
+  configured: z.boolean(),
+  reachable: z.boolean(),
+  key_expires: z.string().nullable(),
+  error: z.string().nullable(),
+});
+
 export type Dataset = z.infer<typeof Dataset>;
 export type PatternId = z.infer<typeof PatternId>;
 export type LeadStatus = z.infer<typeof LeadStatus>;
@@ -349,6 +458,11 @@ export type AdminPeople = z.infer<typeof AdminPeople>;
 export type AdminAccount = z.infer<typeof AdminAccount>;
 export type AdminRecords = z.infer<typeof AdminRecords>;
 export type AdminFunnel = z.infer<typeof AdminFunnel>;
+export type EspressoLanguage = z.infer<typeof EspressoLanguage>;
+export type FigureRequest = z.infer<typeof FigureRequest>;
+export type Figure = z.infer<typeof Figure>;
+export type FigurePreset = z.infer<typeof FigurePreset>;
+export type EspressoStatus = z.infer<typeof EspressoStatus>;
 
 /** Schemas written to contracts/*.schema.json. */
 export const SCHEMAS = {
