@@ -6,6 +6,7 @@ import { Dataset, TxId } from "@audit-clue/contracts";
 import { loadConfig } from "../config.ts";
 import { PbcClient } from "../pbc/client.ts";
 import { indexExpense } from "./expense.ts";
+import { assertSafeId, inside } from "../safe-path.ts";
 
 const Receipt = z.object({
   dataset: Dataset,
@@ -42,7 +43,8 @@ export async function importCache(source: string, pbc: PbcClient, onlyTx?: strin
       .filter(Boolean),
   );
   for (const tx of ids) {
-    const raw = JSON.parse(readFileSync(join(sourceTx, tx + ".json"), "utf8"));
+    // The source cache is read only inside its tx/ and docs/ folders (path guard, #24).
+    const raw = JSON.parse(readFileSync(inside(sourceTx, `${tx}.json`), "utf8"));
     const receipt = Receipt.parse(raw);
     if (
       receipt.dataset !== pbc.cfg.dataset ||
@@ -58,7 +60,7 @@ export async function importCache(source: string, pbc: PbcClient, onlyTx?: strin
     for (const doc of receipt.documents) {
       if (doc.download_path !== `/api/${pbc.cfg.dataset}/documents/${doc.document_id}`)
         throw new Error("Invalid document grant path");
-      const origin = join(source, "docs", doc.document_id + "__" + doc.filename);
+      const origin = inside(join(source, "docs"), `${assertSafeId(doc.document_id, "document id")}__${doc.filename}`);
       if (!existsSync(origin)) continue;
       const target = pbc.localPath(doc);
       const data = readFileSync(origin);
