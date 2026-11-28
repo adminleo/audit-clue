@@ -39,7 +39,12 @@ export function DocumentViewer() {
     <Async state={state}>
       {({ document, evidence }) => (
         <div className="grid gap-5 lg:grid-cols-2">
-          <iframe sandbox="" className="h-[70vh] w-full rounded-lg border border-line" title={document.filename} src={`/api/documents/${document.document_id}/raw`} />
+          <iframe
+            sandbox=""
+            className="h-[70vh] w-full rounded-lg border border-line"
+            title={document.filename}
+            src={`/api/documents/${document.document_id}/raw`}
+          />
           <div>
             <h1>{document.filename}</h1>
             <p>

@@ -85,3 +85,9 @@ Use 13:30 as the team's internal review target. A second reviewer should open th
 - Audit Clue API (Cortea): `/api/{dataset}/downloads/*`, `/pbc`, `/documents/{id}`, `/usage`, `/accuse`. See [SCOPE.md](SCOPE.md).
 - ClickHouse chDB, Google Gemini API, Vonage Verify API, Aikido.
 - Bun, TypeScript, zod, React, React Router, Vite+ (Vite, Oxlint, Oxfmt).
+
+## Review the latest website on localhost
+
+Run `bun run preview:watch` from a trusted checkout with Git, GitHub CLI and Docker running.
+Open [the local preview dashboard](http://localhost:8790), choose `main` or an open PR, then click **Open website**.
+The dashboard follows the selected branch as new commits arrive. [Setup, sample data and build behavior](deploy/README.md#local-pull-request-previews)

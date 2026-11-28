@@ -3,6 +3,7 @@ import { NavLink, Outlet, useLocation } from "react-router";
 import { ConfigResponse } from "@audit-clue/contracts";
 import { type Loaded, useApi } from "./api.ts";
 import { Brand } from "./components/Brand.tsx";
+import { PreviewRevision } from "./components/PreviewRevision.tsx";
 import { RequireSession, useSession } from "./session.tsx";
 
 type NavItem = { to: string; label: string; admin?: boolean; match?: string[]; exact?: boolean };
@@ -51,6 +52,7 @@ function Shell() {
       <aside className="flex shrink-0 flex-col border-b border-line bg-panel px-3 py-3 md:sticky md:top-0 md:h-screen md:w-60 md:overflow-y-auto md:border-r md:border-b-0 md:py-5">
         <div className="px-2">
           <Brand to="/app" />
+          <PreviewRevision />
         </div>
         {c && (
           <div

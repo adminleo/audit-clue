@@ -1,4 +1,4 @@
-import { StrictMode } from "react";
+import { type PropsWithChildren, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router";
 import { AdminDashboard } from "./admin/AdminDashboard.tsx";
@@ -12,6 +12,7 @@ import { ExpenseReviews } from "./pages/ExpenseReviews.tsx";
 import { LeadBoard } from "./pages/LeadBoard.tsx";
 import { PersonCaseFile } from "./pages/PersonCaseFile.tsx";
 import { Planner } from "./pages/Planner.tsx";
+import { PreviewProvider } from "./components/PreviewRevision.tsx";
 import { GraphExplorer } from "./pages/GraphExplorer.tsx";
 import { Landing } from "./pages/Landing.tsx";
 import { Legal } from "./pages/Legal.tsx";
@@ -34,8 +35,16 @@ const Page = ({ children }: { children: React.ReactNode }) => (
   <div className="workbench mx-auto w-full max-w-6xl px-8 py-8">{children}</div>
 );
 
+function AppRoot({ children }: PropsWithChildren) {
+  return (
+    <StrictMode>
+      <PreviewProvider>{children}</PreviewProvider>
+    </StrictMode>
+  );
+}
+
 createRoot(document.getElementById("root")!).render(
-  <StrictMode>
+  <AppRoot>
     <BrowserRouter>
       <Routes>
         <Route index element={<Landing />} />
@@ -48,12 +57,54 @@ createRoot(document.getElementById("root")!).render(
           <Route path="rules/*" element={<RulesScreen />} />
           <Route path="tests" element={<TestsScreen />} />
           <Route path="cases/:caseId?" element={<CasesScreen />} />
-          <Route path="leads" element={<Page><LeadBoard /></Page>} />
-          <Route path="person/:personId" element={<Page><PersonCaseFile /></Page>} />
-          <Route path="entry/:txId" element={<Page><Entry /></Page>} />
-          <Route path="doc/:documentId" element={<Page><DocumentViewer /></Page>} />
-          <Route path="reviews/:txId?" element={<Page><ExpenseReviews /></Page>} />
-          <Route path="planner" element={<Page><Planner /></Page>} />
+          <Route
+            path="leads"
+            element={
+              <Page>
+                <LeadBoard />
+              </Page>
+            }
+          />
+          <Route
+            path="person/:personId"
+            element={
+              <Page>
+                <PersonCaseFile />
+              </Page>
+            }
+          />
+          <Route
+            path="entry/:txId"
+            element={
+              <Page>
+                <Entry />
+              </Page>
+            }
+          />
+          <Route
+            path="doc/:documentId"
+            element={
+              <Page>
+                <DocumentViewer />
+              </Page>
+            }
+          />
+          <Route
+            path="reviews/:txId?"
+            element={
+              <Page>
+                <ExpenseReviews />
+              </Page>
+            }
+          />
+          <Route
+            path="planner"
+            element={
+              <Page>
+                <Planner />
+              </Page>
+            }
+          />
           <Route path="accuse" element={<Navigate to="/app/report" replace />} />
           <Route path="accuse/:draftId" element={<AccusationScreen />} />
           <Route path="chat" element={<ChatScreen />} />
@@ -88,5 +139,5 @@ createRoot(document.getElementById("root")!).render(
         </Route>
       </Routes>
     </BrowserRouter>
-  </StrictMode>,
+  </AppRoot>,
 );
