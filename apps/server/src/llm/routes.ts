@@ -1,26 +1,20 @@
 /** /api/llm/* routes. Registered in api/app.ts behind the session guard; 503 when GEMINI_API_KEY is missing. */
 import { z } from "zod";
+import type { EvidenceItem, Lead, PlannerNext } from "@audit-clue/contracts";
 import type { Config } from "../config.ts";
 import type { Db } from "../db.ts";
-import { entries, personCase } from "../graph/index.ts";
-import { path as graphPathQuery, sharedNodes as sharedNodesQuery } from "../graph/queries.ts";
-import { toServed } from "../graph/routes.ts";
-import type { StoredEdge, StoredNode } from "../graph/store.ts";
 import type { PbcClient } from "../pbc/client.ts";
 import { nextRequest, settledTargetsFromStore } from "../planner/index.ts";
 import type { Store } from "../store.ts";
-import { ask, AskBody, explainNextStep } from "./guide.ts";
+import { explainNextStep } from "./guide.ts";
 import { chdbLog, type LlmLog, loggedModel } from "./log.ts";
 import { geminiModel, type LlmConfig, LlmError, loadLlmConfig, type Model } from "./model.ts";
-import { buildTools, type ToolDeps } from "./tools.ts";
 
 export type LlmCtx = {
   cfg: Config;
   db: Db;
   store: Store;
   pbc: Pick<PbcClient, "requestedIds" | "cached"> & Partial<Pick<PbcClient, "cachedResponses">>;
-  /** Received document IDs per transaction (from the PBC cache). */
-  docIds: (txId: string) => string[];
 };
 
 export type LlmRouteOptions = {
@@ -30,17 +24,19 @@ export type LlmRouteOptions = {
   log?: (ctx: LlmCtx) => LlmLog;
 };
 
-export function toolDeps(ctx: LlmCtx): ToolDeps {
+/** What next-step reads: the leads, the evidence and the planner's next request. */
+export type NextStepDeps = {
+  leads: () => Lead[];
+  evidence: () => EvidenceItem[];
+  plannerNext: (leadId?: string) => PlannerNext | null;
+};
+
+export function nextStepDeps(ctx: Pick<LlmCtx, "store" | "pbc">): NextStepDeps {
   const requested = ctx.pbc.requestedIds();
   const done = (t: string) => requested.has(t) || ctx.pbc.cached(t) !== null;
   const cachedResponses = ctx.pbc.cachedResponses?.() ?? [];
   return {
     leads: () => ctx.store.leads(),
-    person: async (personId) => {
-      const found = await personCase(ctx.db, personId, ctx.docIds);
-      return found && { ...found, leads: ctx.store.leads().filter((l) => l.person_id === personId) };
-    },
-    entry: async (txId) => (await entries(ctx.db, [txId], ctx.docIds))[0] ?? null,
     evidence: () => ctx.store.evidence(),
     plannerNext: (leadId) => {
       const allLeads = ctx.store.leads();
@@ -50,26 +46,6 @@ export function toolDeps(ctx: LlmCtx): ToolDeps {
         done,
         { settledTargets },
       );
-    },
-    graphPath: async (from, to) => {
-      if (!(await ctx.db.hasTable("graph_nodes"))) return null;
-      const found = await graphPathQuery(ctx.db, from, to);
-      return found ? toServed(found) : null;
-    },
-    sharedNodes: async (personIds) => {
-      if (!(await ctx.db.hasTable("graph_nodes"))) return { nodes: [], edges: [] };
-      const wanted = new Set(personIds);
-      const hits = (await sharedNodesQuery(ctx.db)).filter(
-        (s) => s.parties.filter((p) => wanted.has(p.id)).length >= 2,
-      );
-      const nodeMap = new Map<string, StoredNode>();
-      const edges: StoredEdge[] = [];
-      for (const h of hits) {
-        nodeMap.set(h.node.id, h.node);
-        for (const p of h.parties) nodeMap.set(p.id, p);
-        edges.push(...h.edges);
-      }
-      return toServed({ nodes: [...nodeMap.values()], edges });
     },
   };
 }
@@ -109,22 +85,13 @@ export function llmRoutes(resolve: (req: Request) => Promise<LlmCtx>, opts: LlmR
       POST: async (req: Request) => {
         const { lead_id } = NextStepBody.parse(await req.json().catch(() => ({})));
         return withModel(req, lead_id ?? null, async (model, ctx) => {
-          const deps = toolDeps(ctx);
+          const deps = nextStepDeps(ctx);
           const next = deps.plannerNext(lead_id);
           // Nothing to explain: no model call, no tokens.
           if (!next) return { next: null };
           const lead = deps.leads().find((l) => l.lead_id === next.lead_id) ?? null;
           return { next: await explainNextStep(model, llm.modelReason, next, lead, deps.evidence()) };
         });
-      },
-    },
-
-    "/api/llm/ask": {
-      POST: async (req: Request) => {
-        const body = AskBody.parse(await req.json());
-        return withModel(req, null, (model, ctx) =>
-          ask(model, llm.modelReason, buildTools(toolDeps(ctx)), body.question, body.person_id),
-        );
       },
     },
   };

@@ -27,7 +27,7 @@ import { MOVE, Reveal, rowExit, scrollBehavior } from "../motion.tsx";
 import { useDecide, useWb, useWbCtx } from "./data.tsx";
 import { DrawerContent, useDrawer } from "./drawer.tsx";
 import { caseEvidencePack, download, StoryView } from "./guide.tsx";
-import { AskInChat, AuditReplay } from "./replay.tsx";
+import { AuditReplay } from "./replay.tsx";
 import { caseShown, leaveCase } from "./morph.ts";
 import { AnalystDatasets } from "./AnalystDatasets.tsx";
 import { analystPeople, type AnalystPerson } from "./analyst-people.ts";
@@ -35,7 +35,6 @@ import { AnalystColumnLabels, AnalystPersonRow } from "./AnalystPersonRow.tsx";
 import { ExpectedValue } from "./RequestsScreen.tsx";
 import { n, usd } from "./format.ts";
 import { TagLegend } from "./tags.tsx";
-import { ScanButton } from "./scan.tsx";
 import { SecondOpinion } from "./opinion.tsx";
 import {
   Btn,
@@ -147,7 +146,6 @@ function CasesOverview() {
             <kbd className={KEY}>Enter</kbd>
             <span>opens</span>
           </p>
-          <ScanButton />
         </div>
       </div>
       {cards.error && <ErrorLine error={cards.error} />}
@@ -691,13 +689,6 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
           </span>
         )}
         <span className="ml-auto flex items-center gap-1.5">
-          <Link
-            to={`/app/chat?case=${caseId}`}
-            className="mr-1 whitespace-nowrap text-[13px] font-medium text-accent hover:underline md:mr-2"
-          >
-            <span className="md:hidden">Chat</span>
-            <span className="hidden md:inline">Discuss in Chat</span>
-          </Link>
           <Btn
             size="sm"
             disabled={!prev}
@@ -727,11 +718,6 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
             <div className="mt-10">
               <SecondOpinion caseId={caseId} />
             </div>
-            {!wide && (
-              <div className="mt-6 overflow-hidden rounded-xl border border-line">
-                <AskInChat caseId={caseId} />
-              </div>
-            )}
             <details
               ref={fileRef}
               open={fileOpen}
@@ -750,7 +736,6 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
             <div className="min-h-0 flex-1">
               <DrawerContent docked />
             </div>
-            <AskInChat caseId={caseId} />
           </aside>
         )}
       </div>

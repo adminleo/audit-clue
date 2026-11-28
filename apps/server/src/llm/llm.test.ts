@@ -2,14 +2,12 @@ import { expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type EvidenceItem, Lead, type LlmCall } from "@audit-clue/contracts";
+import { type EvidenceItem, Lead, type LlmCall, type PlannerNext } from "@audit-clue/contracts";
 import { loadConfig } from "../config.ts";
 import { openDb } from "../db.ts";
-import { addEdges, addNodes } from "../graph/store.ts";
-import { ask, explainNextStep } from "./guide.ts";
+import { explainNextStep } from "./guide.ts";
 import { type GenerateRequest, geminiModel, loadLlmConfig, type Model, type Part } from "./model.ts";
-import { llmRoutes, toolDeps, type LlmCtx } from "./routes.ts";
-import { buildTools, READ_ONLY_TOOLS, type ToolDeps } from "./tools.ts";
+import { llmRoutes, nextStepDeps, type LlmCtx } from "./routes.ts";
 
 const TX = "GJ-2025-0000001";
 const TX2 = "GJ-2025-0000002";
@@ -43,18 +41,12 @@ const evidence: EvidenceItem = {
   page: 1,
 };
 
-const deps: ToolDeps = {
-  leads: () => [lead],
-  person: async () => null,
-  entry: async () => null,
-  evidence: () => [evidence],
-  plannerNext: () => ({
-    tx_ids: [TX],
-    lead_id: "L-1",
-    reason: "invoice to the shared-account supplier",
-    expected_value: 0.9,
-    units: 1,
-  }),
+const planned: PlannerNext = {
+  tx_ids: [TX],
+  lead_id: "L-1",
+  reason: "invoice to the shared-account supplier",
+  expected_value: 0.9,
+  units: 1,
 };
 
 /** A scripted fake model: returns the next canned parts per call and records requests. */
@@ -71,54 +63,14 @@ function scripted(...turns: Part[][]) {
 
 const json = (v: unknown): Part[] => [{ text: JSON.stringify(v) }];
 
-test("tool list is read-only: no write, request or accuse tools", () => {
-  const all = buildTools({ ...deps, graphPath: async () => null, sharedNodes: async () => ({ nodes: [], edges: [] }) });
-  const names = all.map((t) => t.name);
-  expect(names.every((n) => (READ_ONLY_TOOLS as readonly string[]).includes(n))).toBe(true);
-  for (const n of names) expect(n).not.toMatch(/pbc|accuse|approve|send|write|create|update|delete|request_doc/i);
-  expect(buildTools(deps).map((t) => t.name)).not.toContain("get_graph_path");
-});
-
-test("ask drops unsourced sentences and sources not seen in tool results", async () => {
-  const { model, requests } = scripted(
-    [{ functionCall: { name: "get_evidence", args: { lead_id: "L-1" } } }],
-    [{ text: "done" }],
-    json({
-      sentences: [
-        {
-          text: "The invoice names IBAN DE00 1234.",
-          sources: [{ document_id: "D-1", quote: "pay to IBAN DE00 1234" }],
-        },
-        { text: "The entry is in the ledger.", sources: [{ tx_id: TX }] },
-        { text: "She is clearly guilty.", sources: [] },
-        { text: "Another entry exists.", sources: [{ tx_id: TX2 }] },
-        { text: "Invented quote.", sources: [{ document_id: "D-1", quote: "transfer to Cayman islands" }] },
-      ],
-    }),
-  );
-  const answer = await ask(model, "m", buildTools(deps), "Which bank account is on the invoice?");
-  expect(answer.sentences.map((s) => s.text)).toEqual([
-    "The invoice names IBAN DE00 1234.",
-    "The entry is in the ledger.",
-  ]);
-  expect(answer.dropped).toBe(3);
-  expect(answer.tools_used).toEqual(["get_evidence"]);
-  expect(requests[0]?.tools?.map((t) => t.name)).toEqual(buildTools(deps).map((t) => t.name));
-  // The final formatting call has no tools, only the structured-output schema.
-  expect(requests.at(-1)?.tools).toBeUndefined();
-  expect(requests.at(-1)?.responseJsonSchema).toBeDefined();
-});
-
 test("next step: planner fields pass through unchanged, Gemini only words it", async () => {
   const { model } = scripted(json({ title: "Request the invoice", why: "It shows who gets paid.", cost_units: 99 }));
-  const next = deps.plannerNext();
-  if (!next) throw new Error("planner");
-  const step = await explainNextStep(model, "m", next, lead);
+  const step = await explainNextStep(model, "m", planned, lead);
   expect(step).toEqual({
     title: "Request the invoice",
     why: "It shows who gets paid.",
     cost_units: 1,
-    primary_action: { kind: "request_documents", tx_ids: [TX], lead_id: "L-1", reason: next.reason },
+    primary_action: { kind: "request_documents", tx_ids: [TX], lead_id: "L-1", reason: planned.reason },
   });
 });
 
@@ -135,7 +87,6 @@ test("a failed call is logged and returns a clear error; the key never reaches t
     db,
     store: { leads: () => [lead], evidence: () => [] } as unknown as LlmCtx["store"],
     pbc: { requestedIds: () => new Set<string>(), cached: () => null },
-    docIds: () => [],
   };
   const routes = llmRoutes(async () => ctx, { model: geminiModel(llm, http), llm });
   const res = await routes["/api/llm/next-step"].POST(
@@ -160,94 +111,67 @@ test("without a key the endpoints answer 503 and status says disabled", async ()
     { llm: loadLlmConfig({}) },
   );
   expect(await routes["/api/llm/status"]().json()).toEqual({ enabled: false, model: null });
-  const res = await routes["/api/llm/ask"].POST(
-    new Request("http://t/api/llm/ask", { method: "POST", body: JSON.stringify({ question: "Who keyed TX?" }) }),
+  const res = await routes["/api/llm/next-step"].POST(
+    new Request("http://t/api/llm/next-step", { method: "POST", body: JSON.stringify({ lead_id: "L-1" }) }),
   );
   expect(res.status).toBe(503);
 });
 
-test("toolDeps wires read-only graph tools and deterministic settled-target stopping in plannerNext", async () => {
-  const root = mkdtempSync(join(tmpdir(), "llm-graph-"));
-  const cfg = loadConfig("practice", {}, root);
-  const db = await openDb(cfg);
-  try {
-    await addNodes(db, [
-      { id: "p-00001", type: "person", label: "Alice" },
-      { id: "p-00002", type: "person", label: "Bob" },
-      { id: "ACCT-1", type: "bank_account", label: "ACCT-1" },
-    ]);
-    await addEdges(db, [
-      { source: "p-00001", target: "ACCT-1", relation: "holds_account", origin: "document", document_id: "D-1" },
-      { source: "p-00002", target: "ACCT-1", relation: "holds_account", origin: "document", document_id: "D-2" },
-    ]);
-    const provenLead = Lead.parse({
-      lead_id: "L-proven",
-      dataset: "practice",
-      person_id: "p-00001",
-      pattern_id: "P1",
-      hypothesis: "Already proven person.",
-      suspicion_score: 0.95,
-      candidate_tx: [
-        { tx_id: TX, reason: "first", expected_value: 0.9 },
-        { tx_id: TX2, reason: "second", expected_value: 0.9 },
+test("nextStepDeps stops deterministically on settled targets in plannerNext", () => {
+  const provenLead = Lead.parse({
+    lead_id: "L-proven",
+    dataset: "practice",
+    person_id: "p-00001",
+    pattern_id: "P1",
+    hypothesis: "Already proven person.",
+    suspicion_score: 0.95,
+    candidate_tx: [
+      { tx_id: TX, reason: "first", expected_value: 0.9 },
+      { tx_id: TX2, reason: "second", expected_value: 0.9 },
+    ],
+  });
+  const evidenceItems: EvidenceItem[] = [
+    evidence,
+    { ...evidence, evidence_id: "E-2", document_id: "D-2", field: "registry.owner" },
+  ];
+  const wired = nextStepDeps({
+    store: { leads: () => [provenLead], evidence: () => evidenceItems } as unknown as LlmCtx["store"],
+    pbc: {
+      requestedIds: () => new Set([TX]),
+      cached: (id) =>
+        id === TX
+          ? {
+              documents: [
+                {
+                  document_id: "D-1",
+                  filename: "a.html",
+                  content_type: "text/html",
+                  download_path: "/api/practice/documents/D-1",
+                },
+              ],
+            }
+          : null,
+      cachedResponses: () => [
+        {
+          _requested_ids: [TX],
+          documents: [
+            {
+              document_id: "D-1",
+              filename: "a.html",
+              content_type: "text/html",
+              download_path: "/api/practice/documents/D-1",
+            },
+            {
+              document_id: "D-2",
+              filename: "b.html",
+              content_type: "text/html",
+              download_path: "/api/practice/documents/D-2",
+            },
+          ],
+        },
       ],
-    });
-    const evidenceItems: EvidenceItem[] = [
-      evidence,
-      { ...evidence, evidence_id: "E-2", document_id: "D-2", field: "registry.owner" },
-    ];
-    const ctx: LlmCtx = {
-      cfg,
-      db,
-      store: { leads: () => [provenLead], evidence: () => evidenceItems } as unknown as LlmCtx["store"],
-      pbc: {
-        requestedIds: () => new Set([TX]),
-        cached: (id) =>
-          id === TX
-            ? {
-                documents: [
-                  {
-                    document_id: "D-1",
-                    filename: "a.html",
-                    content_type: "text/html",
-                    download_path: "/api/practice/documents/D-1",
-                  },
-                ],
-              }
-            : null,
-        cachedResponses: () => [
-          {
-            _requested_ids: [TX],
-            documents: [
-              {
-                document_id: "D-1",
-                filename: "a.html",
-                content_type: "text/html",
-                download_path: "/api/practice/documents/D-1",
-              },
-              {
-                document_id: "D-2",
-                filename: "b.html",
-                content_type: "text/html",
-                download_path: "/api/practice/documents/D-2",
-              },
-            ],
-          },
-        ],
-      },
-      docIds: () => [],
-    };
-    const wired = toolDeps(ctx);
-    const toolNames = buildTools(wired).map((t) => t.name);
-    expect(toolNames).toContain("get_graph_path");
-    expect(toolNames).toContain("get_shared_nodes");
-    const pathGraph = await wired.graphPath!("p-00001", "p-00002");
-    expect(pathGraph?.nodes.map((n) => n.id)).toEqual(["p-00001", "ACCT-1", "p-00002"]);
-    const sharedGraph = await wired.sharedNodes!(["p-00001", "p-00002"]);
-    expect(sharedGraph.nodes.some((n) => n.id === "ACCT-1")).toBe(true);
-    // Proven person's second candidate TX2 is skipped automatically.
-    expect(wired.plannerNext()).toBeNull();
-  } finally {
-    db.close();
-  }
+    },
+  });
+  // Proven person's second candidate TX2 is skipped automatically.
+  expect(wired.plannerNext()).toBeNull();
 });

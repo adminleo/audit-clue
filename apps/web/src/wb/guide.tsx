@@ -1,6 +1,6 @@
 /**
- * "Tell me the story" (the case file read out step by step while the drawer shows each source), the per-case evidence
- * pack, and helpers the Chat screen shares. Nothing here sends a request or records a decision.
+ * "Tell me the story" (the case file read out step by step while the drawer shows each source) and the per-case
+ * evidence pack. Nothing here sends a request or records a decision.
  */
 import { useEffect, useState } from "react";
 import { z } from "zod";
@@ -9,18 +9,6 @@ import { api } from "../api.ts";
 import { useDrawer } from "./drawer.tsx";
 import { usd } from "./format.ts";
 import { Btn, SourceChip, STATE_LABEL, STRENGTH_LABEL } from "./ui.tsx";
-
-const AskSource = z.union([
-  z.object({ tx_id: z.string() }),
-  z.object({ document_id: z.string(), quote: z.string() }),
-  z.object({ zip_path: z.string() }),
-]);
-export const sourceOf = (s: z.infer<typeof AskSource>): WbSourceRef =>
-  "tx_id" in s
-    ? { source_id: `tx:${s.tx_id}`, label: s.tx_id }
-    : "zip_path" in s
-      ? { source_id: `zip:${s.zip_path}`, label: s.zip_path }
-      : { source_id: `doc:${s.document_id}`, label: "document" };
 
 /** The case file as a short sequence of steps, each with the source that proves it. */
 export function storySteps(f: WbCaseFile): { title: string; text: string; source: WbSourceRef | null }[] {
@@ -179,7 +167,7 @@ blockquote{margin:8px 0;padding:10px 14px;background:#f7f7f5;border-radius:6px;w
 <h2>Innocent explanations checked</h2>${explanations ? `<ul>${explanations}</ul>` : "<p class=meta>None applies to this kind of finding.</p>"}
 <h2>Done</h2><ul>${done}</ul>
 <h2>Next</h2><p>${esc(f.your_call.label)}: ${esc(f.your_call.consequence)}</p>
-<footer>Generated ${esc(new Date().toISOString().slice(0, 16).replace("T", " "))} UTC from the workbench case file and the sources it cites. Machine-worded chat is not part of this pack.</footer>
+<footer>Generated ${esc(new Date().toISOString().slice(0, 16).replace("T", " "))} UTC from the workbench case file and the sources it cites.</footer>
 </body></html>`;
 }
 

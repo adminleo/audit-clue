@@ -20,7 +20,6 @@ import { Signup } from "./pages/Signup.tsx";
 import { Account } from "./pages/Account.tsx";
 import { AccusationScreen } from "./wb/AccusationsScreen.tsx";
 import { CasesScreen } from "./wb/CasesScreen.tsx";
-import { ChatScreen } from "./wb/ChatScreen.tsx";
 import { IntakeScreen } from "./wb/IntakeScreen.tsx";
 import { ReportScreen } from "./wb/ReportScreen.tsx";
 import { RequestsScreen } from "./wb/RequestsScreen.tsx";
@@ -108,7 +107,7 @@ createRoot(document.getElementById("root")!).render(
           />
           <Route path="accuse" element={<Navigate to="/app/report" replace />} />
           <Route path="accuse/:draftId" element={<AccusationScreen />} />
-          <Route path="chat" element={<ChatScreen />} />
+          <Route path="chat" element={<Navigate to="/app/cases" replace />} />
           <Route path="requests" element={<RequestsScreen />} />
           <Route path="requests/sent/:key" element={<RequestsScreen />} />
           <Route path="report" element={<ReportScreen />} />

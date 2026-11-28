@@ -30,7 +30,6 @@ import { readReceived } from "../evidence/index.ts";
 import type { PbcClient } from "../pbc/client.ts";
 import { settledTargetsFromStore } from "../planner/index.ts";
 import type { Store } from "../store.ts";
-import { ensureDetectorLeads } from "../detectors/run.ts";
 import { latestVerdicts } from "../review/proof.ts";
 import { analyse, type Analysis } from "./analysis.ts";
 import { type CaseContext, caseCards, caseFile, caseRequestsUsed } from "./cases.ts";
@@ -131,26 +130,6 @@ export class Workbench {
     mkdirSync(this.cfg.stateDir, { recursive: true });
     writeFileSync(this.proposedPath, JSON.stringify([...this.proposedFlags(), flag], null, 2) + "\n");
     return flag;
-  }
-
-  /**
-   * "Scan again": re-reads the documents already received (local files), runs every detector over the free data
-   * (0 units), rewrites state/{dataset}/leads.json and recomputes red flags and cases. Auditor decisions stay.
-   */
-  async scan(): Promise<{ leads: number; people: number; red_flags: number }> {
-    // Documents already received are read again first (local files, 0 units), so the rescan keeps the people
-    // they name; then the team's shared detect entry (every detector) writes leads.json atomically.
-    await readReceived(this.cfg, this.db, this.pbc, { download: false }).catch((err) =>
-      console.warn(`[wb] reading received documents failed: ${err instanceof Error ? err.message : err}`),
-    );
-    const leads = (await ensureDetectorLeads(this.cfg, this.db, true)) ?? [];
-    this.analysisP = null;
-    const a = await this.analysis();
-    return {
-      leads: leads.length,
-      people: new Set(leads.flatMap((l) => (l.person_id ? [l.person_id] : []))).size,
-      red_flags: a.runs.filter((r) => r.hits.some((h) => !h.explained)).length,
-    };
   }
 
   analysis(): Promise<Analysis> {

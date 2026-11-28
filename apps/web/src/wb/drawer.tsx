@@ -1,6 +1,6 @@
 /**
  * The evidence drawer: every source chip and every clickable number opens it on a `source_id`. It shows the
- * exact rows or passage behind the claim, highlighted, and always ends with "How this was computed".
+ * exact rows or passage behind the claim, highlighted.
  * Floating (slides in from the right, a third of the width) on most screens; docked as a column on Cases.
  */
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -251,8 +251,8 @@ function KeyRows({ rows }: { rows: WbRows }) {
 }
 
 /**
- * One thing first, straight to the point: the original itself (or the paper behind an entry), else the shape and the
- * rows that matter, else the passage. Everything else sits folded under "Details".
+ * One thing, straight to the point: the original itself (or the paper behind an entry), else the shape and the rows
+ * that matter, else the passage.
  */
 function SourceBody({ id }: { id: string }) {
   const { push } = useDrawer();
@@ -290,31 +290,6 @@ function SourceBody({ id }: { id: string }) {
           {v.more.label}
         </button>
       )}
-      <details className="group mt-6 border-t border-line pt-3">
-        <summary className="cursor-pointer list-none text-[13px] font-medium text-muted marker:hidden hover:text-ink">
-          <span className="mr-1 inline-block transition-transform group-open:rotate-90">›</span> Details
-        </summary>
-        {v.chart && !chartUp && <Bars chart={v.chart} />}
-        {v.rows && !rowsUp && (
-          <div className="mt-4">
-            <p className="mb-1 text-[12px] font-medium text-muted">{v.originals.length ? "In the ledger" : "Rows"}</p>
-            <RowsTable rows={v.rows} dense />
-          </div>
-        )}
-        {v.passage && !passageUp && (
-          <div className="mt-4">
-            <p className="mb-1 text-[12px] font-medium text-muted">Text as read</p>
-            <div className="rounded-lg border border-line bg-bg/60 p-4">
-              <Passage text={v.passage.text} highlights={v.passage.highlights} />
-            </div>
-          </div>
-        )}
-        <p className="mt-4 text-[12px] font-medium text-muted">How this was computed</p>
-        <p className="mt-1 text-[13px] text-ink-2">{v.computed.rule}</p>
-        <pre className="num mt-2 overflow-x-auto rounded-md bg-bg p-3 text-[11.5px] leading-relaxed text-ink-2">
-          {v.computed.query}
-        </pre>
-      </details>
     </>
   );
 }

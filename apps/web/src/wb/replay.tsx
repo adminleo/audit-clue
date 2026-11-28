@@ -1,16 +1,15 @@
 /**
  * How the audit was done, replayed for one person: the books scanned, the red flags tripped, could / did / gain,
  * the innocent explanations ruled out, what was checked and where it stands. Each step carries its evidence (a
- * chip that opens it beside the replay). Questions go to the Chat tab ("Ask about this in Chat").
+ * chip that opens it beside the replay).
  * Read-only: nothing here requests documents or records a decision.
  */
 import { type ReactNode, useEffect, useState } from "react";
 import { Link } from "react-router";
 import { z } from "zod";
-import { WbCaseFile, WbProgress, type WbSourceRef, WbSourceView, WbTest } from "@audit-clue/contracts";
+import { WbCaseFile, WbProgress, type WbSourceRef, WbTest } from "@audit-clue/contracts";
 import { useWb } from "./data.tsx";
 import { RelatedReviews } from "../pages/ExpenseReviews.tsx";
-import { useDrawer } from "./drawer.tsx";
 import { n, usd } from "./format.ts";
 import { Btn, SourceChip, STATE_LABEL, STRENGTH_LABEL, Working } from "./ui.tsx";
 
@@ -86,7 +85,6 @@ export function AuditReplay({ caseId, onDecide }: { caseId: string; onDecide: ()
   const f = state.data?.card.case_id === caseId ? state.data : undefined;
   // A case already replayed this session opens at the end (shown = Infinity), as if "Skip to the end" was pressed.
   const [shown, setShown] = useState(() => (replayedCases().includes(caseId) ? Infinity : 1));
-  const [run, setRun] = useState(0);
 
   const steps: Step[] = [];
   if (f) {
@@ -177,12 +175,12 @@ export function AuditReplay({ caseId, onDecide }: { caseId: string; onDecide: ()
     if (done) rememberReplayed(caseId);
   }, [done, caseId]);
 
-  // Steps appear one after another; "Replay" starts over.
+  // Steps appear one after another, once per case per session.
   useEffect(() => {
     if (!f || shown >= steps.length) return;
     const t = setTimeout(() => setShown((s) => s + 1), STEP_MS);
     return () => clearTimeout(t);
-  }, [f, shown, steps.length, run]);
+  }, [f, shown, steps.length]);
 
   if (state.error) return <p className="text-[14px] text-ink-2">{state.error}</p>;
   if (!f) return <Working>Replaying how the audit was done…</Working>;
@@ -197,27 +195,15 @@ export function AuditReplay({ caseId, onDecide }: { caseId: string; onDecide: ()
             {f.manager ? ` · reports to ${f.manager}` : ""}
           </p>
         </div>
-        <div className="flex gap-2">
-          {done ? (
-            <Btn
-              size="sm"
-              onClick={() => {
-                setShown(1);
-                setRun((r) => r + 1);
-              }}
-            >
-              Replay
-            </Btn>
-          ) : (
-            <Btn size="sm" onClick={() => setShown(steps.length)}>
-              Skip to the end
-            </Btn>
-          )}
-        </div>
+        {!done && (
+          <Btn size="sm" onClick={() => setShown(steps.length)}>
+            Skip to the end
+          </Btn>
+        )}
       </div>
       <ol className="relative mt-6 space-y-5 border-l-2 border-line pl-6">
         {steps.slice(0, shown).map((s, i) => (
-          <li key={`${run}-${i}`} className={shown === Infinity ? "relative" : "wb-tick-in relative"}>
+          <li key={i} className={shown === Infinity ? "relative" : "wb-tick-in relative"}>
             <span
               aria-hidden
               className={`absolute -left-[31px] top-1 h-3 w-3 rounded-full border-2 border-panel ${
@@ -240,25 +226,5 @@ export function AuditReplay({ caseId, onDecide }: { caseId: string; onDecide: ()
         <p className="mt-4 text-[13px] text-muted">Tap any evidence chip to see the rows or document behind it.</p>
       )}
     </section>
-  );
-}
-
-/**
- * "Ask about this in Chat": one link, no second chat. It opens the Chat tab on this person with a question about
- * the evidence that is open already filled in; the auditor edits or sends it there.
- */
-export function AskInChat({ caseId }: { caseId: string }) {
-  const { stack } = useDrawer();
-  const id = stack.at(-1) ?? null;
-  const view = useWb(id ? `/api/wb/source?id=${encodeURIComponent(id)}` : null, WbSourceView);
-  const title = view.data?.source_id === id ? view.data.title.replace(/^Source · /, "") : null;
-  const ask = title ? `What does “${title}” tell us, and what is still missing?` : "";
-  const to = `/app/chat?case=${encodeURIComponent(caseId)}${ask ? `&ask=${encodeURIComponent(ask)}` : ""}`;
-  return (
-    <div className="border-t border-line bg-bg/60 px-5 py-3 text-[14px]">
-      <Link to={to} className="font-medium text-ink underline-offset-4 hover:underline">
-        {title ? `Ask about “${title}” in Chat →` : "Ask about this person in Chat →"}
-      </Link>
-    </div>
   );
 }

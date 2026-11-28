@@ -95,7 +95,7 @@ let leaving: { caseId: string; el: HTMLElement } | null = null;
 
 /**
  * The case page is unmounting. Going to the list, a ghost takes the card's place at once and waits for the person's
- * row; going anywhere else (the next case, Chat), nothing happens.
+ * row; going anywhere else (the next case, a menu screen), nothing happens.
  */
 export function leaveCase(caseId: string) {
   leaving?.el.remove();
