@@ -30,7 +30,7 @@ export type BuildContext = {
   directory: Directory;
   /** By invoice number (INV-…). */
   payments?: Map<string, InvoicePayment>;
-  /** Ledger entry → the employee it pays (payroll / expense memo), for "first payment" on payee setup records. */
+  /** Ledger entry → the employee it paid (payroll / expense memo), for "First payment" on payee setup records. */
   entryOwners?: Map<string, EntryOwner>;
 };
 
@@ -529,6 +529,22 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
 
   for (const dr of drafts.filter((d) => d.item.confidence < 1)) set(dr, "supports", "keyword rule", dr.fact.quote);
 
+  // ---- Invariant 5: a payee account whose first payment was someone's payroll or expense refund is theirs ----
+  const firstPaid: { dr: Draft; owner: EntryOwner; account: string }[] = [];
+  for (const dr of drafts.filter((d) => d.item.field.endsWith(".first_payment"))) {
+    const owner = ctx.entryOwners?.get(dr.fact.value);
+    const account = dr.doc.facts.find((f) => f.field.endsWith(".bank_account"))?.value;
+    if (!owner || !account) continue;
+    dr.item.person_id = owner.person_id;
+    set(
+      dr,
+      "supports",
+      `ledger ${owner.tx_id}`,
+      `first paid via ${owner.source} of ${owner.person_id} (employee ${owner.employee_no})`,
+    );
+    firstPaid.push({ dr, owner, account });
+  }
+
   // ---- edges ----
   const edges: GraphEdge[] = [];
   const addPerson = (r: Resolved) => {
@@ -580,13 +596,13 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
       ...(dr.item.stance !== "neutral" ? { stance: dr.item.stance } : {}),
     });
   }
-  // A payee account whose first payment was someone's payroll or expense refund belongs to that person.
-  for (const dr of drafts.filter((d) => d.fact.field.endsWith(".first_payment"))) {
-    const owner = ctx.entryOwners?.get(dr.fact.value);
-    const account = dr.doc.subject.account;
-    if (!owner || !account) continue;
-    set(dr, "supports", `ledger ${owner.tx_id}`, `${owner.source} of employee ${owner.employee_no}`);
-    dr.item.person_id = owner.person_id;
+  for (const dr of drafts) {
+    const loc = dr.doc.boxes ? locateQuote(dr.item.quote, dr.item.page, dr.doc.boxes) : null;
+    if (!loc) continue;
+    dr.item.bbox = loc.bbox;
+    dr.item.page ??= loc.page;
+  }
+  for (const { dr, owner, account } of firstPaid) {
     nodes.set(account, { id: account, type: "bank_account", label: account });
     edges.push({
       source: addPerson({ id: owner.person_id, person_id: owner.person_id, label: owner.person_id, source: null }),
@@ -598,12 +614,6 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
       detail: `first paid via ${owner.tx_id} (${owner.source}, employee ${owner.employee_no})`,
       stance: "supports",
     });
-  }
-  for (const dr of drafts) {
-    const loc = dr.doc.boxes ? locateQuote(dr.item.quote, dr.item.page, dr.doc.boxes) : null;
-    if (!loc) continue;
-    dr.item.bbox = loc.bbox;
-    dr.item.page ??= loc.page;
   }
   return { evidence: drafts.map((d) => d.item), edges, nodes: [...nodes.values()] };
 }
