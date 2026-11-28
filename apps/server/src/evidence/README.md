@@ -9,12 +9,12 @@ bun run evidence -- --fixture src/evidence/fixtures/field-guide   # print edges 
 bun test src/evidence                               # field-guide bundle, no network, no units
 ```
 
-Pipeline: `parse/` routes by content type (CSV preamble + table, HTML label/value + tables + mail messages, PDF text
+Pipeline: `parse/` routes by content type (CSV preamble + multi-section tables, HTML label/value + tables + mail messages, PDF text
 layer via unpdf; `DOCLING_URL` adds docling-serve layout/OCR, images need docling or an `ImageReader`) →
-`facts.ts` (IDs by regex, labelled fields, Members/Officers/stores/disclosure tables, keyword hits at confidence 0.6)
+`facts.ts` (IDs by regex, labelled fields, Members/Officers/stores/disclosure/change-history/HR-actions/claim-line/contract tables, keyword hits at confidence 0.6)
 → `build.ts` (names resolved exact-then-normalised against the staff list and the bundle's `Name (p-…)` prints;
-stance rules: employee owns/manages supplier, requester = acceptor, onboarder = owner, empty stores log, missing vs.
-declared interest, shared bank account, terms vs. ledger payment days from `master.ts`) → `sink.ts` (evidence.jsonl
+deterministic document invariants: employee owns/manages supplier, requester = acceptor, onboarder = owner, empty stores log, missing vs.
+declared interest, shared bank account, terms vs. ledger payment days from `master.ts`, **address consistency** across payee setup / bank holder / registry / personnel file, **workflow & control overrides** for forged approvals, unauthorized bank changes and expired advance-billing `release_hold`, **expense claim vs. receipt totals**, and **payroll ghost-hire lineage**) → `sink.ts` (evidence.jsonl
 merged by `evidence_id`; edges go to `graph/`'s `addEdges(db, edges, nodes)` as soon as WS-G exports it).
 
 With `DOCLING_URL` set, PDFs keep the text layer as the verbatim baseline and docling adds missed fields, tables and

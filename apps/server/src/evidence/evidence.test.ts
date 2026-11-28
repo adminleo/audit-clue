@@ -6,7 +6,7 @@ import { EvidenceItem, GraphEdge } from "@audit-clue/contracts";
 import { loadConfig } from "../config.ts";
 import type { Db } from "../db.ts";
 import { PbcClient } from "../pbc/client.ts";
-import { buildEvidence, type InvoicePayment, normName } from "./build.ts";
+import { buildEvidence, type InvariantSwitches, type InvoicePayment, normAddr, normName } from "./build.ts";
 import { readBundle, readReceived } from "./index.ts";
 import { parseFile } from "./parse/index.ts";
 import type { DocRef } from "./types.ts";
@@ -301,4 +301,414 @@ test("the parallel reader keeps the path guard: files outside the allowed folder
   expect(refused).toContain("outside the allowed folders");
   const { docs } = await readBundle(fixtureRefs(), { roots: [FIXTURES] });
   expect(docs.length).toBe(fixtureRefs().length);
+});
+
+async function runSyntheticBundle(
+  files: Array<{ id: string; filename: string; content: string; tx_ids?: string[] }>,
+  directory = {
+    persons: [] as Array<{ person_id: string; name: string }>,
+    suppliers: [] as Array<{ supplier_id: string; name: string }>,
+  },
+  invariants?: InvariantSwitches,
+) {
+  const dir = mkdtempSync(join(tmpdir(), "inv-test-"));
+  const refs: DocRef[] = files.map((f) => {
+    const local_path = join(dir, f.filename);
+    writeFileSync(local_path, f.content, "utf8");
+    return {
+      source: "pbc",
+      document_id: f.id,
+      zip_path: null,
+      filename: f.filename,
+      content_type: f.filename.endsWith(".csv") ? "text/csv" : "text/html",
+      local_path,
+      tx_ids: f.tx_ids ?? ["GJ-2025-0001001"],
+      lead_id: "L-INV",
+    };
+  });
+  const { docs, skipped } = await readBundle(refs, { doclingUrl: null, roots: [dir] });
+  expect(skipped).toHaveLength(0);
+  const res = buildEvidence(docs, { dataset: "practice", directory, invariants });
+  for (const item of res.evidence) {
+    EvidenceItem.parse(item);
+    const doc = docs.find((d) => d.ref.document_id === item.document_id)!;
+    expect(doc.text).toContain(item.quote);
+  }
+  for (const edge of res.edges) GraphEdge.parse(edge);
+  return { docs, ...res };
+}
+
+test("invariant 1: address consistency links supplier payee setup to employee home address and clears clean supplier", async () => {
+  const { evidence, edges } = await runSyntheticBundle(
+    [
+      {
+        id: "D-PS-BAD",
+        filename: "payee_setup-ACCT-990011223344.html",
+        content: `<!doctype html><html><head><title>Payee setup record ACCT-990011223344</title></head><body>
+          <div class="tb"><h1>Payee setup record</h1><div class="ref"><div class="lb">Account</div><div class="vl">ACCT-990011223344</div></div></div>
+          <div class="fx">
+            <div class="cell"><div class="lb">Payee name as keyed</div><div class="vl">Northstar Valves Co</div></div>
+            <div class="cell"><div class="lb">Address as keyed</div><div class="vl">412 Harbor Street; Redport</div></div>
+            <div class="cell"><div class="lb">Set up from</div><div class="vl">payee setup form</div></div>
+          </div></body></html>`,
+      },
+      {
+        id: "D-REG-BAD",
+        filename: "registry_extract-REG-55001122.html",
+        content: `<!doctype html><html><head><title>Company registry extract REG-55001122</title></head><body>
+          <table><tr><th>Registration number</th><td>REG-55001122</td></tr>
+          <tr><th>Entity</th><td>Northstar Valves Co</td></tr>
+          <tr><th>Registered address</th><td>901 Industrial Way; Millhaven</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-EMP",
+        filename: "personnel_file-p-00801.html",
+        content: `<!doctype html><html><head><title>Personnel file 801001</title></head><body>
+          <table><tr><th>Employee</th><td>Robin T. Vale</td></tr>
+          <tr><th>Person ID</th><td>p-00801</td></tr>
+          <tr><th>Home address</th><td>412 Harbor Street; Redport</td></tr>
+          <tr><th>Payroll account</th><td>ACCT-110022003300</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-EMP-OWN-BANK",
+        filename: "account_holder-ACCT-110022003300.html",
+        content: `<!doctype html><html><head><title>Bank details on file ACCT-110022003300</title></head><body>
+          <div class="tb"><h1>Bank details on file</h1><div class="ref"><div class="lb">Account</div><div class="vl">ACCT-110022003300</div></div></div>
+          <div class="fx">
+            <div class="cell"><div class="lb">Account holder</div><div class="vl">Robin T. Vale</div></div>
+            <div class="cell"><div class="lb">Holder address</div><div class="vl">412 Harbor Street; Redport</div></div>
+          </div></body></html>`,
+      },
+      {
+        id: "D-PS-CLEAN",
+        filename: "payee_setup-ACCT-770088009900.html",
+        content: `<!doctype html><html><head><title>Payee setup record ACCT-770088009900</title></head><body>
+          <div class="tb"><h1>Payee setup record</h1><div class="ref"><div class="lb">Account</div><div class="vl">ACCT-770088009900</div></div></div>
+          <div class="fx">
+            <div class="cell"><div class="lb">Payee name as keyed</div><div class="vl">Clean Fasteners Ltd</div></div>
+            <div class="cell"><div class="lb">Address as keyed</div><div class="vl">88 Quarry Lane; Millhaven</div></div>
+            <div class="cell"><div class="lb">Set up from</div><div class="vl">supplier master</div></div>
+          </div></body></html>`,
+      },
+    ],
+    {
+      persons: [{ person_id: "p-00801", name: "Robin T. Vale" }],
+      suppliers: [
+        { supplier_id: "supplier-00801", name: "Northstar Valves Co" },
+        { supplier_id: "supplier-00802", name: "Clean Fasteners Ltd" },
+      ],
+    },
+  );
+
+  expect(normAddr("412 Harbor Street; Redport")).toBe("412 harbor street redport");
+  const badAddr = evidence.find((e) => e.document_id === "D-PS-BAD" && e.field === "payee_setup.keyed_address")!;
+  expect(badAddr.stance).toBe("supports");
+  expect(badAddr.person_id).toBe("p-00801");
+  expect(badAddr.compared_to?.value).toContain("Robin T. Vale");
+
+  // Both supplier and employee connect to the exact same shared address node in the graph.
+  expect(has(edges, "supplier-00801", "registered_at", "address:412 Harbor Street; Redport")?.stance).toBe("supports");
+  expect(has(edges, "p-00801", "registered_at", "address:412 Harbor Street; Redport")).toBeTruthy();
+
+  // Employee's own bank account and clean supplier remain neutral (zero false positives).
+  const ownBankAddr = evidence.find(
+    (e) => e.document_id === "D-EMP-OWN-BANK" && e.field === "account_holder.holder_address",
+  )!;
+  expect(ownBankAddr.stance).toBe("neutral");
+  const cleanAddr = evidence.find((e) => e.document_id === "D-PS-CLEAN" && e.field === "payee_setup.keyed_address")!;
+  expect(cleanAddr.stance).toBe("neutral");
+});
+
+test("invariant 2: workflow overrides catch forged approval, bank redirect, and expired vs. active release_hold", async () => {
+  const { evidence, edges } = await runSyntheticBundle(
+    [
+      {
+        id: "D-CH-FORGE",
+        filename: "entry_change_history-1001.csv",
+        content: [
+          "Record,Change history about a ledger entry",
+          'Source,"Example Corp"',
+          "Journal entry,GJ-2025-0001001",
+          "Records,GJ-2025-0001001",
+          "Further changes,no",
+          "",
+          "Changed at,Changed by,Record,Record type,Field,Old value,New value",
+          "2025-03-14 14:08,Alex P. Vance (p-00810),GJ-2025-0001001,manual_journals,approval,pending,approved as p-00811",
+        ].join("\n"),
+      },
+      {
+        id: "D-CH-BANK",
+        filename: "entry_change_history-1002.csv",
+        tx_ids: ["GJ-2025-0001002"],
+        content: [
+          "Record,Change history about a ledger entry",
+          'Source,"Example Corp"',
+          "Journal entry,GJ-2025-0001002",
+          'Records,"GJ-2025-0001002, supplier-00810"',
+          "Further changes,no",
+          "",
+          "Changed at,Changed by,Record,Record type,Field,Old value,New value",
+          "2025-02-04 09:55,Sam R. Hale (p-00812),supplier-00810,vendors,bank_notice,-,ACCT-555566667777",
+        ].join("\n"),
+      },
+      {
+        id: "D-VCH",
+        filename: "vendor_change_history-supplier-00810.csv",
+        tx_ids: ["GJ-2025-0001002"],
+        content: [
+          "Record,Supplier bank detail change notices",
+          'Source,"Example Corp"',
+          "Supplier ID,supplier-00810",
+          "Supplier,Delta Security LLC",
+          "Onboarded on,2024-01-10",
+          "",
+          "Effective on,New remittance account,Reason given",
+          "2025-02-04,ACCT-555566667777,supplier notified new bank details",
+        ].join("\n"),
+      },
+      {
+        id: "D-CH-EXP",
+        filename: "entry_change_history-1003.csv",
+        tx_ids: ["GJ-2025-0001003"],
+        content: [
+          "Record,Change history about a ledger entry",
+          'Source,"Example Corp"',
+          "Journal entry,GJ-2025-0001003",
+          'Records,"GJ-2025-0001003, customer-000810"',
+          "Further changes,no",
+          "",
+          "Changed at,Changed by,Record,Record type,Field,Old value,New value",
+          "2025-12-29 09:23,Pat K. Reed (p-00813),GJ-2025-0001003,sales,release_hold,awaiting shipment,released",
+        ].join("\n"),
+      },
+      {
+        id: "D-CT-EXP",
+        filename: "contract_file-customer-000810.html",
+        tx_ids: ["GJ-2025-0001003"],
+        content: `<!doctype html><html><head><title>Customer contract file customer-000810</title></head><body>
+          <table><thead><tr><th>Reference</th><th>Contract type</th><th>Signed on</th><th>Term start</th><th>Term end</th><th>Contract value</th></tr></thead>
+          <tbody><tr><td>CT-9001</td><td>advance_billing</td><td>2024-09-01</td><td>2024-09-01</td><td>2025-09-01</td><td>120,000.00</td></tr></tbody></table>
+          </body></html>`,
+      },
+    ],
+    {
+      persons: [
+        { person_id: "p-00810", name: "Alex P. Vance" },
+        { person_id: "p-00811", name: "Jordan M. Cole" },
+        { person_id: "p-00812", name: "Sam R. Hale" },
+        { person_id: "p-00813", name: "Pat K. Reed" },
+      ],
+      suppliers: [{ supplier_id: "supplier-00810", name: "Delta Security LLC" }],
+    },
+  );
+
+  const forged = evidence.find((e) => e.field === "change_history.forged_approval")!;
+  expect(forged).toMatchObject({ stance: "supports", person_id: "p-00810", quote: "approved as p-00811" });
+  expect(has(edges, "p-00810", "forged_approval", "p-00811")?.stance).toBe("supports");
+
+  const bankChg = evidence.find((e) => e.field === "change_history.bank_change")!;
+  expect(bankChg).toMatchObject({ stance: "supports", person_id: "p-00812", extracted_value: "ACCT-555566667777" });
+  expect(has(edges, "p-00812", "changed", "ACCT-555566667777")?.stance).toBe("supports");
+
+  const expiredRel = evidence.find((e) => e.field === "change_history.release_hold")!;
+  expect(expiredRel.stance).toBe("supports");
+  expect(expiredRel.compared_to?.value).toContain("expired");
+
+  // Active advance_billing contract refutes a release_hold flag cleanly.
+  const activeRes = await runSyntheticBundle([
+    {
+      id: "D-CH-ACT",
+      filename: "entry_change_history-1004.csv",
+      content: [
+        "Record,Change history about a ledger entry",
+        'Source,"Example Corp"',
+        "Journal entry,GJ-2025-0001004",
+        "Records,GJ-2025-0001004",
+        "",
+        "Changed at,Changed by,Record,Record type,Field,Old value,New value",
+        "2025-11-24 11:36,Pat K. Reed (p-00813),GJ-2025-0001004,sales,release_hold,awaiting shipment,released",
+      ].join("\n"),
+    },
+    {
+      id: "D-CT-ACT",
+      filename: "contract_file-customer-000811.html",
+      content: `<!doctype html><html><head><title>Customer contract file customer-000811</title></head><body>
+        <table><thead><tr><th>Reference</th><th>Contract type</th><th>Signed on</th><th>Term start</th><th>Term end</th><th>Contract value</th></tr></thead>
+        <tbody><tr><td>CT-9002</td><td>advance_billing</td><td>2023-03-09</td><td>2023-03-09</td><td>2026-03-08</td><td>250,000.00</td></tr></tbody></table>
+        </body></html>`,
+    },
+  ]);
+  expect(activeRes.evidence.find((e) => e.field === "change_history.release_hold")?.stance).toBe("refutes");
+});
+
+test("invariant 3: expense claim vs. receipt flags partial overclaim without refuting, and refutes exact clean claim", async () => {
+  // Partially inflated claim: line 1 inflated (+45.00), line 2 exact match.
+  const inflated = await runSyntheticBundle([
+    {
+      id: "D-CLM-1",
+      filename: "claim_form-2001.html",
+      content: `<!doctype html><html><head><title>Expense claim form EC-9001</title></head><body>
+        <table><tr><th>Claimant</th><td>Casey L. Ward</td></tr><tr><th>Person ID</th><td>p-00820</td></tr></table>
+        <table><thead><tr><th>Line</th><th>Category</th><th>Merchant</th><th>Expense date</th><th>Claimed</th><th>Note</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>Office</td><td>Stationery Hub</td><td>2025-04-02</td><td>445.00</td><td>-</td></tr>
+          <tr><td>2</td><td>Meals</td><td>Corner Cafe</td><td>2025-04-03</td><td>42.50</td><td>-</td></tr>
+        </tbody></table>
+        <table><tr><th>Total claimed</th><td>USD 487.50</td></tr></table></body></html>`,
+    },
+    {
+      id: "D-RCPT-1",
+      filename: "expense_receipt-2001.1.html",
+      content: `<!doctype html><html><head><title>Receipt R1001</title></head><body>
+        <div class="c"><div class="name">Stationery Hub</div></div>
+        <table><tr><td>Receipt No.</td><td>R1001</td></tr><tr><td>Total</td><td>USD 400.00</td></tr></table></body></html>`,
+    },
+    {
+      id: "D-RCPT-2",
+      filename: "expense_receipt-2001.2.html",
+      content: `<!doctype html><html><head><title>Receipt R1002</title></head><body>
+        <div class="c"><div class="name">Corner Cafe</div></div>
+        <table><tr><td>Receipt No.</td><td>R1002</td></tr><tr><td>Total</td><td>USD 42.50</td></tr></table></body></html>`,
+    },
+  ]);
+
+  const overLine = inflated.evidence.find((e) => e.field === "claim_form.line" && e.extracted_value === "445.00")!;
+  const okLine = inflated.evidence.find((e) => e.field === "claim_form.line" && e.extracted_value === "42.50")!;
+  expect(overLine).toMatchObject({ stance: "supports", person_id: "p-00820" });
+  expect(overLine.compared_to?.value).toContain("+45.00 overclaimed");
+  // Exact-match line on a partially inflated claim stays neutral (does NOT refute the lead!).
+  expect(okLine.stance).toBe("neutral");
+  expect(inflated.evidence.some((e) => e.stance === "refutes")).toBe(false);
+
+  // Fully clean claim: all lines match receipts → total refutes overclaim hypothesis.
+  const clean = await runSyntheticBundle([
+    {
+      id: "D-CLM-2",
+      filename: "claim_form-2002.html",
+      content: `<!doctype html><html><head><title>Expense claim form EC-9002</title></head><body>
+        <table><tr><th>Claimant</th><td>Morgan D. Shaw</td></tr><tr><th>Person ID</th><td>p-00821</td></tr></table>
+        <table><thead><tr><th>Line</th><th>Category</th><th>Merchant</th><th>Expense date</th><th>Claimed</th><th>Note</th></tr></thead>
+        <tbody><tr><td>1</td><td>Meals</td><td>Corner Cafe</td><td>2025-05-10</td><td>64.20</td><td>-</td></tr></tbody></table>
+        <table><tr><th>Total claimed</th><td>USD 64.20</td></tr></table></body></html>`,
+    },
+    {
+      id: "D-RCPT-3",
+      filename: "expense_receipt-2002.1.html",
+      content: `<!doctype html><html><head><title>Receipt R1003</title></head><body>
+        <div class="c"><div class="name">Corner Cafe</div></div>
+        <table><tr><td>Receipt No.</td><td>R1003</td></tr><tr><td>Total</td><td>USD 64.20</td></tr></table></body></html>`,
+    },
+  ]);
+  expect(clean.evidence.find((e) => e.field === "claim_form.amount")?.stance).toBe("refutes");
+});
+
+test("invariant 4: payroll ghost-hire flags record created with no HR action and clears approved HR action", async () => {
+  const ghost = await runSyntheticBundle([
+    {
+      id: "D-CH-GHOST",
+      filename: "entry_change_history-3001.csv",
+      content: [
+        "Record,Change history about a ledger entry",
+        'Source,"Example Corp"',
+        "Journal entry,GJ-2025-0003001",
+        'Records,"GJ-2025-0003001, p-00831"',
+        "Further changes,no",
+        "",
+        "Changed at,Changed by,Record,Record type,Field,Old value,New value",
+        "2025-05-07 16:50,Taylor J. Brooks (p-00830),p-00831,people,record,-,created",
+        "",
+        "HR actions on the employee record",
+        "HR action,Effective on,Amount,Approved by,Reference",
+        "None recorded,-,-,-,-",
+      ].join("\n"),
+    },
+  ]);
+
+  const created = ghost.evidence.find((e) => e.field === "change_history.record_created")!;
+  const noHr = ghost.evidence.find((e) => e.field === "change_history.hr_actions_none")!;
+  expect(created).toMatchObject({ stance: "supports", person_id: "p-00830" });
+  expect(noHr).toMatchObject({ stance: "supports", person_id: "p-00830", quote: "None recorded" });
+  expect(has(ghost.edges, "p-00830", "created_record", "p-00831")?.stance).toBe("supports");
+
+  // Legitimate HR action (e.g. resignation withdrawn approved by HR lead) clears cleanly.
+  const legit = await runSyntheticBundle([
+    {
+      id: "D-CH-LEGIT",
+      filename: "entry_change_history-3002.csv",
+      content: [
+        "Record,Change history about a ledger entry",
+        'Source,"Example Corp"',
+        "Journal entry,GJ-2025-0003002",
+        'Records,"GJ-2025-0003002, p-00832"',
+        "Further changes,no",
+        "",
+        "Changed at,Changed by,Record,Record type,Field,Old value,New value",
+        "None recorded,-,-,-,-,-,-",
+        "",
+        "HR actions on the employee record",
+        "HR action,Effective on,Amount,Approved by,Reference",
+        "resignation_withdrawn,2025-08-03,0.00,Chris V. Holt (p-00833),HR-97729",
+      ].join("\n"),
+    },
+  ]);
+  expect(legit.evidence.find((e) => e.field === "change_history.hr_action")?.stance).toBe("refutes");
+  expect(legit.evidence.some((e) => e.stance === "supports")).toBe(false);
+});
+
+test("invariant 4b + switches: post-termination payroll bank change triggers supports, contrary active employment refutes, and rules toggle independently", async () => {
+  const postTermFiles = [
+    {
+      id: "D-PF-TERM",
+      filename: "personnel_file-p-00840.html",
+      content: `<!doctype html><html><head><title>Personnel file 840001</title></head><body>
+        <table><tr><th>Employee</th><td>Dana Q. Stone</td></tr>
+        <tr><th>Person ID</th><td>p-00840</td></tr>
+        <tr><th>Leave date</th><td>2025-06-15</td></tr>
+        <tr><th>Payroll account</th><td>ACCT-444400001111</td></tr></table></body></html>`,
+    },
+    {
+      id: "D-BCH-POST",
+      filename: "bank_change_history-p-00840.csv",
+      content: [
+        "Record,Payroll bank detail change history",
+        'Source,"Example Corp"',
+        "Employee number,840001",
+        "Name,Dana Q. Stone",
+        "Person ID,p-00840",
+        "",
+        "Changed on,Old account,New account,Request",
+        "2025-06-20,ACCT-444400001111,ACCT-999988887777,portal edit",
+      ].join("\n"),
+    },
+  ];
+
+  // Enabled → flags post-termination bank change with exact verbatim quote.
+  const on = await runSyntheticBundle(postTermFiles);
+  const flagged = on.evidence.find((e) => e.field === "bank_change_history.payroll_bank_change")!;
+  expect(flagged).toMatchObject({ stance: "supports", person_id: "p-00840", quote: "ACCT-999988887777" });
+  expect(flagged.compared_to?.value).toContain("on/after leave date 2025-06-15");
+
+  // Switched OFF independently → stays neutral while preserving extracted quote.
+  const off = await runSyntheticBundle(postTermFiles, undefined, { payrollAuthAndBankChanges: false });
+  expect(off.evidence.find((e) => e.field === "bank_change_history.payroll_bank_change")?.stance).toBe("neutral");
+
+  // Pre-leave bank change preserves contrary `refutes` evidence.
+  const active = await runSyntheticBundle([
+    postTermFiles[0]!,
+    {
+      id: "D-BCH-PRE",
+      filename: "bank_change_history-p-00840.csv",
+      content: [
+        "Record,Payroll bank detail change history",
+        'Source,"Example Corp"',
+        "Employee number,840001",
+        "Name,Dana Q. Stone",
+        "Person ID,p-00840",
+        "",
+        "Changed on,Old account,New account,Request",
+        "2025-04-10,ACCT-444400001111,ACCT-555511112222,signed form",
+      ].join("\n"),
+    },
+  ]);
+  expect(active.evidence.find((e) => e.field === "bank_change_history.payroll_bank_change")?.stance).toBe("refutes");
 });
