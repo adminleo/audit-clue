@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { loadConfig } from "../config.ts";
 import { PbcClient } from "./client.ts";
 
-function make({ dryRun = false, budget = 3 } = {}) {
+function make({ dryRun = false, budget = 3, teamUnits = 0 as number | null } = {}) {
   const root = mkdtempSync(join(tmpdir(), "pbc-"));
   const env = {
     AUDIT_CLUE_TOKEN: "t",
@@ -14,7 +14,11 @@ function make({ dryRun = false, budget = 3 } = {}) {
     AUDIT_CLUE_BUDGET_PRACTICE: String(budget),
   };
   const calls: string[][] = [];
-  const http = (async (_url: string, init: RequestInit) => {
+  const http = (async (url: string, init: RequestInit) => {
+    if (url.endsWith("/api/practice/usage")) {
+      if (teamUnits === null) return new Response("down", { status: 503 });
+      return Response.json({ metered_units: teamUnits + calls.flat().length });
+    }
     const ids: string[] = JSON.parse(init.body as string).transaction_ids;
     calls.push(ids);
     return Response.json({
@@ -60,4 +64,21 @@ test("dry run sends nothing", async () => {
   expect((await client.request(["GJ-2025-0000009"], "dry run check")).mode).toBe("dry_run");
   expect(calls).toEqual([]);
   expect(client.unitsUsed()).toBe(0);
+});
+
+test("units the team spent elsewhere count against the budget", async () => {
+  const { client, calls } = make({ budget: 3, teamUnits: 2 });
+  expect((await client.request(["GJ-2025-0000011"], "fits the team budget")).mode).toBe("live");
+  const blocked = await client.request(["GJ-2025-0000012"], "team budget is spent");
+  expect(blocked.mode).toBe("blocked_budget");
+  expect(blocked.error).toContain("used by the team");
+  expect(calls).toHaveLength(1);
+});
+
+test("no live request when team usage cannot be read", async () => {
+  const { client, calls } = make({ teamUnits: null });
+  const entry = await client.request(["GJ-2025-0000013"], "usage endpoint is down");
+  expect(entry.mode).toBe("blocked_budget");
+  expect(entry.error).toContain("team usage unavailable");
+  expect(calls).toEqual([]);
 });
