@@ -3,7 +3,7 @@
  * clear the look-alikes, and auditor decisions (pursue, dismiss, undo) change the cases. No network, no units.
  */
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../config.ts";
@@ -11,17 +11,19 @@ import { type Db, openDb } from "../db.ts";
 import { ingestLocalFiles } from "../ingest/index.ts";
 import { PbcClient } from "../pbc/client.ts";
 import { Store } from "../store.ts";
-import type { WbDecision } from "@audit-clue/contracts";
+import { type EvidenceItem, Lead, type WbDecision } from "@audit-clue/contracts";
 import { writeSampleCase } from "../preview/sample.ts";
 import { Workbench } from "./engine.ts";
 
 const AUDITOR = { user_id: "u-test", name: "Test Auditor" };
 let db: Db;
 let wb: Workbench;
+let dataDir: string;
 
 beforeAll(async () => {
   const root = mkdtempSync(join(tmpdir(), "wb-"));
   const cfg = loadConfig(undefined, { AUDIT_CLUE_BUDGET_PRACTICE: "10" }, root);
+  dataDir = cfg.dataDir;
   writeSampleCase(cfg.dataDir);
   db = await openDb(cfg);
   await ingestLocalFiles(cfg, db);
@@ -108,4 +110,88 @@ test("sending a suggested request in dry run logs it and spends nothing; sending
   const decision = wb.decisions.all().find((d) => d.action === "send")!;
   expect(() => wb.undo(decision.decision_id, AUDITOR, null)).toThrow("cannot be undone");
   expect((await wb.requests()).suggestions.find((s) => s.suggestion_id === "s-pay_spike")?.status).toBe("sent");
+});
+
+test("extra person-attributed detector leads produce request suggestions and stop once the person is proven", async () => {
+  const root = mkdtempSync(join(tmpdir(), "wb-det-"));
+  const cfg = { ...loadConfig(undefined, { AUDIT_CLUE_BUDGET_PRACTICE: "10" }, root), dataDir };
+  const [tx] = await db.rows<{ tx_id: string }>("SELECT tx_id FROM ledger LIMIT 1");
+  mkdirSync(cfg.stateDir, { recursive: true });
+  const detLead = Lead.parse({
+    lead_id: "v1-split_po-p-00002",
+    dataset: cfg.dataset,
+    person_id: "p-00002",
+    pattern_id: "P6",
+    hypothesis: "Split purchase orders clustered just below the approval limit.",
+    signals: [
+      {
+        detector_id: "split_po",
+        pattern_id: "P6",
+        summary: "3 invoices within 7 days below approval limit",
+        tx_ids: [tx!.tx_id],
+        zip_paths: [],
+        weight: 0.85,
+        base_rate: 0.05,
+      },
+    ],
+    suspicion_score: 0.81,
+    candidate_tx: [
+      {
+        tx_id: tx!.tx_id,
+        reason: "Check purchase orders and approval trail for split invoices below limit",
+        expected_value: 0.85,
+        names_actor: false,
+      },
+    ],
+  });
+  writeFileSync(join(cfg.stateDir, "leads.json"), JSON.stringify([detLead], null, 2));
+  const localWb = new Workbench(cfg, db, new PbcClient(cfg), new Store(cfg));
+  const before = await localWb.requests();
+  const sug = before.suggestions.find((s) => s.suggestion_id === "s-det-v1-split_po-p-00002");
+  expect(sug).toBeDefined();
+  expect(sug!.tx_ids).toEqual([tx!.tx_id]);
+  expect(sug!.settles.map((c) => c.case_id)).toEqual(["c-p-00002"]);
+
+  // Once two distinct supporting PBC documents prove p-00002, unsent suggestions for p-00002 are suppressed.
+  const ev: EvidenceItem[] = [
+    {
+      evidence_id: "E-1",
+      dataset: cfg.dataset,
+      lead_id: detLead.lead_id,
+      person_id: "p-00002",
+      source: "pbc",
+      document_id: "D-1",
+      zip_path: null,
+      tx_id: tx!.tx_id,
+      field: "registry.owner",
+      extracted_value: "p-00002",
+      compared_to: null,
+      stance: "supports",
+      quote: "Owner p-00002",
+      extractor: "rule",
+      confidence: 1,
+      page: 1,
+    },
+    {
+      evidence_id: "E-2",
+      dataset: cfg.dataset,
+      lead_id: detLead.lead_id,
+      person_id: "p-00002",
+      source: "pbc",
+      document_id: "D-2",
+      zip_path: null,
+      tx_id: tx!.tx_id,
+      field: "change_history.forged_approval",
+      extracted_value: "p-00002",
+      compared_to: null,
+      stance: "supports",
+      quote: "Approved under override",
+      extractor: "rule",
+      confidence: 1,
+      page: 1,
+    },
+  ];
+  writeFileSync(join(cfg.stateDir, "evidence.jsonl"), ev.map((x) => JSON.stringify(x)).join("\n") + "\n");
+  const after = await localWb.requests();
+  expect(after.suggestions.find((s) => s.suggestion_id === "s-det-v1-split_po-p-00002")).toBeUndefined();
 });

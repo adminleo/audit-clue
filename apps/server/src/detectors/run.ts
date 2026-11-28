@@ -7,6 +7,14 @@ import type { Config } from "../config.ts";
 import type { Db } from "../db.ts";
 import { inside } from "../safe-path.ts";
 import { computePairPMI, type WorkflowPair } from "../graph/analytics.ts";
+import { chdbLog, loggedModel } from "../llm/log.ts";
+import { geminiModel, loadLlmConfig } from "../llm/model.ts";
+import {
+  createFixturePolicyModel,
+  extractPolicyRules,
+  type PolicySqlRow,
+  runPolicyToSqlPipeline,
+} from "../llm/policy_sql.ts";
 import { runPeerAnomalyDetection } from "./anomaly.ts";
 import { attributeLeads, type ReceivedDoc } from "./attribution.ts";
 import { readControls } from "./controls.ts";
@@ -14,8 +22,14 @@ import { schemeFirstLeads } from "./scheme-first.ts";
 import { runDetectors } from "./v0.ts";
 import { type DetectorV1Switches, findingsToLeads, freeRecordsFromDb, runDetectorsV1OnFree } from "./v1.ts";
 
-/** Which detector families run; every family and every v1 rule defaults to on. */
-export type DetectSwitches = { v0?: boolean; v1?: boolean | DetectorV1Switches; anomaly?: boolean; graphPmi?: boolean };
+/** Which detector families run; every deterministic family defaults to on, policySql is opt-in (or AUDIT_CLUE_POLICY_SQL=1). */
+export type DetectSwitches = {
+  v0?: boolean;
+  v1?: boolean | DetectorV1Switches;
+  anomaly?: boolean;
+  graphPmi?: boolean;
+  policySql?: boolean | "live" | "fixture";
+};
 
 const round3 = (v: number) => Math.round(v * 1000) / 1000;
 
@@ -156,7 +170,14 @@ export async function runAllDetectors(
   const leads: Lead[] = switches.v0 === false ? [] : await runDetectors(ds, db, recordsDir);
   const controls = await readControls(recordsDir);
   const fyEnd = controls.closes[0]?.day;
-  const needFree = switches.v1 !== false || switches.anomaly !== false || switches.graphPmi !== false;
+  const policyMode =
+    switches.policySql === "fixture" || switches.policySql === "live"
+      ? switches.policySql
+      : switches.policySql === true || Bun.env.AUDIT_CLUE_POLICY_SQL === "1"
+        ? "live"
+        : null;
+  const needFree =
+    switches.v1 !== false || switches.anomaly !== false || switches.graphPmi !== false || policyMode !== null;
   const free = needFree ? await freeRecordsFromDb(ds, db, fyEnd, recordsDir) : null;
   if (free && switches.v1 !== false) {
     const expenseLimit = controls.expense?.amount;
@@ -164,6 +185,72 @@ export async function runAllDetectors(
     leads.push(
       ...findingsToLeads(ds, runDetectorsV1OnFree(free, { switches: sub, expenseLimit, fiscalYearEnd: fyEnd })),
     );
+  }
+  if (free && policyMode && Object.keys(free.policies).length > 0) {
+    const llmCfg = loadLlmConfig();
+    if (policyMode === "fixture" || llmCfg.apiKey) {
+      try {
+        const rules = extractPolicyRules(free.policies);
+        const model =
+          policyMode === "fixture"
+            ? createFixturePolicyModel(rules)
+            : loggedModel(
+                geminiModel(llmCfg),
+                chdbLog(db),
+                { dataset: ds, purpose: "hypothesis", lead_id: null },
+                llmCfg.apiKey,
+              );
+        const titleByPerson = new Map(free.staff.map((p) => [p.personId, p.title]));
+        const polRes = await runPolicyToSqlPipeline({
+          policies: free.policies,
+          model,
+          modelName: llmCfg.modelReason,
+          titleByPerson,
+          executeSql: (sql) => db.rows<PolicySqlRow>(`${sql} SETTINGS readonly = 1, max_execution_time = 10`),
+        });
+        for (const acc of polRes.accepted) {
+          const byPerson = new Map<string, string[]>();
+          for (const row of acc.rows) {
+            const list = byPerson.get(row.person_id) ?? [];
+            if (!list.includes(row.tx_id)) list.push(row.tx_id);
+            byPerson.set(row.person_id, list);
+          }
+          for (const [personId, txIds] of byPerson) {
+            const score = round3(Math.max(0.1, 0.65 * (1 - acc.maxPeerPrevalence)));
+            const summary = `Policy rule (${acc.spec.policy_path}): ${acc.spec.title}`;
+            leads.push(
+              Lead.parse({
+                lead_id: `polsql-${acc.spec.proposal_id}-${personId}`,
+                dataset: ds,
+                person_id: personId,
+                pattern_id: "PX",
+                hypothesis: `${acc.spec.rationale} [quote: ${acc.spec.source_quote}]`,
+                signals: [
+                  {
+                    detector_id: "policy_sql",
+                    pattern_id: "PX",
+                    summary,
+                    tx_ids: txIds.slice(0, 3),
+                    zip_paths: [acc.spec.policy_path],
+                    weight: 0.65,
+                    base_rate: round3(acc.maxPeerPrevalence),
+                  },
+                ],
+                suspicion_score: score,
+                candidate_tx: txIds.slice(0, 3).map((tx_id) => ({
+                  tx_id,
+                  reason: `${summary} (settle via ${acc.spec.settling_document})`,
+                  expected_value: score,
+                  names_actor: false,
+                })),
+              }),
+            );
+          }
+        }
+      } catch (err) {
+        console.warn(`[detect] policy_sql skipped: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
   }
   if (free && switches.anomaly !== false) leads.push(...anomalyLeads(ds, free));
   if (free && switches.graphPmi !== false && leads.length > 0) {

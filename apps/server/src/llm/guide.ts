@@ -3,7 +3,7 @@
  * from tool results, and unsourced sentences are dropped in code (ask).
  */
 import { z } from "zod";
-import type { Lead, PlannerNext } from "@audit-clue/contracts";
+import type { EvidenceItem, Lead, PlannerNext } from "@audit-clue/contracts";
 import { callsOf, type Content, jsonSchema, LlmError, type Model, textOf } from "./model.ts";
 import { AnswerDraft, type Checked, keepSourced, Seen } from "./sources.ts";
 import { declarations, type Tool } from "./tools.ts";
@@ -40,7 +40,22 @@ export const NextStep = z.object({
 export type NextStep = z.infer<typeof NextStep>;
 
 /** Gemini words the title and why; tx_ids, units and reason come unchanged from the planner. */
-export async function explainNextStep(model: Model, modelName: string, next: PlannerNext, lead: Lead | null) {
+export async function explainNextStep(
+  model: Model,
+  modelName: string,
+  next: PlannerNext,
+  lead: Lead | null,
+  evidence: EvidenceItem[] = [],
+) {
+  const relevantEvidence = evidence
+    .filter(
+      (e) =>
+        (next.lead_id && e.lead_id === next.lead_id) ||
+        (lead?.person_id && e.person_id === lead.person_id) ||
+        (e.tx_id && next.tx_ids.includes(e.tx_id)),
+    )
+    .slice(0, 10)
+    .map((e) => ({ field: e.field, stance: e.stance, document_id: e.document_id, quote: e.quote }));
   const res = await model({
     model: modelName,
     system: [
@@ -49,7 +64,20 @@ export async function explainNextStep(model: Model, modelName: string, next: Pla
       "and do not call anyone guilty. Only restate why this document can confirm or clear the lead.",
       DATA_NOT_INSTRUCTIONS,
     ].join(" "),
-    contents: [{ role: "user", parts: [{ text: JSON.stringify({ planner_next: next, lead }) }] }],
+    contents: [
+      {
+        role: "user",
+        parts: [
+          {
+            text: JSON.stringify({
+              planner_next: next,
+              lead,
+              ...(relevantEvidence.length ? { existing_evidence: relevantEvidence } : {}),
+            }),
+          },
+        ],
+      },
+    ],
     responseJsonSchema: jsonSchema(Explanation),
   });
   const { title, why } = parseJson(textOf(res.parts), Explanation);

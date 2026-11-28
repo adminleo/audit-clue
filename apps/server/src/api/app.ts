@@ -22,9 +22,10 @@ import { FigureStore } from "../espresso/figures.ts";
 import { PRESETS } from "../espresso/presets.ts";
 import { ensureGraph, entries, personCase } from "../graph/index.ts";
 import { graphRoutes } from "../graph/routes.ts";
+import { readReceived } from "../evidence/index.ts";
 import { ingest } from "../ingest/index.ts";
 import { PbcClient, type PbcDocument } from "../pbc/client.ts";
-import { nextRequest } from "../planner/index.ts";
+import { nextRequest, settledTargetsFromStore } from "../planner/index.ts";
 import { Store } from "../store.ts";
 import { indexExpense } from "../review/expense.ts";
 import { latestVerdicts, proveDraft, recordOverride } from "../review/proof.ts";
@@ -248,14 +249,21 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
     "/api/planner/next": async (req) => {
       const { pbc, store } = await context(req);
       const unavailable = new Set([...pbc.requestedIds(), ...pbc.cachedIds()]);
-      return Response.json(nextRequest(store.leads(), (t) => unavailable.has(t)));
+      const leads = store.leads();
+      const settledTargets = settledTargetsFromStore(leads, store.evidence(), pbc.cachedResponses());
+      return Response.json(nextRequest(leads, (t) => unavailable.has(t), { settledTargets }));
     },
 
     "/api/pbc": {
       POST: async (req) => {
-        const { pbc } = await context(req);
+        const { cfg, db, pbc } = await context(req);
         const body = PbcRequestBody.parse(await req.json());
         const result = await pbc.request(body.tx_ids, body.reason, body.lead_id);
+        if (result.mode === "live") {
+          await readReceived(cfg, db, pbc, { download: true }).catch((err) =>
+            console.warn(`[pbc] reading returned documents failed: ${err instanceof Error ? err.message : err}`),
+          );
+        }
         if (body.tx_ids.length === 1 && (result.mode === "live" || result.mode === "cache_hit")) {
           try {
             await indexExpense(pbc, body.tx_ids[0]!, !pbc.cfg.dryRun);

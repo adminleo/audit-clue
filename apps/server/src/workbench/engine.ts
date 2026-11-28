@@ -26,6 +26,7 @@ import type { Db } from "../db.ts";
 import { parseFile } from "../evidence/parse/index.ts";
 import { readReceived } from "../evidence/index.ts";
 import type { PbcClient } from "../pbc/client.ts";
+import { settledTargetsFromStore } from "../planner/index.ts";
 import type { Store } from "../store.ts";
 import { ensureDetectorLeads } from "../detectors/run.ts";
 import { latestVerdicts } from "../review/proof.ts";
@@ -162,6 +163,18 @@ export class Workbench {
     return s;
   }
 
+  /** Suggestions excluding unsent requests whose every target is already proven/settled by received evidence. */
+  private activeSuggestions(a: Analysis, sent: Set<string>): SuggestionModel[] {
+    const settled = settledTargetsFromStore(a.leads, this.store.evidence(), this.pbc.cachedResponses());
+    const provenCases = new Set([...settled].filter((id) => id.startsWith("p-")).map((id) => `c-${id}`));
+    return this.suggestions(a).filter((s) => {
+      if (s.tx_ids.every((t) => sent.has(t))) return true;
+      if (s.settles.length > 0 && s.settles.every((c) => provenCases.has(c))) return false;
+      if (s.settles.length === 0 && s.lead_id && settled.has(s.lead_id)) return false;
+      return true;
+    });
+  }
+
   /** Entries already asked for (live or dry run): a request for them is not suggested again. */
   private sentTx(): Set<string> {
     return new Set(this.pbc.log().flatMap((e) => (e.mode === "live" || e.mode === "dry_run" ? e.tx_ids : [])));
@@ -185,12 +198,13 @@ export class Workbench {
 
   private async caseCtx(): Promise<CaseContext> {
     const a = await this.analysis();
+    const sent = this.sentTx();
     return {
       a,
       decisions: this.decisions,
       evidence: this.store.evidence(),
-      suggestions: this.suggestions(a),
-      sentTx: this.sentTx(),
+      suggestions: this.activeSuggestions(a, sent),
+      sentTx: sent,
       testCalls: this.testCalls(),
     };
   }
@@ -525,7 +539,7 @@ export class Workbench {
     const sent = this.sentTx();
     const live = this.decisions.live();
     const cards = new Map((await this.cases()).map((c) => [c.case_id, c]));
-    const suggestions = this.suggestions(a)
+    const suggestions = this.activeSuggestions(a, sent)
       .filter((s) => !s.settles.length || s.settles.some((c) => cards.has(c)))
       .map((s, i) => {
         const skip = this.decisions.latest({ kind: "suggestion", id: s.suggestion_id }, ["skip"], live);
