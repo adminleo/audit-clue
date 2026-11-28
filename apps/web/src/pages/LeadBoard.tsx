@@ -45,7 +45,7 @@ export function LeadBoard() {
                   return (
                     <tr key={l.lead_id}>
                       <td>
-                        <Link to={`/person/${l.person_id}`}>{l.person_id}</Link>
+                        <Link to={`/app/person/${l.person_id}`}>{l.person_id}</Link>
                         <div className="muted">{l.hypothesis}</div>
                       </td>
                       <td>{l.pattern_id}</td>

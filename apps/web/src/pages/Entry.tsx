@@ -39,7 +39,7 @@ export function Entry() {
           <ul>
             {e.persons.map((p) => (
               <li key={`${p.person_id}-${p.relation}`}>
-                <Link to={`/person/${p.person_id}`}>{p.person_id}</Link> ({p.relation})
+                <Link to={`/app/person/${p.person_id}`}>{p.person_id}</Link> ({p.relation})
               </li>
             ))}
           </ul>
@@ -48,7 +48,7 @@ export function Entry() {
             <ul>
               {e.document_ids.map((d) => (
                 <li key={d}>
-                  <Link to={`/doc/${d}`}>{d}</Link>
+                  <Link to={`/app/doc/${d}`}>{d}</Link>
                 </li>
               ))}
             </ul>

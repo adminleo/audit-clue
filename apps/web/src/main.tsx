@@ -1,7 +1,10 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Route, Routes } from "react-router";
-import { Layout } from "./Layout.tsx";
+import { ADMIN_NAV, APP_NAV, Layout } from "./Layout.tsx";
+import { AdminDashboard } from "./admin/AdminDashboard.tsx";
+import { AdminRecords } from "./admin/AdminRecords.tsx";
+import { Landing } from "./Landing.tsx";
 import { Accusations } from "./pages/Accusations.tsx";
 import { DocumentViewer, ZipViewer } from "./pages/DocumentViewer.tsx";
 import { Entry } from "./pages/Entry.tsx";
@@ -15,7 +18,8 @@ createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <BrowserRouter>
       <Routes>
-        <Route element={<Layout />}>
+        <Route index element={<Landing />} />
+        <Route path="app" element={<Layout area="Workbench" nav={APP_NAV} other={["/admin", "Admin dashboard"]} />}>
           <Route index element={<LeadBoard />} />
           <Route path="person/:personId" element={<PersonCaseFile />} />
           <Route path="entry/:txId" element={<Entry />} />
@@ -24,6 +28,10 @@ createRoot(document.getElementById("root")!).render(
           <Route path="planner" element={<Planner />} />
           <Route path="accuse/:draftId?" element={<Accusations />} />
           <Route path="log" element={<Log />} />
+        </Route>
+        <Route path="admin" element={<Layout area="Admin" nav={ADMIN_NAV} other={["/app", "Open workbench"]} />}>
+          <Route index element={<AdminDashboard />} />
+          <Route path="records/:table?" element={<AdminRecords />} />
         </Route>
       </Routes>
     </BrowserRouter>

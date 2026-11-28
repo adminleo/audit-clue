@@ -74,24 +74,30 @@ Every Gemini call, appended to the ClickHouse trail table `llm_calls`: `call_id,
 
 All responses are JSON objects matching the schemas above. Query `?dataset=` defaults to config.
 
-| Method | Path                                             | Returns                                                                                                   |
-| ------ | ------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
-| GET    | `/api/config`                                    | `{dataset, dry_run, budget:{limit, used, remaining}}`                                                     |
-| GET    | `/api/leads`                                     | `Lead[]` sorted by suspicion_score                                                                        |
-| GET    | `/api/leads/{lead_id}`                           | `Lead`                                                                                                    |
-| GET    | `/api/persons/{person_id}`                       | `{person: Person, leads: Lead[], entries: LedgerEntry[], graph: {nodes[], edges[]}}`                      |
-| GET    | `/api/entries/{tx_id}`                           | `LedgerEntry` (lines[] + linked people + cached document_ids)                                             |
-| GET    | `/api/documents/{document_id}`                   | `{document: Document, evidence: EvidenceItem[]}`; `/raw` serves the file                                  |
-| GET    | `/api/zip/{zip_path}`                            | `{zip_path, evidence: EvidenceItem[]}`; `?raw=1` serves the file                                          |
-| GET    | `/api/planner/next`                              | `{tx_ids[], lead_id, reason, expected_value, units}`, or `null` when no lead has an unrequested candidate |
-| POST   | `/api/pbc`                                       | body `{tx_ids[], reason, lead_id}` → `PbcLogEntry` (goes through the cached client)                       |
-| GET    | `/api/drafts` / POST `/api/drafts` (`{lead_id}`) | `AccusationDraft[]` / `AccusationDraft`                                                                   |
-| POST   | `/api/login`                                     | body `{user, password}` → session cookie                                                                  |
-| POST   | `/api/drafts/{draft_id}/approve`                 | body `{phrase, approved_by}` → starts Vonage Verify, returns draft (`approval.second_factor.request_id`)  |
-| POST   | `/api/drafts/{draft_id}/verify`                  | body `{code}` → draft `approved`                                                                          |
-| POST   | `/api/drafts/{draft_id}/send`                    | body `{confirm: true}` → draft with response                                                              |
-| POST   | `/api/drafts/{draft_id}/withdraw`                | final only → draft                                                                                        |
-| GET    | `/api/log`                                       | `{pbc: PbcLogEntry[], accusations: AccusationDraft[], llm: LlmCall[]}` (queried from ClickHouse)          |
+| Method | Path                                                | Returns                                                                                                   |
+| ------ | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| GET    | `/api/config`                                       | `{dataset, dry_run, budget:{limit, used, remaining}}`                                                     |
+| GET    | `/api/leads`                                        | `Lead[]` sorted by suspicion_score                                                                        |
+| GET    | `/api/leads/{lead_id}`                              | `Lead`                                                                                                    |
+| GET    | `/api/persons/{person_id}`                          | `{person: Person, leads: Lead[], entries: LedgerEntry[], graph: {nodes[], edges[]}}`                      |
+| GET    | `/api/entries/{tx_id}`                              | `LedgerEntry` (lines[] + linked people + cached document_ids)                                             |
+| GET    | `/api/documents/{document_id}`                      | `{document: Document, evidence: EvidenceItem[]}`; `/raw` serves the file                                  |
+| GET    | `/api/zip/{zip_path}`                               | `{zip_path, evidence: EvidenceItem[]}`; `?raw=1` serves the file                                          |
+| GET    | `/api/planner/next`                                 | `{tx_ids[], lead_id, reason, expected_value, units}`, or `null` when no lead has an unrequested candidate |
+| POST   | `/api/pbc`                                          | body `{tx_ids[], reason, lead_id}` → `PbcLogEntry` (goes through the cached client)                       |
+| GET    | `/api/drafts` / POST `/api/drafts` (`{lead_id}`)    | `AccusationDraft[]` / `AccusationDraft`                                                                   |
+| POST   | `/api/login`                                        | body `{user, password}` → session cookie                                                                  |
+| POST   | `/api/drafts/{draft_id}/approve`                    | body `{phrase, approved_by}` → starts Vonage Verify, returns draft (`approval.second_factor.request_id`)  |
+| POST   | `/api/drafts/{draft_id}/verify`                     | body `{code}` → draft `approved`                                                                          |
+| POST   | `/api/drafts/{draft_id}/send`                       | body `{confirm: true}` → draft with response                                                              |
+| POST   | `/api/drafts/{draft_id}/withdraw`                   | final only → draft                                                                                        |
+| GET    | `/api/log`                                          | `{pbc: PbcLogEntry[], accusations: AccusationDraft[], llm: LlmCall[]}` (queried from ClickHouse)          |
+| GET    | `/api/admin/overview`                               | `AdminOverview`: ledger/record counts, date range, total debits, self-approved and after-year-end counts  |
+| GET    | `/api/admin/monthly`                                | `AdminMonthly[]`: entries per month and source                                                            |
+| GET    | `/api/admin/people`                                 | `AdminPeople`: top preparers, top approvers, self-approvers                                               |
+| GET    | `/api/admin/accounts`                               | `AdminAccount[]`: lines, debit and credit per account                                                     |
+| GET    | `/api/admin/records` / `/api/admin/records/{table}` | records tables `{table, zip_path}[]` / `AdminRecords` (one loaded table, all values as strings)           |
+| GET    | `/api/admin/funnel`                                 | `AdminFunnel`: leads and drafts per status, units used vs budget, documents and evidence counts           |
 
 `LedgerEntry`: `{tx_id, posting_date, source, document_number, memo, preparer_id, approver_id, lines:[{line, account, debit, credit}], persons:[{person_id, relation:"preparer"|"approver"|"memo_employee"|"sales_rep"|"document"}], document_ids[]}`.
 

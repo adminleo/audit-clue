@@ -1,38 +1,55 @@
 import type { ReactNode } from "react";
-import { NavLink, Outlet } from "react-router";
+import { Link, NavLink, Outlet } from "react-router";
 import { ConfigResponse } from "@audit-clue/contracts";
 import { type Loaded, useApi } from "./api.ts";
 
-const NAV = [
-  ["/", "Leads"],
-  ["/planner", "Planner"],
-  ["/accuse", "Accusations"],
-  ["/log", "Log"],
-] as const;
+type NavItem = readonly [to: string, label: string];
 
-export function Layout() {
-  const config = useApi("/api/config", ConfigResponse);
-  const c = config.data;
+export const APP_NAV: readonly NavItem[] = [
+  ["/app", "Leads"],
+  ["/app/planner", "Planner"],
+  ["/app/accuse", "Accusations"],
+  ["/app/log", "Log"],
+];
+
+export const ADMIN_NAV: readonly NavItem[] = [
+  ["/admin", "Overview"],
+  ["/admin/records", "Records"],
+];
+
+/** Dataset badge, dry-run flag and unit meter, shown on every page (PAGES.md). */
+export function DatasetMeta() {
+  const { data: c } = useApi("/api/config", ConfigResponse);
+  if (!c) return null;
+  return (
+    <div className="meta">
+      <span className={`badge ${c.dataset}`}>{c.dataset.toUpperCase()}</span>
+      {c.dry_run && <span className="badge dry">DRY RUN</span>}
+      <span title="metered units used / budget">
+        units {c.budget.used} / {c.budget.limit}
+      </span>
+    </div>
+  );
+}
+
+export function Layout({ area, nav, other }: { area: string; nav: readonly NavItem[]; other: NavItem }) {
   return (
     <>
       <header>
-        <strong>Audit Clue</strong>
+        <Link to="/" className="brand">
+          Audit Clue <span className="muted">{area}</span>
+        </Link>
         <nav>
-          {NAV.map(([to, label]) => (
-            <NavLink key={to} to={to} end={to === "/"}>
+          {nav.map(([to, label]) => (
+            <NavLink key={to} to={to} end={to === nav[0]?.[0]}>
               {label}
             </NavLink>
           ))}
         </nav>
-        {c && (
-          <div className="meta">
-            <span className={`badge ${c.dataset}`}>{c.dataset.toUpperCase()}</span>
-            {c.dry_run && <span className="badge dry">DRY RUN</span>}
-            <span title="metered units used / budget">
-              units {c.budget.used} / {c.budget.limit}
-            </span>
-          </div>
-        )}
+        <DatasetMeta />
+        <Link to={other[0]} className="switch">
+          {other[1]}
+        </Link>
       </header>
       <main>
         <Outlet />
