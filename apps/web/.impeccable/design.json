@@ -1,0 +1,391 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-28T18:32:33.738Z",
+  "title": "Design System: Audit Clue Landing",
+  "extensions": {
+    "colorMeta": {
+      "accent": {
+        "role": "primary",
+        "displayName": "Ink Blue Pointer",
+        "canonical": "#2547d0",
+        "tonalRamp": ["#010035", "#070378", "#1429ab", "#2a4ed8", "#4975fb", "#7ba1ff", "#b1c8fe", "#e7effe"]
+      },
+      "accent-soft": {
+        "role": "primary",
+        "displayName": "Mist Blue",
+        "canonical": "#eef1fd",
+        "tonalRamp": ["#0a0b0f", "#23252c", "#3f414b", "#5e616b", "#7f828c", "#a2a5ae", "#c7c9d0", "#edeef2"]
+      },
+      "accent-mist": {
+        "role": "primary",
+        "displayName": "Mist Ramp End",
+        "canonical": "#d6defa",
+        "tonalRamp": ["#080a15", "#202435", "#3b4156", "#5a6078", "#7a819a", "#9ea4ba", "#c3c8da", "#ebeef8"]
+      },
+      "paper": {
+        "role": "neutral",
+        "displayName": "Warm Paper",
+        "canonical": "#f7f5f1",
+        "tonalRamp": ["#0c0b0a", "#262522", "#43423f", "#63615e", "#84827f", "#a6a5a2", "#cac9c6", "#efeeed"]
+      },
+      "paper-2": {
+        "role": "neutral",
+        "displayName": "Pressed Paper",
+        "canonical": "#efebe4",
+        "tonalRamp": ["#0c0b08", "#272520", "#45423c", "#64615b", "#85827c", "#a8a59f", "#cbc9c4", "#f0eeec"]
+      },
+      "white": {
+        "role": "neutral",
+        "displayName": "Record White",
+        "canonical": "#ffffff",
+        "tonalRamp": ["#4d4d4d", "#6b6b6b", "#898989", "#a7a7a7", "#c4c4c4", "#dcdcdc", "#efefef", "#ffffff"]
+      },
+      "coal": {
+        "role": "neutral",
+        "displayName": "Coal Ink",
+        "canonical": "#1f1d1b",
+        "tonalRamp": ["#0c0b0a", "#262523", "#44423f", "#63615e", "#84827f", "#a7a4a2", "#cac9c7", "#efeeed"]
+      },
+      "coal-2": {
+        "role": "neutral",
+        "displayName": "Raised Coal",
+        "canonical": "#2c2a27",
+        "tonalRamp": ["#0c0b09", "#262522", "#44423f", "#63615d", "#84827e", "#a7a5a1", "#cac9c6", "#efeeed"]
+      },
+      "stone": {
+        "role": "neutral",
+        "displayName": "Stone",
+        "canonical": "#6b665f",
+        "tonalRamp": ["#0d0b08", "#282420", "#46413b", "#656059", "#87817a", "#a9a49e", "#ccc8c3", "#f0eeeb"]
+      },
+      "sand": {
+        "role": "neutral",
+        "displayName": "Sand Rule",
+        "canonical": "#e6e0d7",
+        "tonalRamp": ["#0d0b07", "#28241f", "#46413a", "#666059", "#87827a", "#a9a49d", "#ccc8c3", "#f0eeeb"]
+      },
+      "sand-2": {
+        "role": "neutral",
+        "displayName": "Sand Edge",
+        "canonical": "#d6cec2",
+        "tonalRamp": ["#0e0b06", "#29241d", "#474138", "#676056", "#888177", "#aaa49a", "#cdc8c1", "#f1eeea"]
+      },
+      "checked": {
+        "role": "status",
+        "displayName": "Checked Green",
+        "canonical": "#15803d",
+        "tonalRamp": ["#001003", "#002e10", "#025022", "#017534", "#3c9856", "#6cb97e", "#a0daab", "#d9f8de"]
+      },
+      "checked-soft": {
+        "role": "status",
+        "displayName": "Checked Wash",
+        "canonical": "#ecf7ef",
+        "tonalRamp": ["#080c09", "#202722", "#3c443e", "#5b645d", "#7c857e", "#9fa8a1", "#c4cbc6", "#ecf0ed"]
+      },
+      "open": {
+        "role": "status",
+        "displayName": "Open Amber",
+        "canonical": "#a15c07",
+        "tonalRamp": ["#150700", "#3a1d00", "#623500", "#8e5002", "#b4702c", "#d4965f", "#efbe95", "#feeada"]
+      },
+      "open-soft": {
+        "role": "status",
+        "displayName": "Open Wash",
+        "canonical": "#fdf5e6",
+        "tonalRamp": ["#0e0b06", "#29241b", "#474136", "#676054", "#888175", "#aba499", "#cdc9bf", "#f1eee9"]
+      },
+      "on-coal-focus": {
+        "role": "primary",
+        "displayName": "Focus Blue on Coal",
+        "canonical": "#9fb2ff",
+        "tonalRamp": ["#050627", "#181e51", "#303b7a", "#4d5ba0", "#6d7dc3", "#91a1e1", "#b9c7f9", "#e9eeff"]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "The hero headline only. Roboto Serif 500, 46 to 60 px, broken at phrase boundaries."
+      },
+      "display-xl": {
+        "displayName": "Display XL",
+        "purpose": "The closing headline on coal; second line at paper 55 %."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Every section heading, 38 px mobile to 46 to 52 px; the waffle heading runs 44 / 58 px."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Step and rule titles; document titles run 28 / 32 px."
+      },
+      "card-title": {
+        "displayName": "Card title",
+        "purpose": "Finding card and case note titles."
+      },
+      "stat": {
+        "displayName": "Stat",
+        "purpose": "Computed figures at weight 400, 28 to 64 px."
+      },
+      "document": {
+        "displayName": "Document",
+        "purpose": "The case file text, set in the record serif at 15.5 px."
+      },
+      "lede": {
+        "displayName": "Lede",
+        "purpose": "The paragraph under a headline, in stone."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Notes, step text and checklists."
+      },
+      "button": {
+        "displayName": "Button",
+        "purpose": "Pill labels at 16 px (15 px in the nav)."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Captions, source lines, legends, field labels; sentence case."
+      },
+      "chip": {
+        "displayName": "Chip",
+        "purpose": "Finding chips and status pills at 12 px, weight 500."
+      },
+      "marker": {
+        "displayName": "Marker",
+        "purpose": "The number inside a 19 px marker badge."
+      },
+      "mono-data": {
+        "displayName": "Mono data",
+        "purpose": "IDs, invoice numbers and amounts through .num; tabular figures."
+      }
+    },
+    "shadows": [
+      {
+        "name": "floating-nav",
+        "value": "0 10px 30px -12px rgb(31 29 27 / 0.25)",
+        "purpose": "The fixed section pill over scrolling content (with white at 90 % and blur)."
+      },
+      {
+        "name": "document-sheet",
+        "value": "0 24px 50px -30px rgb(31 29 27 / 0.35)",
+        "purpose": "The case-file document."
+      },
+      {
+        "name": "active-note",
+        "value": "0 12px 24px -16px rgb(31 29 27 / 0.4)",
+        "purpose": "The case note matching the marker being read (border moves to coal)."
+      },
+      {
+        "name": "top-finding-card",
+        "value": "drop-shadow(0 18px 30px rgb(31 29 27 / 0.12))",
+        "purpose": "The front card of the hero stack, a filter, with a 2px coal border."
+      },
+      {
+        "name": "slider-thumb",
+        "value": "0 1px 3px rgb(31 29 27 / 0.35)",
+        "purpose": "The budget slider thumb."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-expo-out",
+        "value": "cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "Movement: stack cards (760 ms), reading band (900 ms), plan bars (600 ms), underline draw (900 ms)."
+      },
+      {
+        "name": "ease-color",
+        "value": "ease",
+        "purpose": "Colour and opacity changes: waffle cells (420 ms, 4 ms stagger per cell), marker states (500 ms), chip hover."
+      },
+      {
+        "name": "stack-cycle",
+        "value": "4200ms",
+        "purpose": "Interval of the hero finding stack while on screen and not hovered."
+      },
+      {
+        "name": "case-file-step",
+        "value": "1900ms",
+        "purpose": "Interval between markers in the case file; 6000 ms hold on the verdict."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "prefers-reduced-motion: reduce",
+        "purpose": "All animation and transition durations go to 0, auto-advance stops, the case file lands on its verdict."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "sm",
+        "value": "640px"
+      },
+      {
+        "name": "md",
+        "value": "768px"
+      },
+      {
+        "name": "lg",
+        "value": "1024px"
+      },
+      {
+        "name": "xl",
+        "value": "1280px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Pill",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one primary action: coal pill, paper text, arrow after the label.",
+      "html": "<button class=\"ds-pill-coal\" type=\"button\">Open the workbench <svg viewBox=\"0 0 16 16\" width=\"16\" height=\"16\" fill=\"none\" aria-hidden=\"true\"><path d=\"M3 8h10M9 4l4 4-4 4\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg></button>",
+      "css": ".ds-pill-coal { display: inline-flex; align-items: center; justify-content: center; gap: 10px; padding: 14px 24px; border: 0; border-radius: 9999px; background: var(--color-coal, #1f1d1b); color: var(--color-paper, #f7f5f1); font: 500 16px/1.5 var(--font-sans, \"Inter\", ui-sans-serif, system-ui, sans-serif); cursor: pointer; transition: background-color 150ms ease; } .ds-pill-coal:hover { background: var(--color-coal-2, #2c2a27); } .ds-pill-coal:focus-visible { outline: 2px solid var(--accent, #2547d0); outline-offset: 3px; } .ds-pill-coal:active { background: var(--color-coal, #1f1d1b); }"
+    },
+    {
+      "name": "Secondary Pill",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "White pill with a sand edge; the edge darkens to coal on hover.",
+      "html": "<button class=\"ds-pill-line\" type=\"button\">Request access</button>",
+      "css": ".ds-pill-line { display: inline-flex; align-items: center; justify-content: center; padding: 14px 24px; border: 1px solid var(--color-sand-2, #d6cec2); border-radius: 9999px; background: #fff; color: var(--color-coal, #1f1d1b); font: 500 16px/1.5 var(--font-sans, \"Inter\", ui-sans-serif, system-ui, sans-serif); cursor: pointer; transition: border-color 150ms ease; } .ds-pill-line:hover { border-color: var(--color-coal, #1f1d1b); } .ds-pill-line:focus-visible { outline: 2px solid var(--accent, #2547d0); outline-offset: 3px; }"
+    },
+    {
+      "name": "Floating Section Nav",
+      "kind": "nav",
+      "refersTo": "nav-pill",
+      "description": "Fixed pill at the top centre: stone links and a coal CTA, white at 90 % with blur.",
+      "html": "<nav class=\"ds-nav\" aria-label=\"Sections\"><a href=\"#\" class=\"ds-nav-link\">Case file</a><a href=\"#\" class=\"ds-nav-link\">Red flags</a><a href=\"#\" class=\"ds-nav-link\">Units</a><a href=\"#\" class=\"ds-nav-link\">Rules</a><a href=\"#\" class=\"ds-nav-cta\">Open the workbench <svg viewBox=\"0 0 16 16\" width=\"14\" height=\"14\" fill=\"none\" aria-hidden=\"true\"><path d=\"M3 8h10M9 4l4 4-4 4\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg></a></nav>",
+      "css": ".ds-nav { display: inline-flex; align-items: center; gap: 4px; padding: 6px 6px 6px 20px; border: 1px solid var(--color-sand-2, #d6cec2); border-radius: 9999px; background: rgb(255 255 255 / 0.9); box-shadow: 0 10px 30px -12px rgb(31 29 27 / 0.25); backdrop-filter: blur(12px); font-family: var(--font-sans, \"Inter\", ui-sans-serif, system-ui, sans-serif); } .ds-nav-link { padding: 8px 12px; border-radius: 9999px; color: var(--color-stone, #6b665f); font-size: 15px; text-decoration: none; transition: color 150ms ease; } .ds-nav-link:hover { color: var(--color-coal, #1f1d1b); } .ds-nav-cta { display: inline-flex; align-items: center; gap: 8px; margin-left: 8px; padding: 8px 16px; border-radius: 9999px; background: var(--color-coal, #1f1d1b); color: var(--color-paper, #f7f5f1); font-size: 15px; font-weight: 500; text-decoration: none; transition: background-color 150ms ease; } .ds-nav-cta:hover { background: var(--color-coal-2, #2c2a27); } .ds-nav-link:focus-visible { outline: 2px solid var(--accent, #2547d0); outline-offset: 3px; } .ds-nav-cta:focus-visible { outline: 2px solid var(--accent, #2547d0); outline-offset: 3px; }"
+    },
+    {
+      "name": "Chip Toggle",
+      "kind": "chip",
+      "refersTo": "chip-toggle",
+      "description": "The page's tabs: a wrapping row of pills; the selected one is coal.",
+      "html": "<div class=\"ds-chips\" role=\"group\" aria-label=\"Test\"><button class=\"ds-chip\" type=\"button\" aria-pressed=\"true\">All tests</button><button class=\"ds-chip\" type=\"button\" aria-pressed=\"false\">Self-approval</button><button class=\"ds-chip\" type=\"button\" aria-pressed=\"false\">No shipment</button></div>",
+      "css": ".ds-chips { display: flex; flex-wrap: wrap; gap: 8px; } .ds-chip { padding: 8px 16px; border: 1px solid var(--color-sand-2, #d6cec2); border-radius: 9999px; background: #fff; color: var(--color-coal, #1f1d1b); font: 400 14px/1.5 var(--font-sans, \"Inter\", ui-sans-serif, system-ui, sans-serif); cursor: pointer; transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease; } .ds-chip:hover { border-color: var(--color-coal, #1f1d1b); } .ds-chip[aria-pressed=\"true\"] { border-color: var(--color-coal, #1f1d1b); background: var(--color-coal, #1f1d1b); color: var(--color-paper, #f7f5f1); } .ds-chip:focus-visible { outline: 2px solid var(--accent, #2547d0); outline-offset: 3px; }"
+    },
+    {
+      "name": "Finding Card",
+      "kind": "card",
+      "refersTo": "record-card",
+      "description": "One test result as a record: serif title, accent chips, counts. The front card carries a 2px coal border.",
+      "html": "<article class=\"ds-finding\"><h3 class=\"ds-finding-title\">Entries approved by the person who prepared them</h3><p class=\"ds-finding-chips\"><span class=\"ds-finding-chip\">494 explained</span><span class=\"ds-finding-chip\">“written delegation”</span></p><p class=\"ds-finding-count\">Flagged <b>515</b> of 31,687 &nbsp; Left open <b>21</b></p></article>",
+      "css": ".ds-finding { box-sizing: border-box; max-width: 420px; padding: 18px 24px; border: 2px solid var(--color-coal, #1f1d1b); border-radius: 18px; background: #fff; color: var(--color-coal, #1f1d1b); font-family: var(--font-sans, \"Inter\", ui-sans-serif, system-ui, sans-serif); filter: drop-shadow(0 18px 30px rgb(31 29 27 / 0.12)); } .ds-finding p { margin: 0; } .ds-finding-title { margin: 0; font: 500 19px/1.375 var(--font-serif, \"Roboto Serif\", Georgia, \"Times New Roman\", serif); letter-spacing: -0.01em; } .ds-finding-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px !important; } .ds-finding-chip { padding: 4px 10px; border-radius: 9999px; background: var(--accent-soft, #eef1fd); color: var(--accent, #2547d0); font-size: 12px; font-weight: 500; } .ds-finding-count { margin-top: 12px !important; font-size: 13px; color: var(--color-stone, #6b665f); } .ds-finding-count b { color: var(--color-coal, #1f1d1b); font-weight: 600; }"
+    },
+    {
+      "name": "Marked Passage",
+      "kind": "custom",
+      "refersTo": "marker-badge",
+      "description": "A numbered ink-blue marker over real document text: outlined before it is read, filled and underlined after; the focused passage sits on accent-soft.",
+      "html": "<p class=\"ds-doc\">Requested by <span class=\"ds-mark ds-mark-focus\"><span class=\"ds-badge\">1</span>Zara K. Pemwood (p-00031)</span>. Payment terms <span class=\"ds-mark ds-mark-read\"><span class=\"ds-badge\">2</span>30 days</span>. Filed: <span class=\"ds-mark\"><span class=\"ds-badge ds-badge-unread\">3</span>None recorded</span>.</p>",
+      "css": ".ds-doc { max-width: 460px; margin: 0; font: 400 15.5px/1.75 var(--font-serif, \"Roboto Serif\", Georgia, \"Times New Roman\", serif); color: rgb(31 29 27 / 0.8); } .ds-mark { padding: 0 2px; border-radius: 4px; box-shadow: inset 0 -1px 0 var(--color-sand-2, #d6cec2); transition: background-color 500ms ease, box-shadow 500ms ease; } .ds-mark-read { box-shadow: inset 0 -1px 0 var(--accent, #2547d0); } .ds-mark-focus { background: var(--accent-soft, #eef1fd); box-shadow: inset 0 -1.5px 0 var(--accent, #2547d0); } .ds-badge { display: inline-grid; place-items: center; width: 19px; height: 19px; margin-right: 6px; border-radius: 9999px; background: var(--accent, #2547d0); color: #fff; vertical-align: 2px; font: 600 11px/1 var(--font-sans, \"Inter\", ui-sans-serif, system-ui, sans-serif); } .ds-badge-unread { background: #fff; color: var(--accent, #2547d0); box-shadow: inset 0 0 0 1px rgb(37 71 208 / 0.5); }"
+    },
+    {
+      "name": "Verdict Card",
+      "kind": "card",
+      "refersTo": "verdict-card",
+      "description": "The case-file verdict: the same shape as a case note, on coal, 2px border (coal until reached, ink blue once reached), with a green Proven pill. No halo.",
+      "html": "<div class=\"ds-verdict\"><span class=\"ds-verdict-pill\">Proven · 7 documents</span><span class=\"ds-verdict-title\">Could she, did she, did she gain? Yes.</span><span class=\"ds-verdict-text\">Tariq S. Cromton keyed both entries. Entering and paying invoices is his job: cleared.</span></div><div class=\"ds-verdict ds-verdict-reached\"><span class=\"ds-verdict-pill\">Proven · 7 documents</span><span class=\"ds-verdict-title\">Reached: the border turns ink blue.</span></div>",
+      "css": ".ds-verdict { box-sizing: border-box; display: block; max-width: 380px; padding: 16px 20px; border: 2px solid var(--color-coal, #1f1d1b); border-radius: 16px; background: var(--color-coal, #1f1d1b); color: var(--color-paper, #f7f5f1); font-family: var(--font-sans, \"Inter\", ui-sans-serif, system-ui, sans-serif); transition: border-color 400ms ease; } .ds-verdict + .ds-verdict { margin-top: 12px; } .ds-verdict-reached { border-color: var(--accent, #2547d0); } .ds-verdict-pill { display: inline-flex; padding: 2px 10px; border-radius: 9999px; background: #1f3a2a; color: #9be0b4; font-size: 12px; font-weight: 500; } .ds-verdict-title { display: block; margin-top: 8px; font: 500 18px/1.4 var(--font-serif, \"Roboto Serif\", Georgia, \"Times New Roman\", serif); } .ds-verdict-text { display: block; margin-top: 4px; font-size: 14px; line-height: 1.625; color: rgb(247 245 241 / 0.7); }"
+    },
+    {
+      "name": "Flag Waffle",
+      "kind": "custom",
+      "refersTo": "waffle-cell-open",
+      "description": "A 10×10 grid, one cell per percent: coal not explained, sand explained, one ink-blue ringed cell for the requested entries.",
+      "html": "<div class=\"ds-waffle\" role=\"img\" aria-label=\"Of 515 flagged lines, 494 are explained by the company's records and 21 are not.\"><span class=\"ds-cell ds-cell-open\"></span><span class=\"ds-cell ds-cell-open\"></span><span class=\"ds-cell ds-cell-open\"></span><span class=\"ds-cell ds-cell-requested\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span><span class=\"ds-cell ds-cell-explained\"></span></div><p class=\"ds-waffle-legend\"><span><i class=\"ds-sw ds-cell-open\"></i>Not explained</span><span><i class=\"ds-sw ds-cell-explained\"></i>Explained by the company’s records</span><span class=\"ds-req\"><i class=\"ds-sw ds-cell-requested\"></i>Requested</span></p>",
+      "css": ".ds-waffle { display: grid; grid-template-columns: repeat(10, 1fr); gap: 5px; max-width: 320px; padding: 4px; } .ds-cell { aspect-ratio: 1; border-radius: 4px; transition: background-color 420ms ease; } .ds-cell-open { background: var(--color-coal, #1f1d1b); } .ds-cell-explained { background: var(--color-sand, #e6e0d7); } .ds-cell-requested { background: var(--accent, #2547d0); box-shadow: 0 0 0 2px var(--color-paper, #f7f5f1), 0 0 0 4px var(--accent, #2547d0); } .ds-waffle-legend { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 20px 0 0; font: 400 13px/1.5 var(--font-sans, \"Inter\", ui-sans-serif, system-ui, sans-serif); color: var(--color-stone, #6b665f); } .ds-waffle-legend span { display: inline-flex; align-items: center; gap: 8px; } .ds-sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; box-shadow: none !important; } .ds-req { color: var(--accent, #2547d0); }"
+    },
+    {
+      "name": "Budget Slider",
+      "kind": "input",
+      "description": "A 4px track in sand filled to the value in coal, an 18px coal thumb with a paper ring; the one custom control.",
+      "html": "<label class=\"ds-slider-label\" for=\"ds-budget\">Unit budget <span class=\"ds-slider-value\">30</span></label><input id=\"ds-budget\" class=\"ds-slider\" type=\"range\" min=\"5\" max=\"150\" step=\"5\" value=\"30\" style=\"--fill: 17%\">",
+      "css": ".ds-slider-label { display: flex; justify-content: space-between; width: 280px; font: 500 15px/1.5 var(--font-sans, \"Inter\", ui-sans-serif, system-ui, sans-serif); color: var(--color-coal, #1f1d1b); } .ds-slider-value { font-family: var(--font-mono, \"JetBrains Mono\", ui-monospace, monospace); font-variant-numeric: tabular-nums; } .ds-slider { appearance: none; width: 280px; height: 22px; margin-top: 12px; background: transparent; } .ds-slider::-webkit-slider-runnable-track { height: 4px; border-radius: 999px; background: linear-gradient(to right, var(--color-coal, #1f1d1b) var(--fill, 50%), var(--color-sand, #e6e0d7) var(--fill, 50%)); } .ds-slider::-moz-range-track { height: 4px; border-radius: 999px; background: var(--color-sand, #e6e0d7); } .ds-slider::-moz-range-progress { height: 4px; border-radius: 999px; background: var(--color-coal, #1f1d1b); } .ds-slider::-webkit-slider-thumb { appearance: none; width: 18px; height: 18px; margin-top: -7px; border-radius: 999px; background: var(--color-coal, #1f1d1b); border: 3px solid var(--color-paper, #f7f5f1); box-shadow: 0 1px 3px rgb(31 29 27 / 0.35); } .ds-slider::-moz-range-thumb { width: 14px; height: 14px; border-radius: 999px; background: var(--color-coal, #1f1d1b); border: 3px solid var(--color-paper, #f7f5f1); } .ds-slider:focus-visible { outline: 2px solid var(--accent, #2547d0); outline-offset: 3px; }"
+    },
+    {
+      "name": "Status Pills",
+      "kind": "chip",
+      "refersTo": "status-pill-checked",
+      "description": "Step status labels that keep their workbench meaning: checked green, open amber, unlikely stone.",
+      "html": "<p class=\"ds-status-row\"><span class=\"ds-status ds-status-checked\">Explains it</span><span class=\"ds-status ds-status-unlikely\">Unlikely</span><span class=\"ds-status ds-status-open\">Open</span></p>",
+      "css": ".ds-status-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; } .ds-status { padding: 2px 10px; border-radius: 9999px; font: 500 12px/1.5 var(--font-sans, \"Inter\", ui-sans-serif, system-ui, sans-serif); } .ds-status-checked { background: var(--checked-soft, #ecf7ef); color: var(--checked, #15803d); } .ds-status-unlikely { background: var(--color-paper-2, #efebe4); color: var(--color-stone, #6b665f); } .ds-status-open { background: var(--open-soft, #fdf5e6); color: var(--open, #a15c07); }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Annotated Case File",
+    "overview": "This file records the design system of the public landing page (`/`, `src/pages/Landing.tsx` and `src/landing/`), a Persuade surface for hackathon judges first and auditors second. It does not define the workbench. The app (`src/wb`, admin) keeps its own incumbent system in `style.css` `:root` (Inter, a `#f7f7f5` ground, ink `#0e0f11`, accent `#2547d0`), and its colour semantics still bind any app component the landing shows: green means checked, amber means an open question, red means fraud the auditor concluded, nothing else. The two systems share the ink-blue accent and the Inter and JetBrains Mono text faces; everything else on this page is the landing's own.\n\nThe page proves instead of claiming. Its world is a warm paper desk: an off-white ground, coal ink, sand rules, white record cards with hairline borders, and numbered ink-blue markers laid over real document text, the way an auditor marks up a file. Roboto Serif at weight 500 carries every heading with tight tracking, in the manner of fentlig.se (a pinned brand direction, so automated `overused-font` warnings on it are expected and not a defect). Inter carries the tool's voice and JetBrains Mono carries IDs and amounts. Density is generous in the sections that argue (112 to 128 px of vertical air) and tight inside the records (13 to 15 px text, 1px rules), so the evidence reads dense and the argument reads calm.\n\nEach section is one visualization of a claim, rebuilt for the audit world: a finding stack, an annotated case file, a record graph on coal, a 10×10 waffle of flags explained away, a unit-saving calculator, a year-in-days heat map, three steps and three rules. Colour is scarce: coal does the acting, ink blue only points.",
+    "keyCharacteristics": [
+      "Warm paper ground (`#f7f5f1`) with white record surfaces; no cool grey in the page's own neutrals.",
+      "Coal (`#1f1d1b`) is the action and the emphasis; ink blue (`#2547d0`) marks only what the tool is pointing at.",
+      "Roboto Serif 500 headings, tracking -0.025em, balanced and left-aligned; Inter for everything operated or scanned; mono only for IDs and amounts.",
+      "Flat at rest: hairline sand borders, shadows only as a soft lift on the one object being read.",
+      "Pill controls (fully rounded), 16 to 22 px record cards, 4 px marks and cells.",
+      "Motion is state change with an exponential ease-out; the only entrance is the hero underline drawing once.",
+      "Every figure sits beside its source line and an accessible description."
+    ],
+    "rules": [
+      {
+        "name": "The Pointer Rule",
+        "body": "Solid ink blue appears only where the tool points at something: a marker, a result figure, a link, the requested cell, the plan. It is never a button fill and never decoration; its rarity is how the page says \"look here\".",
+        "section": "colors"
+      },
+      {
+        "name": "The Warm Neutral Rule",
+        "body": "Every neutral on the page carries the paper's warmth (paper, sand, stone, coal). Pure white is a surface, not a text or rule colour: it marks something that is a record or a control.",
+        "section": "colors"
+      },
+      {
+        "name": "The Meaning Stays Rule",
+        "body": "Green, amber and red mean what they mean in the workbench. A status colour that does not report a check, an open question or a concluded fraud has no place on the landing.",
+        "section": "colors"
+      },
+      {
+        "name": "The Record's Voice Rule",
+        "body": "Serif is for headlines, figures, quoted evidence and document text; Inter is for controls, labels, captions and anything the reader operates; mono is for IDs and amounts only. A control in serif or a heading in sans is out of the system.",
+        "section": "typography"
+      },
+      {
+        "name": "The Source Line Rule",
+        "body": "A module that shows figures ends with a 12 to 14 px stone source line naming the dataset (for example \"Practice ledger (Anron Manufacturing, FY2025, fictional)\") or the document the numbers come from.",
+        "section": "typography"
+      },
+      {
+        "name": "The Soft Lift Rule",
+        "body": "Shadows are tinted with coal (`rgb(31 29 27 / α)`), offset downward, and pulled in with negative spread. One object per module lifts; nothing else gets a shadow.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Bundle Rule",
+        "body": "Where several documents belong together, show them as a stack: the case file sits on two offset white sheets (6 px / 5 px and 12 px / 10 px) with the same hairline border. The stack is made of real layers, not a shadow.",
+        "section": "elevation"
+      },
+      {
+        "name": "The State-Change Rule",
+        "body": "Motion shows a record changing state or being read. It does not announce sections.",
+        "section": "components"
+      }
+    ],
+    "dos": [
+      "**Do** show the tool at work on a record (a marked document, a flagged line cleared by the record that allows it) instead of stating a capability.",
+      "**Do** keep the primary action a coal pill (`#1f1d1b` on `#f7f5f1`), inverted to a paper pill on coal.",
+      "**Do** set every headline in Roboto Serif 500, left-aligned, `text-balance`, tracking -0.025em; break the hero at phrase boundaries.",
+      "**Do** put ink blue only on what the tool points at (the Pointer Rule) and give it a lighter twin (`#9fb2ff`) on coal.",
+      "**Do** give every chart or graphic `role=\"img\"` with an `aria-label` that says what it shows, and a plain-text legend.",
+      "**Do** end a figure module with a source line naming the dataset or document.",
+      "**Do** use hairline sand borders and tone, and lift only the object being read.",
+      "**Do** animate a state change with exponential ease-out and honour `prefers-reduced-motion`.",
+      "**Do** keep text on warm neutrals above 4.5:1 (stone on paper is 5.2:1)."
+    ],
+    "donts": [
+      "**Don't** use ink blue as a button fill, a section wash for decoration, or a second accent beside it.",
+      "**Don't** use red, amber or green for emphasis on the landing; they report fraud, an open question and a check, and nothing else.",
+      "**Don't** introduce cool or blue-grey neutrals beside the warm paper, sand and stone family.",
+      "**Don't** state a claim in an icon tile; the page shows records, numbers and quotes.",
+      "**Don't** set a control, a label or a caption in Roboto Serif, or a headline in Inter.",
+      "**Don't** add an entrance animation to a section; motion belongs to state changes and the hero underline.",
+      "**Don't** invent figures: every number comes from `figures.ts` or the public field guide."
+    ]
+  }
+}

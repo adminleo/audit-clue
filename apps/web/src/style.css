@@ -49,6 +49,15 @@
   --color-fraud-soft: var(--fraud-soft);
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  /* Landing page (pages/Landing.tsx): warm paper, coal ink, sand rules; the accent stays the app's ink blue. */
+  --color-paper: #f7f5f1;
+  --color-paper-2: #efebe4;
+  --color-coal: #1f1d1b;
+  --color-coal-2: #2c2a27;
+  --color-stone: #6b665f;
+  --color-sand: #e6e0d7;
+  --color-sand-2: #d6cec2;
+  --font-serif: "Roboto Serif", Georgia, "Times New Roman", serif;
 }
 
 @layer base {
