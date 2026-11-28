@@ -29,7 +29,11 @@ export type BuildContext = {
   directory: Directory;
   /** By invoice number (INV-…). */
   payments?: Map<string, InvoicePayment>;
+  /** Ledger entry → the employee it paid (payroll / expense memo), for "First payment" on payee setup records. */
+  entryOwners?: Map<string, EntryOwner>;
 };
+
+export type EntryOwner = { tx_id: string; person_id: string; employee_no: string; source: string };
 
 /** Where a quote sits on its page, when the reader knew the layout (docling). */
 export type QuoteLocation = { page: number; bbox: Bbox };
@@ -516,6 +520,22 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
 
   for (const dr of drafts.filter((d) => d.item.confidence < 1)) set(dr, "supports", "keyword rule", dr.fact.quote);
 
+  // ---- Invariant 5: a payee account whose first payment was someone's payroll or expense refund is theirs ----
+  const firstPaid: { dr: Draft; owner: EntryOwner; account: string }[] = [];
+  for (const dr of drafts.filter((d) => d.item.field.endsWith(".first_payment"))) {
+    const owner = ctx.entryOwners?.get(dr.fact.value);
+    const account = dr.doc.facts.find((f) => f.field.endsWith(".bank_account"))?.value;
+    if (!owner || !account) continue;
+    dr.item.person_id = owner.person_id;
+    set(
+      dr,
+      "supports",
+      `ledger ${owner.tx_id}`,
+      `first paid via ${owner.source} of ${owner.person_id} (employee ${owner.employee_no})`,
+    );
+    firstPaid.push({ dr, owner, account });
+  }
+
   // ---- edges ----
   const edges: GraphEdge[] = [];
   const addPerson = (r: Resolved) => {
@@ -566,6 +586,19 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
     if (!loc) continue;
     dr.item.bbox = loc.bbox;
     dr.item.page ??= loc.page;
+  }
+  for (const { dr, owner, account } of firstPaid) {
+    nodes.set(account, { id: account, type: "bank_account", label: account });
+    edges.push({
+      source: addPerson({ id: owner.person_id, person_id: owner.person_id, label: owner.person_id, source: null }),
+      target: account,
+      relation: "holds_account",
+      evidence_id: dr.item.evidence_id,
+      tx_id: owner.tx_id,
+      ...(dr.item.zip_path ? { zip_path: dr.item.zip_path } : {}),
+      detail: `first paid via ${owner.tx_id} (${owner.source}, employee ${owner.employee_no})`,
+      stance: "supports",
+    });
   }
   return { evidence: drafts.map((d) => d.item), edges, nodes: [...nodes.values()] };
 }

@@ -1,0 +1,123 @@
+/**
+ * Proof check over reader findings (synthetic evidence items, invented IDs): no Practice data, no network, no units.
+ * The real-case replay is golden.test.ts (runs only where state/{dataset}/golden exists).
+ */
+import { expect, test } from "bun:test";
+import { EvidenceItem } from "@audit-clue/contracts";
+import type { BuildResult } from "./build.ts";
+import { checkProof, type ProofContext, quotesIn } from "./proof.ts";
+
+const P = "p-00010";
+let n = 0;
+const item = (doc: string, field: string, value: string, stance: "supports" | "neutral", why = "", person = P) =>
+  EvidenceItem.parse({
+    evidence_id: `ev-${++n}`,
+    dataset: "practice",
+    person_id: person,
+    source: "pbc",
+    document_id: doc,
+    field,
+    extracted_value: value,
+    stance,
+    compared_to: why ? { source: "rule", value: why } : null,
+    quote: value,
+    extractor: "rule",
+    confidence: 1,
+  });
+const built = (...evidence: EvidenceItem[]): BuildResult => ({ evidence, edges: [], nodes: [] });
+const ctx = (docs: string[], dates: Record<string, string>, windows: [string, string][] = []): ProofContext => ({
+  received: new Set(docs),
+  docText: new Map(docs.map((d) => [d, `text of ${d} Quiet Counsel approved as p-00010`])),
+  entryDate: new Map(Object.entries(dates)),
+  delegations: new Map([[P, windows]]),
+});
+const draft = (docs: string[], tx = ["GJ-2025-0000500"], reasoning = "x".repeat(60)) => ({
+  person_id: P,
+  transaction_ids: tx,
+  document_ids: docs,
+  reasoning,
+});
+
+test("account first paid as the person's payroll + approval under someone else's ID = proven", () => {
+  const v = checkProof(
+    draft(["d1", "d2"]),
+    built(
+      item("d1", "payee_setup.first_payment", "GJ-2025-0000100", "supports", "first paid via Payroll of p-00010"),
+      item("d2", "change_history.forged_approval", "approved as p-00020", "supports", "entered approval under p-00020"),
+    ),
+    ctx(["d1", "d2"], { "GJ-2025-0000500": "2025-02-03" }),
+  );
+  expect(v.verdict).toBe("proven");
+});
+
+test("self-approval counts only outside every delegation window", () => {
+  const evidence = built(
+    item("d1", "payee_setup.first_payment", "GJ-2025-0000100", "supports", "first paid via Payroll of p-00010"),
+    item("d2", "change_history.forged_approval", "approved as p-00010", "neutral"),
+  );
+  const outside = checkProof(draft(["d1", "d2"]), evidence, ctx(["d1", "d2"], { "GJ-2025-0000500": "2025-02-03" }));
+  expect(outside.verdict).toBe("proven");
+  const inside = checkProof(
+    draft(["d1", "d2"]),
+    evidence,
+    ctx(["d1", "d2"], { "GJ-2025-0000500": "2025-02-03" }, [["2025-02-01", "2025-02-05"]]),
+  );
+  expect(inside.verdict).toBe("strong");
+  expect(inside.missing.join(" ")).toContain("inside a delegation window");
+});
+
+test("the person's own account 'also used' elsewhere proves nothing; neither does someone else's finding", () => {
+  const v = checkProof(
+    draft(["d1", "d2"]),
+    built(
+      item("d1", "personnel.bank_account", "ACCT-1", "supports", "ACCT-1 also used by null"),
+      item(
+        "d2",
+        "claim_form.line",
+        "499.20",
+        "supports",
+        "claimed 499.20 vs receipt 395.63 (+103.57 overclaimed)",
+        "p-00099",
+      ),
+    ),
+    ctx(["d1", "d2"], { "GJ-2025-0000500": "2025-02-03" }),
+  );
+  expect(v.verdict).toBe("insufficient");
+  expect(v.missing[0]).toContain("tying a paid account to p-00010");
+});
+
+test("overclaimed receipt + payee at the home address are benefit; a ghost record is concealment", () => {
+  const v = checkProof(
+    draft(["d1", "d2", "d3"]),
+    built(
+      item("d1", "claim_form.line", "499.20", "supports", "claimed 499.20 vs receipt 395.63 (+103.57 overclaimed)"),
+      item("d2", "account_holder.holder_address", "1 Road", "supports", "matches home address of employee p-00010"),
+      item(
+        "d3",
+        "change_history.record_created",
+        "p-00030",
+        "supports",
+        "created people record with no approved HR hire action",
+      ),
+    ),
+    ctx(["d1", "d2", "d3"], { "GJ-2025-0000500": "2025-02-03" }),
+  );
+  expect(v.verdict).toBe("proven");
+  expect(v.checks.find((c) => c.id === "benefit")!.detail).toContain("overclaimed");
+  expect(v.checks.find((c) => c.id === "concealment")!.detail).toContain("HR action");
+});
+
+test("bad citations make it insufficient; misquotes are reported; apostrophes are not quotes", () => {
+  expect(quotesIn(`Ada's account "Quiet Counsel" and “approved as p-00010”`)).toEqual([
+    "Quiet Counsel",
+    "approved as p-00010",
+  ]);
+  const v = checkProof(
+    draft(["d1", "zzz"], ["GJ-2099-9999999"], 'She wrote "a sentence that is in no document".'),
+    built(item("d1", "payee_setup.first_payment", "GJ-1", "supports", "first paid via Payroll of p-00010")),
+    ctx(["d1"], {}),
+  );
+  expect(v.verdict).toBe("insufficient");
+  expect(v.checks.find((c) => c.id === "citations")!.ok).toBe(false);
+  expect(v.checks.find((c) => c.id === "quotes_verbatim")!.ok).toBe(false);
+});

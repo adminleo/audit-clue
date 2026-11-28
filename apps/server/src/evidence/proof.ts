@@ -1,0 +1,182 @@
+/**
+ * Accusation proof check: before anyone presses "accuse", the case must stand on received documents alone.
+ * Pure function over the evidence the reader built from the cited documents (its invariants set `stance`) plus free
+ * records; never calls the API, never spends units, never decides for the auditor. It says which checks pass, why,
+ * and what is still missing.
+ *
+ * "proven": citations real, a document names the person, ≥ 2 documents, benefit (money reaches the person or a
+ * party they control) and concealment (a bypassed control or a false record). "strong": one of the two.
+ */
+import type { EvidenceItem } from "@audit-clue/contracts";
+import type { BuildResult } from "./build.ts";
+import { verifyQuote } from "./quote.ts";
+
+export type Draft = {
+  person_id: string;
+  transaction_ids: string[];
+  document_ids: string[];
+  reasoning: string;
+};
+
+export type ProofContext = {
+  /** Document IDs our team received (only those can be cited, API rule). */
+  received: Set<string>;
+  /** Plain text per received document, for the quote check. */
+  docText: Map<string, string>;
+  /** Posting date per ledger entry; an entry missing here does not exist. */
+  entryDate: Map<string, string>;
+  /** Delegation windows [from, to] (ISO dates) per person (delegations/all.csv). */
+  delegations: Map<string, [string, string][]>;
+};
+
+export type ProofCheck = { id: string; ok: boolean; detail: string; evidence_ids: string[] };
+
+export type ProofVerdict = {
+  person_id: string;
+  verdict: "proven" | "strong" | "insufficient";
+  checks: ProofCheck[];
+  /** What would close the gap, in plain words (e.g. which record to request). */
+  missing: string[];
+};
+
+/** Quoted passages in the reasoning ("…", “…”), at least 6 characters; single quotes are apostrophes too often. */
+export function quotesIn(reasoning: string): string[] {
+  return [...reasoning.matchAll(/["“]([^"”]{6,300})["”]/g)].map((m) => m[1]!.trim());
+}
+
+/** Quote comparison that ignores punctuation and arrows ("Field: old -> new" vs. a CSV row "Field,old,new"). */
+const loose = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/->|→|[^\p{L}\p{N}@.-]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+type Finding = { why: string; items: EvidenceItem[] };
+
+/** Reader findings that show money reaching the person (stance "supports", person = the accused). */
+const BENEFIT: { field: RegExp; text?: RegExp; label: string }[] = [
+  { field: /\.first_payment$/, label: "account first paid as their payroll or refund" },
+  {
+    field: /\.(keyed_address|holder_address)$/,
+    text: /home address/i,
+    label: "account registered at their home address",
+  },
+  { field: /\.bank_change$/, label: "bank details redirected" },
+  { field: /\.(line|amount)$/, text: /overclaimed/i, label: "claimed more than the receipts" },
+];
+
+/** Reader findings that show a bypassed control or a false record. */
+const CONCEALMENT: { field: RegExp; text?: RegExp; label: string }[] = [
+  { field: /\.forged_approval$/, label: "approval recorded under someone else's ID" },
+  { field: /\.(record_created|hr_actions_none)$/, label: "record created without an approved HR action" },
+  { field: /\.dup_override$/, label: "duplicate check overridden" },
+  { field: /\.bank_change$/, text: /unverified bank notice|tied to/i, label: "bank change without a verified notice" },
+  { field: /\.release_hold$/, label: "billing hold released without cover" },
+  { field: /\.(keyed_address|holder_address)$/, text: /home address/i, label: "payee set up under another name" },
+  { field: /\.first_payment$/, label: "payee account set up under another name" },
+];
+
+function match(rules: typeof BENEFIT, items: EvidenceItem[]): Finding[] {
+  return rules.flatMap((r) => {
+    const hit = items.filter((i) => r.field.test(i.field) && (!r.text || r.text.test(i.compared_to?.value ?? "")));
+    return hit.length
+      ? [{ why: `${r.label}: ${hit[0]!.compared_to?.value ?? hit[0]!.extracted_value}`, items: hit }]
+      : [];
+  });
+}
+
+export function checkProof(draft: Draft, built: BuildResult, ctx: ProofContext): ProofVerdict {
+  const p = draft.person_id;
+  const cited = new Set(draft.document_ids);
+  const items = built.evidence.filter((e) => e.document_id && cited.has(e.document_id));
+  const checks: ProofCheck[] = [];
+  const missing: string[] = [];
+  const push = (id: string, ok: boolean, detail: string, found: EvidenceItem[] = []) =>
+    checks.push({ id, ok, detail, evidence_ids: [...new Set(found.map((i) => i.evidence_id))] });
+
+  // ---- citations: entries exist, documents were received, quotes are verbatim ----
+  const unknownTx = draft.transaction_ids.filter((t) => !ctx.entryDate.has(t));
+  const notReceived = draft.document_ids.filter((d) => !ctx.received.has(d));
+  push(
+    "citations",
+    draft.transaction_ids.length > 0 && draft.document_ids.length > 0 && !unknownTx.length && !notReceived.length,
+    unknownTx.length || notReceived.length
+      ? `not in the ledger: ${unknownTx.join(", ") || "-"}; not received: ${notReceived.join(", ") || "-"}`
+      : `${draft.transaction_ids.length} entries in the ledger, ${draft.document_ids.length} documents received`,
+  );
+  const allText = draft.document_ids.map((d) => ctx.docText.get(d) ?? "").join("\n");
+  const looseText = loose(allText);
+  const quotes = quotesIn(draft.reasoning);
+  const unverified = quotes.filter((q) => !verifyQuote(q, allText, 1).verified && !looseText.includes(loose(q)));
+  push(
+    "quotes_verbatim",
+    !unverified.length,
+    unverified.length
+      ? `not found in the cited documents: ${unverified.map((q) => `"${q}"`).join("; ")}`
+      : `${quotes.length} quoted passages found in the cited documents`,
+  );
+
+  // ---- a document names the person ----
+  const naming = items.filter((i) => i.person_id === p);
+  push(
+    "names_person",
+    naming.length > 0,
+    naming.length ? `${naming.length} facts name ${p}` : `no cited document names ${p}`,
+    naming,
+  );
+
+  // ---- benefit / concealment from the reader's supporting findings about this person ----
+  const mine = naming.filter((i) => i.stance === "supports");
+  const benefit = match(BENEFIT, mine);
+  push(
+    "benefit",
+    benefit.length > 0,
+    benefit.length ? benefit.map((b) => b.why).join("; ") : "no document shows money reaching the person",
+    benefit.flatMap((b) => b.items),
+  );
+  if (!benefit.length)
+    missing.push(
+      `a record tying a paid account to ${p}: personnel file (home address, payroll account), payee setup, bank details`,
+    );
+
+  const conceal = match(CONCEALMENT, mine);
+  // Self-approval ("approved as" the actor's own ID) only counts outside every delegation window.
+  const windows = ctx.delegations.get(p) ?? [];
+  const self = naming.filter((i) => i.field.endsWith(".forged_approval") && i.stance !== "supports");
+  const uncovered = draft.transaction_ids.filter((t) => {
+    const day = ctx.entryDate.get(t);
+    return !!day && !windows.some(([f, to]) => f <= day && day <= to);
+  });
+  if (self.length && uncovered.length)
+    conceal.push({
+      why: `approved own entries outside any delegation window (${uncovered.slice(0, 3).join(", ")})`,
+      items: self,
+    });
+  else if (self.length) missing.push(`${p}'s self-approvals fall inside a delegation window: not a bypass`);
+  push(
+    "concealment",
+    conceal.length > 0,
+    conceal.length ? conceal.map((c) => c.why).join("; ") : "no bypassed control or false record shown",
+    conceal.flatMap((c) => c.items),
+  );
+  if (!conceal.length) missing.push("a bypassed control or false record: change history, journal voucher, disclosures");
+
+  const supportingDocs = new Set([...benefit, ...conceal].flatMap((f) => f.items.map((i) => i.document_id)));
+  push(
+    "independent_documents",
+    supportingDocs.size >= 2,
+    `${supportingDocs.size} cited documents support benefit or concealment`,
+  );
+
+  const ok = (id: string) => checks.find((c) => c.id === id)!.ok;
+  // Misquoted reasoning is reported for the auditor to fix; it does not change what the documents prove.
+  const base = ok("citations") && ok("names_person");
+  const verdict =
+    base && ok("benefit") && ok("concealment") && ok("independent_documents")
+      ? "proven"
+      : base && (ok("benefit") || ok("concealment"))
+        ? "strong"
+        : "insufficient";
+  return { person_id: p, verdict, checks, missing };
+}

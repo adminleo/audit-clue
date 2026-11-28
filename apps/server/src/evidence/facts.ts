@@ -86,6 +86,7 @@ type LabelRule = {
 
 /** Label → field. Generic across record families; the field prefix comes from the document kind. */
 const LABELS: LabelRule[] = [
+  { re: /^first payment$/i, name: "first_payment", read: "id", id: ID.tx },
   { re: /^requested by$|^requester$|^ordered by$/i, name: "requested_by", read: "party", relation: "requested" },
   { re: /^accepted by$|^received by$/i, name: "accepted_by", read: "party", relation: "accepted" },
   {

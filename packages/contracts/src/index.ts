@@ -204,6 +204,18 @@ export const PayloadValidation = z.object({
   issues: z.array(z.string()),
   payload: SubmissionPayload.nullable(),
 });
+/** Proof check of a draft against received documents (apps/server/src/evidence/proof.ts). */
+export const ProofVerdict = z.object({
+  person_id: z.string(),
+  verdict: z.enum(["proven", "strong", "insufficient"]),
+  checks: z.array(z.object({ id: z.string(), ok: z.boolean(), detail: z.string(), evidence_ids: z.array(z.string()) })),
+  missing: z.array(z.string()),
+});
+/** A human releases a draft below "proven": the reason goes to the audit trail. */
+export const ProofOverride = z.strictObject({
+  verdict: z.enum(["strong", "insufficient"]),
+  reason: z.string().trim().min(20).max(1000),
+});
 const ReviewParty = z.object({ person_id: z.string().nullable(), name: z.string() });
 export const ExpenseReview = z.object({
   tx_id: TxId,
@@ -223,6 +235,8 @@ export const ExpenseReview = z.object({
 export type ExpenseReview = z.infer<typeof ExpenseReview>;
 export type SubmissionPayload = z.infer<typeof SubmissionPayload>;
 export type PayloadValidation = z.infer<typeof PayloadValidation>;
+export type ProofVerdict = z.infer<typeof ProofVerdict>;
+export type ProofOverride = z.infer<typeof ProofOverride>;
 
 /** One Gemini call, written to the ClickHouse trail table llm_calls. */
 export const LlmCall = z.object({

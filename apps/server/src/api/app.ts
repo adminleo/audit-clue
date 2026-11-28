@@ -12,6 +12,7 @@ import {
   LeadStatus,
   LlmCall,
   PbcRequestBody,
+  ProofOverride,
 } from "@audit-clue/contracts";
 import { accounts, monthly, overview, people, records } from "../admin/index.ts";
 import { type Config, loadConfig, ROOT } from "../config.ts";
@@ -28,6 +29,7 @@ import { PbcClient, type PbcDocument } from "../pbc/client.ts";
 import { nextRequest } from "../planner/index.ts";
 import { Store } from "../store.ts";
 import { indexExpense } from "../review/expense.ts";
+import { proveDraft, recordOverride } from "../review/proof.ts";
 import { validateDraft } from "../review/validate.ts";
 import { AuthError, createAuth } from "../auth/routes.ts";
 import { AuthStore } from "../auth/store.ts";
@@ -269,6 +271,27 @@ export function createServer(port: number) {
         if (!draft) throw new HttpError(404, "Draft not found");
         const expense = store.reviews().find((r) => r.draft.draft_id === draftId && r.draft.dataset === cfg.dataset);
         return Response.json(await validateDraft(db, pbc, draft, await req.json(), expense));
+      },
+    },
+
+    "/api/drafts/:draft_id/proof": {
+      POST: async (req) => {
+        const { cfg, store, pbc, db } = await context(req);
+        const draftId = param(req, "draft_id");
+        const draft =
+          store.drafts().find((d) => d.draft_id === draftId && d.dataset === cfg.dataset) ??
+          store.reviews().find((r) => r.draft.draft_id === draftId && r.draft.dataset === cfg.dataset)?.draft;
+        if (!draft) throw new HttpError(404, "Draft not found");
+        return Response.json(await proveDraft(cfg, db, pbc, draft, await req.json()));
+      },
+    },
+
+    "/api/drafts/:draft_id/override": {
+      POST: async (req) => {
+        const { cfg } = await context(req);
+        const user = auth.requireUser(req);
+        const override = ProofOverride.parse(await req.json());
+        return Response.json({ recorded: recordOverride(cfg, param(req, "draft_id"), user.email, override) });
       },
     },
 

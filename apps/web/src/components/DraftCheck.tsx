@@ -1,7 +1,7 @@
 import { type FormEvent, useState } from "react";
 import { Link } from "react-router";
-import type { z } from "zod";
-import { type AccusationDraft, PayloadValidation } from "@audit-clue/contracts";
+import { z } from "zod";
+import { type AccusationDraft, PayloadValidation, ProofVerdict } from "@audit-clue/contracts";
 import { api } from "../api.ts";
 
 export function DraftCheck({
@@ -18,12 +18,39 @@ export function DraftCheck({
   const [result, setResult] = useState<z.infer<typeof PayloadValidation> | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [proof, setProof] = useState<z.infer<typeof ProofVerdict> | null>(null);
+  const [overrideReason, setOverrideReason] = useState("");
+  const [overrideHash, setOverrideHash] = useState("");
+  const proven = proof?.verdict === "proven";
+  const released = proven || !!overrideHash;
+  function reset() {
+    setResult(null);
+    setProof(null);
+    setOverrideHash("");
+    setError("");
+  }
+  async function recordOverride() {
+    if (!proof || proven) return;
+    try {
+      const r = await api(
+        `/api/drafts/${encodeURIComponent(draft.draft_id)}/override`,
+        z.object({ recorded: z.string() }),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ verdict: proof.verdict, reason: overrideReason }),
+        },
+      );
+      setOverrideHash(r.recorded);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
   async function validate(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
     setCopied(false);
-    setError("");
-    setResult(null);
+    reset();
     const payload = {
       name: draft.name,
       employee_id: draft.employee_id,
@@ -31,14 +58,17 @@ export function DraftCheck({
       document_ids: documents,
       reasoning,
     };
+    const post = { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) };
     try {
-      setResult(
-        await api(`/api/drafts/${encodeURIComponent(draft.draft_id)}/validate`, PayloadValidation, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        }),
+      const validation = await api(
+        `/api/drafts/${encodeURIComponent(draft.draft_id)}/validate`,
+        PayloadValidation,
+        post,
       );
+      setResult(validation);
+      // The documents must prove the case on their own before the payload can be released.
+      if (validation.valid)
+        setProof(await api(`/api/drafts/${encodeURIComponent(draft.draft_id)}/proof`, ProofVerdict, post));
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -46,7 +76,7 @@ export function DraftCheck({
     }
   }
   async function copyPayload() {
-    if (!result?.valid || !result.payload) return;
+    if (!result?.valid || !result.payload || !released) return;
     try {
       await navigator.clipboard.writeText(JSON.stringify(result.payload, null, 2));
       setCopied(true);
@@ -66,8 +96,7 @@ export function DraftCheck({
           value={reasoning}
           onChange={(e) => {
             setReasoning(e.target.value);
-            setResult(null);
-            setError("");
+            reset();
           }}
           rows={5}
           className="mt-1 w-full"
@@ -83,8 +112,7 @@ export function DraftCheck({
                 checked={entries.includes(id)}
                 onChange={(e) => {
                   setEntries(e.target.checked ? [...entries, id] : entries.filter((entry) => entry !== id));
-                  setResult(null);
-                  setError("");
+                  reset();
                 }}
               />
               <Link className="num" to={`/app/entry/${encodeURIComponent(id)}`}>
@@ -103,8 +131,7 @@ export function DraftCheck({
                 checked={documents.includes(id)}
                 onChange={(e) => {
                   setDocuments(e.target.checked ? [...documents, id] : documents.filter((d) => d !== id));
-                  setResult(null);
-                  setError("");
+                  reset();
                 }}
               />
               <Link to={`/app/doc/${encodeURIComponent(id)}`}>{documentLabels[id] ?? "Supporting record"}</Link>
@@ -124,9 +151,37 @@ export function DraftCheck({
           {result.valid && result.payload ? (
             <>
               <p className="font-semibold text-supports">Draft validated locally</p>
+              {proof && <ProofPanel proof={proof} />}
+              {proof && !proven && !overrideHash && (
+                <div className="mt-3">
+                  <label className="block text-[13px] font-medium" htmlFor="override-reason">
+                    Release anyway? Write why (recorded in the audit trail)
+                  </label>
+                  <textarea
+                    id="override-reason"
+                    rows={2}
+                    className="mt-1 w-full"
+                    value={overrideReason}
+                    onChange={(e) => setOverrideReason(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    disabled={overrideReason.trim().length < 20}
+                    onClick={() => void recordOverride()}
+                  >
+                    Record reason and release
+                  </button>
+                </div>
+              )}
+              {overrideHash && (
+                <p className="mt-2 text-[12px] text-muted">
+                  Released below “proven”; reason recorded in the audit trail{" "}
+                  <span className="num">{overrideHash.slice(0, 12)}</span>
+                </p>
+              )}
               <div className="mt-2 flex items-center justify-between gap-2">
                 <p className="text-muted">Payload for human review</p>
-                <button type="button" onClick={() => void copyPayload()}>
+                <button type="button" disabled={!released} onClick={() => void copyPayload()}>
                   {copied ? "Copied" : "Copy JSON"}
                 </button>
               </div>
@@ -147,5 +202,46 @@ export function DraftCheck({
         </div>
       )}
     </form>
+  );
+}
+
+const VERDICT_TONE = { proven: "text-supports", strong: "text-final", insufficient: "text-refutes" } as const;
+const CHECK_LABEL: Record<string, string> = {
+  citations: "Entries and documents exist",
+  quotes_verbatim: "Quotes appear in the documents",
+  names_person: "A document names the person",
+  benefit: "Benefit shown",
+  concealment: "Concealment shown",
+  independent_documents: "Two or more documents support it",
+};
+
+/** What the cited documents prove on their own: verdict, every check with its reason, and what is missing. */
+function ProofPanel({ proof }: { proof: z.infer<typeof ProofVerdict> }) {
+  return (
+    <section aria-label="Proof check" className="mt-3 rounded-lg border border-line p-3">
+      <p className={`font-semibold ${VERDICT_TONE[proof.verdict]}`}>
+        Proof check: {proof.verdict}
+        {proof.verdict !== "proven" && " (the documents do not yet prove the case on their own)"}
+      </p>
+      <ul className="mt-2 space-y-1 text-[13px]">
+        {proof.checks.map((c) => (
+          <li key={c.id}>
+            <span aria-hidden="true">{c.ok ? "✓" : "✗"}</span>{" "}
+            <span className="font-medium">{CHECK_LABEL[c.id] ?? c.id}</span>
+            <span className="text-muted"> · {c.detail}</span>
+          </li>
+        ))}
+      </ul>
+      {proof.missing.length > 0 && (
+        <div className="mt-2 text-[13px]">
+          <p className="font-medium">Still missing</p>
+          <ul className="list-disc pl-5 text-muted">
+            {proof.missing.map((m) => (
+              <li key={m}>{m}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </section>
   );
 }
