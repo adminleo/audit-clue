@@ -9,7 +9,7 @@ import type { Db } from "../db.ts";
 import type { PbcClient } from "../pbc/client.ts";
 import { type BuildResult, buildEvidence } from "./build.ts";
 import { readFacts } from "./facts.ts";
-import { loadDirectory, loadPayments } from "./master.ts";
+import { loadDirectory, loadEntryOwners, loadPayments } from "./master.ts";
 import { type ParseOptions, parseFile } from "./parse/index.ts";
 import { type EdgeSink, graphSink, writeEvidence } from "./sink.ts";
 import type { DocFacts, DocRef, ParsedDoc } from "./types.ts";
@@ -92,6 +92,7 @@ export async function readReceived(
     dataset: cfg.dataset,
     directory: await loadDirectory(db),
     payments: await loadPayments(db, docs),
+    entryOwners: await loadEntryOwners(db, docs),
   });
   const written = writeEvidence(cfg, result.evidence);
   const graph = await (opts.sink ?? graphSink(db))(result.edges, result.nodes);

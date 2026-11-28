@@ -65,7 +65,9 @@ export type FactRelation =
   | "holds_account"
   | "registered_at"
   | "declared_interest"
-  | "wrote_to";
+  | "wrote_to"
+  | "changed_bank"
+  | "created_record";
 
 /** One rule-read fact. `quote` is verbatim document text; `party`/`target` feed the graph edge. */
 export type Fact = {
@@ -88,6 +90,8 @@ export type Subject = {
   supplier_name: string | null;
   registry_no: string | null;
   person_id: string | null;
+  /** The bank account a record is about (payee setup, bank details on file), from its title. */
+  account: string | null;
 };
 
 export type DocFacts = {

@@ -30,7 +30,11 @@ export type BuildContext = {
   directory: Directory;
   /** By invoice number (INV-…). */
   payments?: Map<string, InvoicePayment>;
+  /** Ledger entry → the employee it pays (payroll / expense memo), for "first payment" on payee setup records. */
+  entryOwners?: Map<string, EntryOwner>;
 };
+
+export type EntryOwner = { tx_id: string; person_id: string; employee_no: string; source: string };
 
 /** Where a quote sits on its page, when the reader knew the layout (docling). */
 export type QuoteLocation = { page: number; bbox: Bbox };
@@ -256,10 +260,22 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
     let target: string | null = null;
     const t = f.target;
     if (t?.kind === "bank_account" || t?.kind === "address") {
-      source =
-        dr.subject ??
-        (dr.item.person_id &&
-          addPerson({ id: dr.item.person_id, person_id: dr.item.person_id, label: dr.item.person_id, source: null }));
+      // The acting person for a bank change or an account holder; else the record's supplier, person or account.
+      const actor = dr.party && (f.relation === "changed_bank" || f.relation === "holds_account");
+      const account = dr.doc.subject.account;
+      source = actor
+        ? addPerson(dr.party!)
+        : (dr.subject ??
+          (dr.item.person_id &&
+            addPerson({
+              id: dr.item.person_id,
+              person_id: dr.item.person_id,
+              label: dr.item.person_id,
+              source: null,
+            })) ??
+          (account && account !== t.label
+            ? (nodes.set(account, { id: account, type: "bank_account", label: account }), account)
+            : null));
       target = t.kind === "address" ? `address:${t.label}` : t.label;
       nodes.set(target, { id: target, type: t.kind, label: t.label });
     } else if (dr.party) {
@@ -282,6 +298,25 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
       ...(dr.item.zip_path ? { zip_path: dr.item.zip_path } : {}),
       ...(detail ? { detail } : {}),
       ...(dr.item.stance !== "neutral" ? { stance: dr.item.stance } : {}),
+    });
+  }
+  // A payee account whose first payment was someone's payroll or expense refund belongs to that person.
+  for (const dr of drafts.filter((d) => d.fact.field.endsWith(".first_payment"))) {
+    const owner = ctx.entryOwners?.get(dr.fact.value);
+    const account = dr.doc.subject.account;
+    if (!owner || !account) continue;
+    set(dr, "supports", `ledger ${owner.tx_id}`, `${owner.source} of employee ${owner.employee_no}`);
+    dr.item.person_id = owner.person_id;
+    nodes.set(account, { id: account, type: "bank_account", label: account });
+    edges.push({
+      source: addPerson({ id: owner.person_id, person_id: owner.person_id, label: owner.person_id, source: null }),
+      target: account,
+      relation: "holds_account",
+      evidence_id: dr.item.evidence_id,
+      tx_id: owner.tx_id,
+      ...(dr.item.zip_path ? { zip_path: dr.item.zip_path } : {}),
+      detail: `first paid via ${owner.tx_id} (${owner.source}, employee ${owner.employee_no})`,
+      stance: "supports",
     });
   }
   for (const dr of drafts) {
