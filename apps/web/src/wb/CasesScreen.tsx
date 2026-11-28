@@ -31,6 +31,7 @@ import { AnalystDatasets } from "./AnalystDatasets.tsx";
 import { PracticeResults } from "./PracticeResults.tsx";
 import { ExpectedValue } from "./RequestsScreen.tsx";
 import { n, usd } from "./format.ts";
+import { CriterionTag, TagLegend } from "./tags.tsx";
 import {
   Btn,
   ConfirmDialog,
@@ -69,8 +70,9 @@ function CaseRow({
   onOpen: () => void;
 }) {
   const fraud = c.state === "concluded" && c.conclusion === "fraud";
-  // The reason line already names the main finding; the chips add the other criteria, each once.
-  const shown = flags.filter((f) => !c.reason.includes(f.tag) && !f.titles.some((t) => c.reason.includes(t)));
+  // Counted signs first (the main finding, the one the reason line names, leads them), context last.
+  const isMain = (f: PersonFlag) => c.reason.includes(f.tag) || f.titles.some((t) => c.reason.includes(t));
+  const tags = [...flags].sort((a, b) => Number(b.counts) - Number(a.counts) || Number(isMain(b)) - Number(isMain(a)));
   const ref = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (cursor) ref.current?.scrollIntoView({ block: "nearest" });
@@ -85,22 +87,12 @@ function CaseRow({
       className={`${ROW_GRID} w-full scroll-mt-[76px] items-center border-b border-line py-3.5 text-left transition hover:bg-panel ${cursor ? "bg-panel" : ""}`}
     >
       <span className={`min-w-0 truncate text-[15px] font-semibold ${fraud ? "text-fraud" : ""}`}>{c.name}</span>
-      <span className="col-span-1 row-start-2 min-w-0 md:col-auto md:row-auto">
-        <span className="block truncate text-[14px] text-ink-2">{c.reason}</span>
-        {shown.length > 0 && (
-          <span className="mt-1 flex flex-wrap gap-1">
-            {shown.slice(0, 3).map((f) => (
-              <span
-                key={f.criterion}
-                title={f.counts ? f.titles.join(" · ") : `${f.titles.join(" · ")} (context: not counted)`}
-                className={`rounded border bg-bg px-1.5 py-px text-[11px] ${f.counts ? "border-line-2 text-ink-2" : "border-dashed border-line-2 text-muted"}`}
-              >
-                {f.tag}
-              </span>
-            ))}
-            {shown.length > 3 && <span className="text-[11px] text-muted">+{shown.length - 3}</span>}
-          </span>
-        )}
+      <span className="col-span-1 row-start-2 flex min-w-0 flex-wrap items-center gap-1.5 md:col-auto md:row-auto">
+        {tags.slice(0, 5).map((f) => (
+          <CriterionTag key={f.criterion} flag={f} />
+        ))}
+        {tags.length > 5 && <span className="text-[12px] text-muted">+{tags.length - 5}</span>}
+        {!tags.length && <span className="truncate text-[13px] text-muted">{c.reason}</span>}
       </span>
       <span className="flex items-center gap-2" title={`${STRENGTH_LABEL[c.strength]} evidence`}>
         <Dots strength={c.strength} />
@@ -124,7 +116,7 @@ function ColumnLabels() {
       aria-hidden
     >
       <span>Person</span>
-      <span>Why they are here: the main finding, then the other warning signs</span>
+      <span>Warning signs</span>
       <span>Evidence</span>
       <span />
     </div>
@@ -205,7 +197,10 @@ function CasesOverview({ list }: { list: WbCaseCard[] }) {
           <span>opens</span>
         </p>
       </div>
-      <div className="mt-8 border-t border-line">
+      <div className="mt-6 text-[12px] text-muted">
+        <TagLegend />
+      </div>
+      <div className="mt-3 border-t border-line">
         <ColumnLabels />
         {detected.length ? (
           detected.map(row)
