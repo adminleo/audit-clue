@@ -260,10 +260,15 @@ test("PracticeCacheOracle keeps documents inside the cache document directory", 
     writeFileSync(join(other, "receipt.csv"), "foreign company");
     symlinkSync(other, join(docs, "wrong-company"), process.platform === "win32" ? "junction" : "dir");
     writeFileSync(join(docs, "cached__receipt.csv"), "own company");
-    writeFileSync(join(cache, "tx", tx + ".json"), JSON.stringify({ documents: [
-      { document_id: "wrong-company", filename: "receipt.csv" },
-      { document_id: "cached", filename: "receipt.csv" },
-    ] }));
+    writeFileSync(
+      join(cache, "tx", tx + ".json"),
+      JSON.stringify({
+        documents: [
+          { document_id: "wrong-company", filename: "receipt.csv" },
+          { document_id: "cached", filename: "receipt.csv" },
+        ],
+      }),
+    );
     const result = new PracticeCacheOracle(cache).request(tx, "verify document scope");
     expect(result.docs.map((doc) => doc.document_id)).toEqual(["cached"]);
   } finally {
