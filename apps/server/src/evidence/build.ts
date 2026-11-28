@@ -57,6 +57,13 @@ export const normName = (s: string) =>
     .replace(/\s+/g, " ")
     .trim();
 
+/** "2613 Station Street; Brightwater" → "2613 station street brightwater" for exact street-address comparison. */
+export const normAddr = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+
 const hash = (s: string) => new Bun.CryptoHasher("sha256").update(s).digest("hex").slice(0, 16);
 
 type Resolved = { id: string; person_id: string | null; label: string; source: string | null };
@@ -113,12 +120,30 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
     return supplierNode(s.supplier_id ?? viaReg ?? null, s.supplier_name);
   };
 
+  const resolveSubjectPerson = (d: DocFacts): Resolved | null => {
+    if (d.kind !== "payee_setup" && d.kind !== "account_holder") return null;
+    const raw = d.subject.supplier_name;
+    if (!raw || d.subject.supplier_id || supplierByName.has(normName(raw))) return null;
+    const hit = resolvePerson({ name: raw, person_id: null });
+    return hit.person_id ? hit : null;
+  };
+
   // ---- facts → items ----
   type Draft = { item: EvidenceItem; fact: Fact; doc: DocFacts; party: Resolved | null; subject: string | null };
   const drafts: Draft[] = [];
   const nodes = new Map<string, GraphNode>();
   for (const d of bundle) {
-    const subj = d.kind === "disclosures" || d.kind === "correspondence" ? null : subjectNode(d);
+    const subjPerson = resolveSubjectPerson(d);
+    const subj =
+      subjPerson ||
+      d.kind === "disclosures" ||
+      d.kind === "correspondence" ||
+      d.kind === "personnel_file" ||
+      d.kind === "claim_form" ||
+      d.kind === "expense_receipt"
+        ? null
+        : subjectNode(d);
+    const docPersonId = subjPerson?.person_id ?? d.subject.person_id;
     const docTx = d.ref.tx_ids.length === 1 ? d.ref.tx_ids[0]! : null;
     for (const f of d.facts) {
       const party = f.party ? resolvePerson(f.party) : null;
@@ -126,7 +151,7 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
         evidence_id: `ev-${hash([ctx.dataset, d.ref.document_id ?? d.ref.zip_path, f.field, f.value, f.quote, party?.id, f.detail].join("|"))}`,
         dataset: ctx.dataset,
         lead_id: d.ref.lead_id,
-        person_id: party?.person_id ?? d.subject.person_id,
+        person_id: party?.person_id ?? docPersonId,
         source: d.ref.source,
         document_id: d.ref.document_id,
         zip_path: d.ref.zip_path,
@@ -240,6 +265,255 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
       `invoice ${pay.invoice_date}, paid ${pay.payment_date} (${pay.days} days vs ${terms}-day terms)`,
     );
   }
+
+  // ---- Invariant 1: Address consistency (payee/bank setup vs. employee home & corporate registry) ----
+  const personHomeAddrs = drafts.filter(
+    (d) =>
+      d.fact.target?.kind === "address" &&
+      !d.subject &&
+      d.item.person_id &&
+      (d.item.field === "personnel.home_address" ||
+        d.item.field === "account_holder.holder_address" ||
+        d.item.field === "payee_setup.keyed_address"),
+  );
+  const regAddrs = drafts.filter(
+    (d) =>
+      d.fact.target?.kind === "address" &&
+      d.subject &&
+      (d.item.field === "registry.address" || d.item.field === "supplier.address"),
+  );
+  const payeeAddrs = drafts.filter(
+    (d) =>
+      d.fact.target?.kind === "address" &&
+      d.subject &&
+      (d.item.field === "payee_setup.keyed_address" || d.item.field === "account_holder.holder_address"),
+  );
+  for (const dr of payeeAddrs) {
+    const keyed = normAddr(dr.fact.value);
+    if (!keyed) continue;
+    const empMatch = personHomeAddrs.find((p) => normAddr(p.fact.value) === keyed);
+    if (empMatch && empMatch.item.person_id) {
+      const pid = empMatch.item.person_id;
+      const empLabel = `${pid} ${personName.get(pid) ?? pid}`;
+      dr.item.person_id = pid;
+      set(dr, "supports", docLabel(empMatch.doc), `matches home address of employee ${empLabel}`);
+      continue;
+    }
+    const regMatch = regAddrs.find((r) => r.subject === dr.subject);
+    if (regMatch && normAddr(regMatch.fact.value) !== keyed) {
+      const setupSrc = dr.doc.facts.find((f) => f.field === "payee_setup.setup_source")?.value.toLowerCase();
+      if (dr.item.field === "account_holder.holder_address" || (setupSrc && setupSrc !== "supplier master")) {
+        set(
+          dr,
+          "supports",
+          docLabel(regMatch.doc),
+          `keyed/bank address differs from registered address (${regMatch.fact.value})`,
+        );
+      }
+    }
+  }
+
+  // ---- Invariant 2: Workflow & control override integrity (forged approvals, bank changes, expired release_hold) ----
+  for (const dr of byField(".forged_approval")) {
+    const asPid = dr.fact.value.match(/approved as (p-\d{5})/i)?.[1] ?? null;
+    const actor = dr.party;
+    if (actor && asPid && actor.person_id !== asPid) {
+      set(
+        dr,
+        "supports",
+        "workflow approval invariant",
+        `${who(actor)} entered approval under ${asPid} without authorization`,
+      );
+    }
+  }
+
+  const vendorBankChanges = byField("vendor_change_history.bank_change");
+  const dupOverrides = byField(".dup_override");
+  for (const dr of byField("change_history.bank_change")) {
+    const acct = dr.fact.value;
+    const notice = vendorBankChanges.find((v) => v.fact.value === acct);
+    const sameDocDup = dupOverrides.find(
+      (d) => d.subject === dr.subject || (dr.item.tx_id && d.item.tx_id === dr.item.tx_id),
+    );
+    const sharedHolder = accounts.find(
+      (a) => a.fact.value === acct && !a.subject && a.item.person_id && a.item.person_id === dr.party?.person_id,
+    );
+    if (sharedHolder) {
+      set(
+        dr,
+        "supports",
+        docLabel(sharedHolder.doc),
+        `redirected supplier bank account to ${acct} tied to ${who(dr.party!)}`,
+      );
+    } else if (notice || sameDocDup) {
+      const refDoc = notice ? docLabel(notice.doc) : docLabel(sameDocDup!.doc);
+      set(
+        dr,
+        "supports",
+        refDoc,
+        `bank details changed to ${acct}${sameDocDup ? " alongside duplicate-check override" : " (unverified bank notice)"}`,
+      );
+    }
+  }
+
+  const advanceContracts = byField("contract.term").filter((c) => /advance_billing/i.test(c.fact.value));
+  const noContracts = byField("contract.none");
+  for (const dr of byField(".release_hold")) {
+    const releaseDate = dr.fact.detail?.match(/\b(\d{4}-\d{2}-\d{2})\b/)?.[1] ?? null;
+    if (!releaseDate) continue;
+    const covering = advanceContracts.find((c) => {
+      const m = c.fact.value.match(/(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})/);
+      return m ? m[1]! <= releaseDate && releaseDate <= m[2]! : false;
+    });
+    if (covering) {
+      set(
+        dr,
+        "refutes",
+        docLabel(covering.doc),
+        `covered by active advance_billing contract (${covering.fact.detail})`,
+      );
+      continue;
+    }
+    const expired = advanceContracts.find((c) => {
+      const m = c.fact.value.match(/(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})/);
+      return m ? releaseDate > m[2]! : false;
+    });
+    if (expired) {
+      set(
+        dr,
+        "supports",
+        docLabel(expired.doc),
+        `released after advance_billing contract expired (${expired.fact.detail})`,
+      );
+    } else if (noContracts.length) {
+      set(
+        dr,
+        "supports",
+        docLabel(noContracts[0]!.doc),
+        "billing hold released with no advance_billing contract on file",
+      );
+    }
+  }
+
+  // ---- Invariant 3: Expense claim form line amounts vs. merchant receipts ----
+  const claimDocs = bundle.filter((d) => d.kind === "claim_form");
+  const receiptDocs = bundle.filter((d) => d.kind === "expense_receipt");
+  const receiptLineNo = (filename: string) => {
+    const m = filename.match(/\.(\d+)\.[^.]+$/);
+    return m ? Number(m[1]) : null;
+  };
+  for (const claimDoc of claimDocs) {
+    const lineDrafts = drafts.filter((d) => d.doc === claimDoc && d.item.field === "claim_form.line");
+    if (!lineDrafts.length) continue;
+    const claimantId =
+      drafts.find((d) => d.doc === claimDoc && d.item.field === "claim_form.claimant")?.party?.person_id ??
+      claimDoc.subject.person_id;
+    const matchingReceipts = receiptDocs.filter(
+      (r) => claimDocs.length === 1 || r.ref.tx_ids.some((tx) => claimDoc.ref.tx_ids.includes(tx)),
+    );
+    const usedReceipts = new Set<DocFacts>();
+    let overclaimedCount = 0;
+    let matchedCount = 0;
+
+    for (const lineDr of lineDrafts) {
+      const parts = (lineDr.fact.detail ?? "").split(" | ");
+      const lineNum = Number(parts[0]?.match(/line\s+(\d+)/i)?.[1] ?? "0");
+      const lineMerchant = normName(parts[1] ?? "");
+
+      let rcptDoc = matchingReceipts.find(
+        (r) => !usedReceipts.has(r) && lineNum > 0 && receiptLineNo(r.ref.filename) === lineNum,
+      );
+      if (!rcptDoc && lineMerchant) {
+        rcptDoc = matchingReceipts.find((r) => {
+          if (usedReceipts.has(r)) return false;
+          const rm = r.facts.find((f) => f.field === "expense_receipt.merchant")?.value ?? "";
+          return rm && normName(rm) === lineMerchant;
+        });
+      }
+      if (
+        !rcptDoc &&
+        lineDrafts.length === 1 &&
+        matchingReceipts.length === 1 &&
+        !usedReceipts.has(matchingReceipts[0]!)
+      ) {
+        rcptDoc = matchingReceipts[0]!;
+      }
+      if (!rcptDoc) continue;
+      usedReceipts.add(rcptDoc);
+
+      const rcptAmtDr = drafts.find((d) => d.doc === rcptDoc && d.item.field === "expense_receipt.amount");
+      if (!rcptAmtDr) continue;
+      const claimed = Number(lineDr.fact.value);
+      const receiptAmt = Number(rcptAmtDr.fact.value);
+      if (!Number.isFinite(claimed) || !Number.isFinite(receiptAmt)) continue;
+
+      if (claimed > receiptAmt + 0.01) {
+        overclaimedCount += 1;
+        const diff = (claimed - receiptAmt).toFixed(2);
+        if (claimantId) {
+          lineDr.item.person_id ??= claimantId;
+          rcptAmtDr.item.person_id ??= claimantId;
+        }
+        set(
+          lineDr,
+          "supports",
+          docLabel(rcptDoc),
+          `claimed ${claimed.toFixed(2)} vs receipt ${receiptAmt.toFixed(2)} (+${diff} overclaimed)`,
+        );
+        set(
+          rcptAmtDr,
+          "supports",
+          docLabel(claimDoc),
+          `receipt ${receiptAmt.toFixed(2)} vs claimed ${claimed.toFixed(2)} (+${diff} overclaimed)`,
+        );
+      } else if (Math.abs(claimed - receiptAmt) <= 0.01) {
+        matchedCount += 1;
+        lineDr.item.compared_to = { source: docLabel(rcptDoc), value: `matches receipt ${receiptAmt.toFixed(2)}` };
+      }
+    }
+
+    if (overclaimedCount === 0 && matchedCount === lineDrafts.length) {
+      const totalDr = drafts.find((d) => d.doc === claimDoc && d.item.field === "claim_form.amount");
+      if (totalDr) {
+        if (claimantId) totalDr.item.person_id ??= claimantId;
+        set(totalDr, "refutes", "expense receipt invariant", `all ${matchedCount} claimed line(s) match receipts`);
+      }
+    }
+  }
+
+  // ---- Invariant 4: Payroll ghost-hire lineage (people record created without approved HR action) ----
+  const hrActions = byField(".hr_action");
+  const hrNone = byField(".hr_actions_none");
+  for (const dr of byField(".record_created")) {
+    const targetPid = dr.fact.target?.id ?? dr.fact.value;
+    const hasApprovedHr = hrActions.some(
+      (h) => !targetPid || h.doc.subject.person_id === targetPid || h.item.person_id === targetPid,
+    );
+    const noneDoc = hrNone.find(
+      (n) => !targetPid || n.doc.subject.person_id === targetPid || n.fact.detail === targetPid,
+    );
+    if (!hasApprovedHr && noneDoc && dr.party) {
+      set(
+        dr,
+        "supports",
+        docLabel(noneDoc.doc),
+        `created people record for ${targetPid} with no approved HR hire action`,
+      );
+      noneDoc.item.person_id = dr.party.person_id ?? noneDoc.item.person_id;
+      set(
+        noneDoc,
+        "supports",
+        docLabel(dr.doc),
+        `record for ${targetPid} created by ${who(dr.party)} with no HR action`,
+      );
+    }
+  }
+  for (const hr of hrActions) {
+    if (hr.party && hr.item.stance === "neutral") {
+      set(hr, "refutes", docLabel(hr.doc), `approved HR action (${hr.fact.value}) signed by ${who(hr.party)}`);
+    }
+  }
+
   for (const dr of drafts.filter((d) => d.item.confidence < 1)) set(dr, "supports", "keyword rule", dr.fact.quote);
 
   // ---- edges ----
@@ -254,7 +528,11 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
     let source: string | null = null;
     let target: string | null = null;
     const t = f.target;
-    if (t?.kind === "bank_account" || t?.kind === "address") {
+    if (dr.party && t?.kind === "bank_account") {
+      source = addPerson(dr.party);
+      target = t.label;
+      nodes.set(target, { id: target, type: "bank_account", label: t.label });
+    } else if (t?.kind === "bank_account" || t?.kind === "address") {
       source =
         dr.subject ??
         (dr.item.person_id &&
