@@ -19,6 +19,7 @@
     "user:clear-passkeys": "bun run --filter @audit-clue/server user:clear-passkeys",
     "detect": "vp run --filter @audit-clue/server detect",
     "e2e": "bun run --filter @audit-clue/server e2e",
+    "eval": "bun apps/server/src/eval/cli.ts",
     "preview:watch": "bun --no-env-file deploy/local-preview/start.ts"
   },
   "devDependencies": {

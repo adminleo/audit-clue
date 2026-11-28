@@ -1,0 +1,310 @@
+/**
+ * `bun run eval [--check] [--update-baseline] [--synthetic-only]`: one scorecard for the judging criteria.
+ *
+ * - Synthetic benchmark (always, also in CI): the shipped detect pipeline as investigator on the default, the
+ *   hardened and the holdout companies. Found, wrong accusations, look-alikes accused, units, innocents a lead
+ *   names on a scheme's entries before any document, and how well lead order follows the damage (severity).
+ * - Golden replay (local only): our real Practice accusations through the proof check.
+ * - Practice ranking (local only, needs the gitignored answer key): where the known culprits land among the
+ *   leads. Prints counts only, never names or IDs.
+ *
+ * `--check` exits 1 when the synthetic numbers fall behind `eval/baseline.json`; `--update-baseline` rewrites it.
+ * Writes `state/eval/scorecard.json`. Never calls the Audit Clue API and spends no units.
+ */
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseArgs } from "node:util";
+import { DEFAULT_PROFILES, generateSyntheticCompany, HARDENED_PROFILES } from "../benchmark/generator.ts";
+import { detectPipelineProven, pipelineFamilies, planRequests } from "../benchmark/investigator-v1.ts";
+import { evaluateSynthetic } from "../benchmark/oracle.ts";
+import type { AnswerKey, CompanyProfile, FreeRecords } from "../benchmark/types.ts";
+import { loadConfig, ROOT } from "../config.ts";
+import { openDb } from "../db.ts";
+import { runAllDetectors } from "../detectors/run.ts";
+import { replayGolden } from "../evidence/golden.ts";
+import { confinedPath, inside } from "../safe-path.ts";
+
+/**
+ * Holdout companies: fixed seeds that no detector, rule or threshold was ever tuned on. Only measure on them;
+ * if a change is made because a holdout number moved, the holdout is spent and needs new seeds.
+ */
+export const HOLDOUT_PROFILES: readonly CompanyProfile[] = [
+  {
+    seed: 7101,
+    companyName: "Kestrel Pumps BV",
+    companyCode: "KP71",
+    fiscalYearEnd: "2025-12-31",
+    expenseSecondApproval: 550,
+    goodsThreeWayLimit: 22000,
+    managerApprovalLimit: 11000,
+    paymentTermsDays: 30,
+    hardened: true,
+    memoStyle: "alt",
+    processorTrap: true,
+  },
+  {
+    seed: 7202,
+    companyName: "Larchmont Valve Co",
+    companyCode: "LV72",
+    fiscalYearEnd: "2025-09-30",
+    expenseSecondApproval: 400,
+    goodsThreeWayLimit: 35000,
+    managerApprovalLimit: 8000,
+    paymentTermsDays: 45,
+    memoStyle: "practice",
+    processorTrap: true,
+  },
+  {
+    seed: 7303,
+    companyName: "Orbis Gearworks Oy",
+    companyCode: "OG73",
+    fiscalYearEnd: "2026-03-31",
+    expenseSecondApproval: 700,
+    goodsThreeWayLimit: 18000,
+    managerApprovalLimit: 13000,
+    paymentTermsDays: 15,
+    hardened: true,
+    memoStyle: "alt",
+  },
+];
+
+const BUDGET = 25;
+
+type SetScore = {
+  companies: number;
+  culprits: number;
+  found: number;
+  wrong: number;
+  lookalikes: number;
+  units: number;
+  units_per_found: number | null;
+  innocents_named_before_documents: number;
+  /** Spearman of (planned rank, damage) over culprits, sign flipped: 1 = biggest damage is planned first. */
+  severity_agreement: number | null;
+};
+
+/** Spearman's rho with average ranks for ties. */
+function spearman(xs: number[], ys: number[]): number | null {
+  if (xs.length < 3) return null;
+  const rank = (v: number[]) => {
+    const order = v.map((x, i) => [x, i] as const).sort((a, b) => a[0] - b[0]);
+    const r = new Array<number>(v.length);
+    for (let i = 0; i < order.length;) {
+      let j = i;
+      while (j + 1 < order.length && order[j + 1]![0] === order[i]![0]) j++;
+      for (let k = i; k <= j; k++) r[order[k]![1]] = (i + j) / 2 + 1;
+      i = j + 1;
+    }
+    return r;
+  };
+  const a = rank(xs);
+  const b = rank(ys);
+  const mean = (v: number[]) => v.reduce((s, x) => s + x, 0) / v.length;
+  const ma = mean(a);
+  const mb = mean(b);
+  let num = 0;
+  let da = 0;
+  let db = 0;
+  for (let i = 0; i < a.length; i++) {
+    num += (a[i]! - ma) * (b[i]! - mb);
+    da += (a[i]! - ma) ** 2;
+    db += (b[i]! - mb) ** 2;
+  }
+  return da && db ? num / Math.sqrt(da * db) : null;
+}
+
+/** Before any document: innocents a lead pins on a planted scheme's entries, and the planned rank of each culprit. */
+function planShape(free: FreeRecords, key: AnswerKey) {
+  const culprits = new Set(key.schemes.flatMap((s) => s.culpritIds));
+  const guilty = new Set(key.schemes.flatMap((s) => s.guiltyTxIds));
+  const { families } = pipelineFamilies(free);
+  const innocents = new Set<string>();
+  for (const l of families.flat())
+    if (l.personId && !culprits.has(l.personId) && l.candidateTxIds.some((t) => guilty.has(t)))
+      innocents.add(l.personId);
+  const plan = planRequests(families);
+  const firstPlanned = new Map<string, number>();
+  plan.forEach((p, i) => {
+    if (!firstPlanned.has(p.lead.personId)) firstPlanned.set(p.lead.personId, i);
+  });
+  const amountOf = new Map<string, number>();
+  for (const line of free.ledger)
+    if (guilty.has(line.entryNumber))
+      amountOf.set(line.entryNumber, (amountOf.get(line.entryNumber) ?? 0) + line.debit);
+  const pairs: [number, number][] = [];
+  for (const id of culprits) {
+    const at = firstPlanned.get(id);
+    if (at === undefined) continue;
+    const damage = key.schemes
+      .filter((s) => s.culpritIds.includes(id))
+      .flatMap((s) => s.guiltyTxIds)
+      .reduce((sum, t) => sum + (amountOf.get(t) ?? 0), 0);
+    pairs.push([at, damage]);
+  }
+  return { innocents: innocents.size, pairs };
+}
+
+async function scoreSet(profiles: readonly CompanyProfile[]): Promise<SetScore> {
+  const s = { companies: 0, culprits: 0, found: 0, wrong: 0, lookalikes: 0, units: 0, innocents: 0 };
+  const pairs: [number, number][] = [];
+  for (const profile of profiles) {
+    const world = generateSyntheticCompany(profile);
+    try {
+      const shape = planShape(world.freeRecords, world.answerKey);
+      s.innocents += shape.innocents;
+      pairs.push(...shape.pairs);
+      const res = await detectPipelineProven.run(world.freeRecords, world.oracle, BUDGET);
+      const r = evaluateSynthetic(profile, world.answerKey, res, world.oracle);
+      s.companies++;
+      s.culprits += r.totalCulprits;
+      s.found += r.culpritsFound;
+      s.wrong += r.falseAccusations;
+      s.lookalikes += r.decoyAccusations;
+      s.units += r.unitsUsed;
+    } finally {
+      world.oracle.cleanup();
+    }
+  }
+  const rho = spearman(
+    pairs.map((p) => p[0]),
+    pairs.map((p) => p[1]),
+  );
+  return {
+    companies: s.companies,
+    culprits: s.culprits,
+    found: s.found,
+    wrong: s.wrong,
+    lookalikes: s.lookalikes,
+    units: s.units,
+    units_per_found: s.found ? round(s.units / s.found) : null,
+    innocents_named_before_documents: s.innocents,
+    severity_agreement: rho === null ? null : round(-rho),
+  };
+}
+
+const round = (x: number) => Math.round(x * 100) / 100;
+
+/** Practice, local only: counts of known culprits among the leads. The answer key never leaves state/. */
+async function practiceRanking() {
+  const cfg = loadConfig("practice");
+  // Fixed file name inside the dataset's state folder only (path guard, #24).
+  const labels = join(cfg.stateDir, "labels");
+  const keyPath = inside(labels, "answer-key.json");
+  if (!existsSync(keyPath) || !existsSync(join(cfg.dataDir, "raw"))) return null;
+  const key = JSON.parse(readFileSync(confinedPath([labels], keyPath), "utf8")) as {
+    culprits: { person_id: string }[];
+  };
+  const known = new Set(key.culprits.flatMap((c) => c.person_id.split("|")));
+  const db = await openDb(cfg);
+  try {
+    const leads = (await runAllDetectors(cfg.dataset, db, join(cfg.dataDir, "records"))).sort(
+      (a, b) => b.suspicion_score - a.suspicion_score,
+    );
+    const people = [...new Set(leads.filter((l) => l.person_id).map((l) => l.person_id))];
+    const within = (k: number) => people.slice(0, k).filter((p) => known.has(p)).length;
+    return {
+      known_culprit_ids: known.size,
+      person_leads: people.length,
+      in_top_10: within(10),
+      in_top_20: within(20),
+      in_any_lead: within(people.length),
+      scheme_first_leads_in_top_20: leads.slice(0, 20).filter((l) => l.subject).length,
+    };
+  } finally {
+    db.close();
+  }
+}
+
+async function goldenReplay() {
+  const cfg = loadConfig("practice");
+  if (!existsSync(join(cfg.dataDir, "raw"))) return null;
+  const db = await openDb(cfg);
+  try {
+    const rows = await replayGolden(cfg, db);
+    if (!rows.length) return null;
+    return {
+      accusations: rows.length,
+      wrong_but_proven: rows.filter((r) => r.correct === false && r.verdict.verdict === "proven").length,
+      correct_but_insufficient: rows.filter((r) => r.correct === true && r.verdict.verdict === "insufficient").length,
+    };
+  } finally {
+    db.close();
+  }
+}
+
+const { values } = parseArgs({
+  options: {
+    check: { type: "boolean" },
+    "update-baseline": { type: "boolean" },
+    "synthetic-only": { type: "boolean" },
+  },
+});
+const synthetic = {
+  default: await scoreSet(DEFAULT_PROFILES),
+  hardened: await scoreSet(HARDENED_PROFILES),
+  holdout: await scoreSet(HOLDOUT_PROFILES),
+};
+const local = values["synthetic-only"] ? null : { golden: await goldenReplay(), practice: await practiceRanking() };
+const scorecard = { at: new Date().toISOString(), budget_per_company: BUDGET, synthetic, ...local };
+
+const outDir = join(ROOT, "state", "eval");
+mkdirSync(outDir, { recursive: true });
+writeFileSync(join(outDir, "scorecard.json"), JSON.stringify(scorecard, null, 2) + "\n");
+
+const cell = (v: number | null) => (v === null ? "–" : String(v));
+console.log(
+  "| Set | Companies | Found | Wrong | Look-alikes | Units | Units / found | Innocents named early | Severity |",
+);
+console.log("|---|---|---|---|---|---|---|---|---|");
+for (const [name, s] of Object.entries(synthetic))
+  console.log(
+    `| ${name} | ${s.companies} | ${s.found}/${s.culprits} | ${s.wrong} | ${s.lookalikes} | ${s.units} | ${cell(s.units_per_found)} | ${s.innocents_named_before_documents} | ${cell(s.severity_agreement)} |`,
+  );
+if (local) {
+  const g = local.golden;
+  console.log(
+    g
+      ? `\nGolden replay: ${g.accusations} accusations, wrong but proven ${g.wrong_but_proven}, correct but insufficient ${g.correct_but_insufficient}`
+      : "\nGolden replay: no local golden set",
+  );
+  const p = local.practice;
+  console.log(
+    p
+      ? `Practice: ${p.in_top_10} of ${p.known_culprit_ids} known culprit IDs in the top 10, ${p.in_top_20} in the top 20, ${p.in_any_lead} in any of ${p.person_leads} person leads; ${p.scheme_first_leads_in_top_20} scheme-first leads in the top 20`
+      : "Practice: no local answer key",
+  );
+}
+
+// The gate covers the synthetic sets only: CI has no Practice data and the repo is public.
+const baselineDir = join(ROOT, "eval");
+const baselinePath = inside(baselineDir, "baseline.json");
+const gated = (["default", "hardened", "holdout"] as const).map((k) => [k, synthetic[k]] as const);
+if (values["update-baseline"]) {
+  mkdirSync(join(ROOT, "eval"), { recursive: true });
+  writeFileSync(baselinePath, JSON.stringify(Object.fromEntries(gated), null, 2) + "\n");
+  console.log(`\nbaseline written: ${baselinePath}`);
+}
+if (values.check) {
+  const base = JSON.parse(readFileSync(confinedPath([baselineDir], baselinePath), "utf8")) as Record<string, SetScore>;
+  const problems: string[] = [];
+  for (const [name, now] of gated) {
+    const was = base[name];
+    if (now.wrong > 0) problems.push(`${name}: ${now.wrong} innocent people accused`);
+    if (now.lookalikes > 0) problems.push(`${name}: ${now.lookalikes} look-alikes accused`);
+    if (!was) continue;
+    if (now.found < was.found) problems.push(`${name}: found ${now.found}, baseline ${was.found}`);
+    if (
+      now.units_per_found !== null &&
+      was.units_per_found !== null &&
+      now.units_per_found > was.units_per_found * 1.05
+    )
+      problems.push(
+        `${name}: ${now.units_per_found} units per culprit, baseline ${was.units_per_found} (+5 % allowed)`,
+      );
+  }
+  if (problems.length) {
+    console.log(`\neval gate failed:\n${problems.map((p) => `  ✗ ${p}`).join("\n")}`);
+    process.exit(1);
+  }
+  console.log("\neval gate passed");
+}

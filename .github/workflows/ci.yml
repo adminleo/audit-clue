@@ -25,3 +25,6 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run check
       - run: bun test
+      # Synthetic benchmark only (no Practice data in CI): fails on a wrong accusation, fewer culprits found,
+      # or more units per culprit than eval/baseline.json allows.
+      - run: bun run eval --synthetic-only --check
