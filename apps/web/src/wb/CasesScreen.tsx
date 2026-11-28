@@ -7,10 +7,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { z } from "zod";
 import {
-  detectedCases,
   flagsByPerson,
   orderedCases,
-  type PersonFlag,
+  PracticeResultsResponse,
   type WbCaseCard,
   type WbCaseFile,
   WbCaseCard as WbCaseCardSchema,
@@ -28,17 +27,16 @@ import { DrawerContent, useDrawer } from "./drawer.tsx";
 import { caseEvidencePack, download, StoryView } from "./guide.tsx";
 import { AskInChat, AuditReplay } from "./replay.tsx";
 import { AnalystDatasets } from "./AnalystDatasets.tsx";
-import { PracticeResults } from "./PracticeResults.tsx";
+import { analystPeople, type AnalystPerson } from "./analyst-people.ts";
+import { AnalystColumnLabels, AnalystPersonRow } from "./AnalystPersonRow.tsx";
 import { ExpectedValue } from "./RequestsScreen.tsx";
 import { n, usd } from "./format.ts";
-import { CriterionTag, TagLegend } from "./tags.tsx";
+import { TagLegend } from "./tags.tsx";
 import { ScanButton } from "./scan.tsx";
 import {
   Btn,
   ConfirmDialog,
   decidedTitle,
-  Dots,
-  Empty,
   ErrorLine,
   Num,
   PageWorking,
@@ -46,7 +44,6 @@ import {
   SourceChip,
   STATE_LABEL,
   StatusWord,
-  STRENGTH_LABEL,
   StrengthChip,
   Tick,
   useWide,
@@ -58,88 +55,24 @@ const Tests = z.array(WbTest);
 
 // ---- overview -------------------------------------------------------------------------------------
 
-function CaseRow({
-  c,
-  flags,
-  cursor,
-  onOpen,
-}: {
-  c: WbCaseCard;
-  /** The criteria that caught this person, one short tag each. */
-  flags: PersonFlag[];
-  cursor: boolean;
-  onOpen: () => void;
-}) {
-  const fraud = c.state === "concluded" && c.conclusion === "fraud";
-  // Counted signs first (the main finding, the one the reason line names, leads them), context last.
-  const isMain = (f: PersonFlag) => c.reason.includes(f.tag) || f.titles.some((t) => c.reason.includes(t));
-  const tags = [...flags].sort((a, b) => Number(b.counts) - Number(a.counts) || Number(isMain(b)) - Number(isMain(a)));
-  const ref = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (cursor) ref.current?.scrollIntoView({ block: "nearest" });
-  }, [cursor]);
-  return (
-    <button
-      ref={ref}
-      type="button"
-      data-case-card
-      onClick={onOpen}
-      title={decidedTitle(c.decided)}
-      className={`${ROW_GRID} w-full scroll-mt-[76px] items-center border-b border-line py-3.5 text-left transition hover:bg-panel ${cursor ? "bg-panel" : ""}`}
-    >
-      <span className={`min-w-0 truncate text-[15px] font-semibold ${fraud ? "text-fraud" : ""}`}>{c.name}</span>
-      <span className="col-span-1 row-start-2 flex min-w-0 flex-wrap items-center gap-1.5 md:col-auto md:row-auto">
-        {tags.slice(0, 5).map((f) => (
-          <CriterionTag key={f.criterion} flag={f} />
-        ))}
-        {tags.length > 5 && <span className="text-[12px] text-muted">+{tags.length - 5}</span>}
-        {!tags.length && <span className="truncate text-[13px] text-muted">{c.reason}</span>}
-      </span>
-      <span className="flex items-center gap-2" title={`${STRENGTH_LABEL[c.strength]} evidence`}>
-        <Dots strength={c.strength} />
-        <span className="hidden text-[13px] text-ink-2 md:inline">{STRENGTH_LABEL[c.strength]}</span>
-      </span>
-      <span aria-hidden className="text-faint">
-        ›
-      </span>
-    </button>
-  );
-}
-
-/** One grid for the column labels and every row, so they line up. */
-const ROW_GRID =
-  "grid grid-cols-[minmax(0,1fr)_auto_16px] gap-3 px-3 md:grid-cols-[240px_minmax(0,1fr)_124px_16px] md:gap-5 md:px-4";
-
-function ColumnLabels() {
-  return (
-    <div
-      className={`${ROW_GRID} hidden border-b border-line py-2 text-[12px] font-medium text-muted md:grid`}
-      aria-hidden
-    >
-      <span>Person</span>
-      <span>Warning signs</span>
-      <span>Evidence</span>
-      <span />
-    </div>
-  );
-}
-
 const KEY =
   "min-w-[22px] rounded-md border border-line-2 border-b-2 bg-panel px-1.5 py-0.5 text-center font-sans text-[11px] font-medium text-ink-2";
 
-/** The front page: only the people the evidence points at; everyone else the red flags touched is one click away. */
-function CasesOverview({ list }: { list: WbCaseCard[] }) {
+/** Ranked investigation leads and checker evidence share one row per person. */
+function CasesOverview() {
   const navigate = useNavigate();
+  const cards = useWb("/api/wb/cases", Cards);
+  const practice = useWb("/api/wb/practice-results", PracticeResultsResponse);
   const progress = useWb("/api/wb/progress", WbProgress);
   const tests = useWb("/api/wb/tests", Tests);
-  // Which red flags caught each person: the chips on every row say why the person is here.
-  const flagsOf = useMemo(() => flagsByPerson(tests.data ?? []), [tests.data]);
-  const detected = useMemo(() => detectedCases(list, flagsOf), [list, flagsOf]);
-  const others = useMemo(() => list.filter((c) => !detected.includes(c)), [list, detected]);
+  const flagsOf = useMemo(() => tests.data && flagsByPerson(tests.data), [tests.data]);
+  const { primary, others, detectedCount } = useMemo(
+    () => analystPeople(cards.data ?? [], flagsOf, practice.data?.people ?? []),
+    [cards.data, flagsOf, practice.data],
+  );
   const [showAll, setShowAll] = useState(false);
-  const visible = useMemo(() => (showAll ? [...detected, ...others] : detected), [showAll, detected, others]);
-  // No row is picked until the keyboard is used; J/K (and the arrows) move, Enter opens.
-  const [cursor, setCursor] = useState(-1);
+  const visible = useMemo(() => (showAll ? [...primary, ...others] : primary), [showAll, primary, others]);
+  const [selectedId, select] = useState<string | null>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return; // ⌘K stays Jump
@@ -150,40 +83,50 @@ function CasesOverview({ list }: { list: WbCaseCard[] }) {
       )
         return;
       const step = { j: 1, ArrowDown: 1, k: -1, ArrowUp: -1 }[e.key];
+      const index = visible.findIndex((person) => person.personId === selectedId);
       if (step) {
         e.preventDefault();
-        setCursor((i) => Math.min(Math.max(i + step, 0), visible.length - 1));
+        const next = Math.min(Math.max(index + step, 0), visible.length - 1);
+        select(visible[next]?.personId ?? null);
       }
-      if (e.key === "Enter" && visible[cursor]) void navigate(`/app/cases/${visible[cursor].case_id}`);
+      if (e.key === "Enter" && visible[index]) void navigate(visible[index].href);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [visible, cursor, navigate]);
-  // Who counts as detected depends on the red flags; until they arrive, every row would wrongly read "Nobody yet".
-  if (tests.error) return <ErrorLine error={tests.error} />;
-  if (!tests.data) return <PageWorking>Counting the red flags for each person…</PageWorking>;
+  }, [visible, selectedId, navigate]);
+  const confirmedCount = primary.filter((person) => person.confirmed).length;
+  const loading = cards.loading || tests.loading || practice.loading;
   const p = progress.data;
-  const row = (c: WbCaseCard) => (
-    <CaseRow
-      key={c.case_id}
-      c={c}
-      flags={flagsOf.get(c.person_id) ?? []}
-      cursor={visible[cursor]?.case_id === c.case_id}
-      onOpen={() => void navigate(`/app/cases/${c.case_id}`)}
+  const row = (person: AnalystPerson) => (
+    <AnalystPersonRow
+      key={person.personId}
+      person={person}
+      flags={flagsOf?.get(person.personId) ?? []}
+      selected={person.personId === selectedId}
     />
   );
   return (
-    <section className="mt-8" aria-label="Investigation leads">
+    <section aria-labelledby="investigation-findings">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h2 className="text-[21px] font-semibold tracking-[-0.02em]">Investigation leads</h2>
-          {p && tests.data && (
+          <h2 id="investigation-findings" className="text-[21px] font-semibold tracking-[-0.02em]">
+            Investigation findings
+          </h2>
+          {cards.data && tests.data && (
             <p className="mt-1 max-w-[640px] text-[14px] text-muted">
-              <span className="num text-ink-2">{detected.length}</span>{" "}
-              {detected.length === 1 ? "person the evidence points at" : "people the evidence points at"}: two or more
-              independent warning signs, proof from documents, or your own call. Scanned{" "}
-              <span className="num text-ink-2">{n(p.ledger_lines)}</span> ledger lines and{" "}
-              <span className="num text-ink-2">{n(p.record_files)}</span> record files.
+              {n(detectedCount)} investigation {detectedCount === 1 ? "lead" : "leads"} based on independent warning
+              signs, documentary proof, or an auditor’s decision.
+              {p && (
+                <>
+                  {" "}
+                  Scanned {n(p.ledger_lines)} ledger lines and {n(p.record_files)} record files.
+                </>
+              )}
+            </p>
+          )}
+          {confirmedCount > 0 && (
+            <p className="mt-1 text-sm font-medium text-ink">
+              The Practice checker confirmed fraud for {n(confirmedCount)} {confirmedCount === 1 ? "person" : "people"}.
             </p>
           )}
         </div>
@@ -201,27 +144,32 @@ function CasesOverview({ list }: { list: WbCaseCard[] }) {
           <ScanButton />
         </div>
       </div>
+      {cards.error && <ErrorLine error={cards.error} />}
+      {tests.error && <ErrorLine error={tests.error} />}
+      {practice.error && <ErrorLine error={`Could not load confirmed Practice results. ${practice.error}`} />}
+      {practice.data?.people.length === 0 && (
+        <p className="mt-3 text-sm text-muted">Verified Practice results are unavailable for this dataset.</p>
+      )}
       <div className="mt-6 text-[12px] text-muted">
         <TagLegend />
       </div>
       <div className="mt-3 border-t border-line">
-        <ColumnLabels />
-        {detected.length ? (
-          detected.map(row)
-        ) : (
-          <p className="px-4 py-6 text-[14px] text-muted">
-            Nobody yet: no one trips two independent warning signs. Open the others below, or request documents.
-          </p>
+        <AnalystColumnLabels />
+        {primary.map(row)}
+        {!primary.length && loading && <PageWorking>Loading investigation findings…</PageWorking>}
+        {!primary.length && !loading && cards.data && tests.data && (
+          <p className="px-4 py-6 text-[14px] text-muted">No investigation leads meet the evidence threshold yet.</p>
         )}
       </div>
       {others.length > 0 && (
         <section className="mt-6" aria-label="Also flagged">
           <button
             type="button"
+            aria-expanded={showAll}
             onClick={() => setShowAll((v) => !v)}
             className="px-4 text-[13px] font-medium text-accent hover:underline"
           >
-            {showAll ? "Hide" : "Show"} the other {n(others.length)} people a single warning sign touched
+            {showAll ? "Hide" : "Show"} the other {n(others.length)} flagged {others.length === 1 ? "person" : "people"}
           </button>
           {showAll && <div className="mt-2 border-t border-line opacity-80">{others.map(row)}</div>}
         </section>
@@ -783,25 +731,9 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
   );
 }
 
-/** /app/cases: the overview. /app/cases/:id: one case. */
-function LiveCases({ caseId }: { caseId?: string }) {
+function LiveCaseDetail({ caseId }: { caseId: string }) {
   const cards = useWb("/api/wb/cases", Cards);
   const list = useMemo(() => orderedCases(cards.data ?? []), [cards.data]);
-  if (!caseId)
-    return (
-      <>
-        <PracticeResults cases={list} />
-        {cards.error ? (
-          <ErrorLine error={cards.error} />
-        ) : !cards.data ? (
-          <PageWorking>Weighing the test results into cases…</PageWorking>
-        ) : list.length ? (
-          <CasesOverview list={list} />
-        ) : (
-          <Empty>No investigation leads yet. Pursue an exception group on Tests to open a case.</Empty>
-        )}
-      </>
-    );
   if (cards.error) return <ErrorLine error={cards.error} />;
   if (!cards.data) return <PageWorking>Weighing the test results into cases…</PageWorking>;
   return <CaseDetail key={caseId} caseId={caseId} list={list} />;
@@ -809,10 +741,10 @@ function LiveCases({ caseId }: { caseId?: string }) {
 
 export function CasesScreen() {
   const { caseId } = useParams();
-  if (caseId) return <LiveCases caseId={caseId} />;
+  if (caseId) return <LiveCaseDetail caseId={caseId} />;
   return (
     <AnalystDatasets>
-      <LiveCases />
+      <CasesOverview />
     </AnalystDatasets>
   );
 }
