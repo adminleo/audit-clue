@@ -6,7 +6,7 @@
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { TX_PATTERN, WbSourceView, type WbChart, type WbPassage, type WbRows } from "@audit-clue/contracts";
 import { AnimatePresence, motion, useIsPresent } from "motion/react";
-import { ENTER, EXIT, fade, scrollBehavior } from "../motion.tsx";
+import { EASE_OUT, ENTER, EXIT, fade, scrollBehavior } from "../motion.tsx";
 import { PdfViewer } from "../pdf/PdfViewer.tsx";
 import { useWb } from "./data.tsx";
 import { land, launchFlight } from "./flight.ts";
@@ -261,6 +261,9 @@ function KeyRows({ rows }: { rows: WbRows }) {
   );
 }
 
+/** Source views read this page session: a source seen before shows at once while it is read again. */
+const seenSources = new Map<string, WbSourceView>();
+
 /**
  * The source as its original, nothing else: a document as itself (PDF pages, the HTML page, a CSV sheet), a ledger
  * entry as the documents received for it and its lines, a set of lines (what a red flag hit, a payroll history) as
@@ -269,8 +272,11 @@ function KeyRows({ rows }: { rows: WbRows }) {
 function SourceBody({ id }: { id: string }) {
   const { push } = useDrawer();
   const state = useWb(`/api/wb/source?id=${encodeURIComponent(id)}`, WbSourceView);
-  const v = state.data?.source_id === id ? state.data : undefined;
-  if (state.error) return <p className="mt-6 text-[13px] text-ink-2">Could not read this source: {state.error}</p>;
+  const fresh = state.data?.source_id === id ? state.data : undefined;
+  if (fresh) seenSources.set(id, fresh);
+  const v = fresh ?? seenSources.get(id);
+  if (state.error && !v)
+    return <p className="mt-6 text-[13px] text-ink-2">Could not read this source: {state.error}</p>;
   if (!v) return <p className="mt-6 text-[13px] text-muted">Reading {id.split(":")[0]} records…</p>;
   const pdf = !v.original ? v.passage?.pdf_url : null;
   const sheetName = `${v.title.replace(/^Source · /, "")} · ${v.scope}`;
@@ -367,6 +373,8 @@ function Landing({ source, children }: { source: string; children: ReactNode }) 
   );
 }
 
+const SETTLE = { duration: 0.15, ease: EASE_OUT } as const;
+
 /** The drawer's content: title bar, back, close, and the source. */
 export function DrawerContent({ docked = false }: { docked?: boolean }) {
   const { stack, back, close } = useDrawer();
@@ -385,7 +393,7 @@ export function DrawerContent({ docked = false }: { docked?: boolean }) {
           </button>
         )}
         <h2 className="flex-1 truncate text-[14px] font-semibold">
-          {state.data?.source_id === id ? state.data.title : "Source"}
+          {state.data?.source_id === id ? state.data.title : (seenSources.get(id)?.title ?? "Source")}
         </h2>
         <button
           onClick={close}
@@ -396,7 +404,15 @@ export function DrawerContent({ docked = false }: { docked?: boolean }) {
         </button>
       </div>
       <Landing key={id} source={id}>
-        <SourceBody id={id} />
+        {docked ? (
+          // Beside the case the chips switch sources like tabs; the new source settles in (a short fade and a 4px
+          // rise, no exit) so the change is seen without slowing a quick run of clicks. Reduced motion keeps the fade.
+          <motion.div initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={SETTLE}>
+            <SourceBody id={id} />
+          </motion.div>
+        ) : (
+          <SourceBody id={id} />
+        )}
       </Landing>
     </div>
   );

@@ -11,10 +11,9 @@ import { AskSource, sourceOf } from "./guide.tsx";
 import { SourceChip } from "./ui.tsx";
 
 /** Which kind of step, for its plain meaning. */
-export type StepKind = "scan" | "signs" | "could" | "did" | "gain" | "explanation" | "checked" | "stands";
+export type StepKind = "signs" | "could" | "did" | "gain" | "explanation" | "checked" | "stands";
 
 export const STEP_MEANING: Record<StepKind, string> = {
-  scan: "The audit starts from what is free: the whole ledger and the company's own records. Asking the company for a document costs a unit; reading these costs nothing.",
   signs:
     "Each warning sign is a test run over every ledger line. A person is listed when two or more independent signs point at them, when documents prove it, or when an auditor decided so. One sign alone is not enough.",
   could:

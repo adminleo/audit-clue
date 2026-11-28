@@ -1,16 +1,16 @@
 /**
- * How the audit was done, replayed for one person: the books scanned, the red flags tripped, could / did / gain,
+ * How the audit was done, replayed for one person: the red flags that pointed at them, could / did / gain,
  * the innocent explanations ruled out, what was checked and where it stands. Each step carries its evidence (a
  * chip that opens it beside the replay).
  * Read-only: nothing here requests documents or records a decision.
  */
 import { type ReactNode, useEffect, useState } from "react";
 import { z } from "zod";
-import { WbCaseFile, WbProgress, type WbSourceRef, WbTest } from "@audit-clue/contracts";
+import { WbCaseFile, type WbSourceRef, WbTest } from "@audit-clue/contracts";
 import { useWb } from "./data.tsx";
 import { type StepKind, StepExplanation, StepInfo } from "./explain.tsx";
 import { RelatedReviews } from "../pages/ExpenseReviews.tsx";
-import { n, usd } from "./format.ts";
+import { usd } from "./format.ts";
 import { Btn, SourceChip, STATE_LABEL, STRENGTH_LABEL, Working } from "./ui.tsx";
 
 const Tests = z.array(WbTest);
@@ -56,7 +56,6 @@ const EXPLANATION: Record<string, { word: string; tone: Step["tone"] }> = {
 export function AuditReplay({ caseId }: { caseId: string }) {
   const state = useWb(`/api/wb/cases/${caseId}`, WbCaseFile);
   const tests = useWb("/api/wb/tests", Tests);
-  const progress = useWb("/api/wb/progress", WbProgress);
   const f = state.data?.card.case_id === caseId ? state.data : undefined;
   // A case already replayed this session opens at the end (shown = Infinity), as if "Skip to the end" was pressed.
   const [shown, setShown] = useState(() => (replayedCases().includes(caseId) ? Infinity : 1));
@@ -72,33 +71,20 @@ export function AuditReplay({ caseId }: { caseId: string }) {
 
   const steps: Step[] = [];
   if (f) {
-    const p = progress.data;
     const flags = (tests.data ?? []).filter(
       (t) => t.unexplained > 0 && t.status !== "dismissed" && t.people.some((x) => x.person_id === f.card.person_id),
     );
-    steps.push({
-      kind: "scan",
-      text: p ? `${p.ledger_lines} ledger lines and ${p.record_files} record files read, no requests used.` : "",
-      title: "Scanned the books",
-      body: p ? (
-        <>
-          Every one of <span className="num">{n(p.ledger_lines)}</span> ledger lines and{" "}
-          <span className="num">{n(p.record_files)}</span> record files, for free: no requests used.
-        </>
-      ) : (
-        "The whole ledger and the company records, for free."
-      ),
-    });
     steps.push({
       kind: "signs",
       text: flags.length ? flags.map((t) => t.title).join("; ") : f.card.reason,
       title: `${flags.length || "No"} warning sign${flags.length === 1 ? "" : "s"} pointed at ${f.card.name}`,
       tone: "flag",
       body: flags.length ? (
+        // One row per sign: the sign on the left, its source chip in a right-aligned column.
         <ul className="mt-1 space-y-1">
           {flags.map((t) => (
-            <li key={t.test_id} className="flex flex-wrap items-baseline gap-x-2">
-              <span>{t.title}</span>
+            <li key={t.test_id} className="flex items-baseline justify-between gap-4">
+              <span className="min-w-0">{t.title}</span>
               <SourceChip source={t.source} />
             </li>
           ))}
@@ -124,7 +110,7 @@ export function AuditReplay({ caseId }: { caseId: string }) {
         kind: "explanation",
         text: e.reason,
         title: `${EXPLANATION[e.status]?.word ?? e.status}: ${e.question}`,
-        body: e.reason,
+        body: e.reason.charAt(0).toUpperCase() + e.reason.slice(1),
         source: e.source,
         tone: EXPLANATION[e.status]?.tone,
       });
@@ -207,8 +193,12 @@ export function AuditReplay({ caseId }: { caseId: string }) {
               <span>{s.title}</span>
               <StepInfo open={info.has(i)} onToggle={() => toggleInfo(i)} title={s.title} />
             </p>
-            <div className="mt-0.5 text-[14px] leading-relaxed text-ink-2">{s.body}</div>
-            {s.source && <SourceChip source={s.source} className="mt-1.5" />}
+            {/* Every step's chip sits in one right-aligned column, beside the first line of what it proves (the
+                warning signs carry one chip per sign, in the same column). */}
+            <div className="mt-0.5 flex items-baseline justify-between gap-4">
+              <div className="min-w-0 flex-1 text-[14px] leading-relaxed text-ink-2">{s.body}</div>
+              {s.source && <SourceChip source={s.source} />}
+            </div>
             {info.has(i) && f && (
               <StepExplanation
                 kind={s.kind}
