@@ -1,5 +1,5 @@
 /**
- * Admin → Evaluation: the Detected page scored against the challenge server's results for our team. The server is
+ * Admin → Evaluation: the Analyst page scored against the challenge server's results for our team. The server is
  * the truth: it names the culprits we have found, counts the ones we missed, and marks every accusation right or
  * wrong. Each culprit row says where the app leaves that person, so a miss points at the test or rule to fix.
  */
@@ -19,8 +19,8 @@ import { Btn, Dots, ErrorLine, Tick, Working } from "../wb/ui.tsx";
 const pct = (x: number | null) => (x === null ? "—" : `${Math.round(x * 100)} %`);
 
 const STATUS: Record<EvalStatus, (c: EvalCulprit) => string> = {
-  detected: (c) => `#${c.rank} on the Detected page`,
-  single_flag: () => "A case with one warning sign: not on the Detected page",
+  detected: (c) => `#${c.rank} on the Analyst page`,
+  single_flag: () => "A case with one warning sign: not on the Analyst page",
   cleared: () => "A case the auditor cleared",
   keyed_only: () => "Only keyed flagged entries: never a case",
   dismissed: () => "Flagged only by tests the auditor dismissed",
@@ -47,14 +47,14 @@ function Figure({ label, value, detail }: { label: string; value: string; detail
   );
 }
 
-/** One cell per row of the Detected page, in its order; culprits filled. Culprits off the page follow, dashed. */
+/** One cell per row of the Analyst page, in its order; culprits filled. Culprits off the page follow, dashed. */
 function DetectedStrip({ e }: { e: EvaluationData }) {
   const off = e.culprits.filter((c) => c.status !== "detected");
   const cell = "grid h-8 w-8 place-items-center rounded-md text-[12px] font-medium tabular-nums";
   const top = e.score.culprits;
   return (
     <figure>
-      <div className="flex flex-wrap items-center gap-1.5" role="list" aria-label="Detected page, in order">
+      <div className="flex flex-wrap items-center gap-1.5" role="list" aria-label="Analyst page, in order">
         {e.detected.map((r: EvalDetectedRow) => (
           <span key={r.case_id} role="listitem" className="contents">
             {r.rank === top + 1 && <span aria-hidden className="mx-1.5 h-8 w-px bg-line-2" />}
@@ -194,12 +194,12 @@ function Report({ e }: { e: EvaluationData }) {
     <>
       <dl className="mt-8 grid grid-cols-2 gap-x-8 gap-y-6 border-y border-line py-6 md:grid-cols-4">
         <Figure
-          label="Culprits on the Detected page"
+          label="Culprits on the Analyst page"
           value={`${n(s.detected_culprits)} of ${n(s.culprits)}`}
           detail={`recall ${pct(s.recall)}${e.missed ? ` · ${n(e.missed)} not yet found by us` : ""}`}
         />
         <Figure
-          label="Detected page that is right"
+          label="Analyst page that is right"
           value={`${n(s.detected_culprits)} of ${n(s.detected)}`}
           detail={`precision ${pct(s.precision)} · ${n(s.top_hits)} in the first ${n(s.culprits)} rows`}
         />
@@ -216,8 +216,8 @@ function Report({ e }: { e: EvaluationData }) {
       </dl>
 
       <Section
-        title="The Detected page, row by row"
-        note="Each square is one person on the Detected page, in the order an auditor sees them. Open one to see the case."
+        title="The Analyst page, row by row"
+        note="Each square is one person on the Analyst page, in the order an auditor sees them. Open one to see the case."
       >
         <DetectedStrip e={e} />
       </Section>
@@ -284,7 +284,7 @@ function Report({ e }: { e: EvaluationData }) {
                     <td className="py-2.5 pr-4 font-medium">{a.name}</td>
                     <td className="py-2.5 pr-4 text-ink-2 tabular-nums">{n(a.entries_cited)}</td>
                     <td className="py-2.5 pr-4 text-ink-2">{a.at ? when(a.at) : "—"}</td>
-                    <td className="py-2.5 text-ink-2">{rank ? `#${rank} on the Detected page` : "Not on the page"}</td>
+                    <td className="py-2.5 text-ink-2">{rank ? `#${rank} on the Analyst page` : "Not on the page"}</td>
                   </tr>
                 );
               })}
@@ -295,7 +295,7 @@ function Report({ e }: { e: EvaluationData }) {
 
       {falsePositives.length > 0 && (
         <Section
-          title="On the Detected page, not a culprit"
+          title="On the Analyst page, not a culprit"
           note="Innocent people the app puts in front of an auditor. Each one is a rule that fires on routine work."
         >
           <ul className="divide-y divide-line border-y border-line">
@@ -351,7 +351,7 @@ export function Evaluation() {
         <div>
           <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Evaluation</h1>
           <p className="mt-1 max-w-[70ch] text-[14px] text-muted">
-            The Detected page against the challenge server's own results
+            The Analyst page against the challenge server's own results
             {e && (
               <>
                 {" "}
@@ -367,7 +367,7 @@ export function Evaluation() {
         </Btn>
       </div>
       <ErrorLine error={fresh.error ?? state.error} />
-      {e ? <Report e={e} /> : !state.error && <Working>Scoring the Detected page against the results…</Working>}
+      {e ? <Report e={e} /> : !state.error && <Working>Scoring the Analyst page against the results…</Working>}
     </div>
   );
 }
