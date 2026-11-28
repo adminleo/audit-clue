@@ -1,13 +1,10 @@
-import { useCallback, useState } from "react";
 import { Link, useParams } from "react-router";
-import { type GraphEdge, PersonCase } from "@audit-clue/contracts";
+import { PersonCase } from "@audit-clue/contracts";
 import { useApi } from "../api.ts";
-import { EvidenceGraph } from "../components/EvidenceGraph.tsx";
+import { GraphPanel } from "../components/EvidenceGraph.tsx";
 import { Async } from "../Layout.tsx";
 import { PATTERNS } from "../patterns.ts";
 import { EntriesTable } from "./EntriesTable.tsx";
-
-const money = (v?: number) => (v == null ? "" : v.toLocaleString("en-US", { maximumFractionDigits: 0 }));
 
 function Stat({ k, v }: { k: string; v: number }) {
   return (
@@ -21,13 +18,10 @@ function Stat({ k, v }: { k: string; v: number }) {
 export function PersonCaseFile() {
   const { personId } = useParams();
   const state = useApi(`/api/persons/${personId}`, PersonCase);
-  const [edge, setEdge] = useState<GraphEdge | null>(null);
-  const select = useCallback((e: GraphEdge | null) => setEdge(e), []);
 
   return (
     <Async state={state}>
-      {({ person, leads, entries, graph }) => {
-        const label = (id: string) => graph.nodes.find((n) => n.id === id)?.label ?? id;
+      {({ person, leads, entries }) => {
         return (
           <>
             <Link to="/app" className="text-[13px] text-muted">
@@ -106,67 +100,8 @@ export function PersonCaseFile() {
               </div>
             )}
 
-            <div className="mt-6 grid overflow-hidden rounded-xl border border-line bg-panel lg:grid-cols-[1fr_300px]">
-              <div className="h-[480px] border-b border-line lg:border-r lg:border-b-0">
-                <EvidenceGraph nodes={graph.nodes} edges={graph.edges} onSelect={select} />
-              </div>
-              <div className="p-5">
-                <p className="text-[12px] text-muted">Link</p>
-                {edge ? (
-                  <div className="mt-2">
-                    <p>
-                      <span className="font-medium">{label(edge.source)}</span>{" "}
-                      <span className="text-muted">{edge.relation}</span>{" "}
-                      <span className="font-medium">{label(edge.target)}</span>
-                    </p>
-                    {edge.amount != null && (
-                      <p className="num mt-2 text-[13px] text-ink-2">{money(edge.amount)} total</p>
-                    )}
-                    {edge.detail && (
-                      <p className={`mt-2 text-[13px] ${edge.stance === "refutes" ? "text-supports" : "text-ink-2"}`}>
-                        {edge.detail}
-                      </p>
-                    )}
-                    <p className="mt-4 text-[12px] text-muted">Source</p>
-                    <ul className="m-0 mt-1 list-none space-y-0.5">
-                      {edge.zip_path && (
-                        <li>
-                          <Link to={`/app/zip/${edge.zip_path}`} className="num text-[13px]">
-                            records/{edge.zip_path}
-                          </Link>
-                        </li>
-                      )}
-                      {edge.tx_ids?.map((t) => (
-                        <li key={t}>
-                          <Link to={`/app/entry/${t}`} className="num text-[13px]">
-                            {t}
-                          </Link>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                ) : (
-                  <p className="mt-2 text-muted">Click a line in the graph to see where the link comes from.</p>
-                )}
-                <div className="mt-8 space-y-1.5 border-t border-line pt-4 text-[12px] text-muted">
-                  <p>
-                    <span className="mr-2 inline-block h-2.5 w-2.5 rounded-full bg-accent align-middle" />
-                    this person
-                  </p>
-                  <p>
-                    <span className="mr-2 inline-block h-2.5 w-2.5 rounded-full border-[1.5px] border-ink align-middle" />
-                    colleague
-                  </p>
-                  <p>
-                    <span className="mr-2 inline-block h-2.5 w-2.5 rounded-[3px] border-[1.5px] border-muted align-middle" />
-                    supplier · ◇ customer
-                  </p>
-                  <p>
-                    <span className="mr-2 inline-block w-4 border-t-2 border-dashed border-supports align-middle" />
-                    declared interest (clears)
-                  </p>
-                </div>
-              </div>
+            <div className="mt-6">
+              <GraphPanel key={person.person_id} personId={person.person_id} />
             </div>
 
             <h2>Entries ({entries.length})</h2>
