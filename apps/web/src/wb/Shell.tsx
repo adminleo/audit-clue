@@ -11,6 +11,7 @@ import { RequireSession, useSession } from "../session.tsx";
 import { Toaster, useLoading, useWb, WbDataProvider } from "./data.tsx";
 import { DrawerProvider, FloatingDrawer } from "./drawer.tsx";
 import { n } from "./format.ts";
+import { Jump, JumpButton } from "./Jump.tsx";
 
 const MENU: { to: string; label: string }[] = [
   { to: "/app/intake", label: "Intake: what was checked" },
@@ -75,7 +76,7 @@ function UserMenu() {
 const tab = ({ isActive }: { isActive: boolean }) =>
   `relative whitespace-nowrap px-1.5 py-4 text-[14px] transition md:px-3 md:text-[15px] ${isActive ? "font-semibold text-ink after:absolute after:inset-x-3 after:-bottom-px after:h-[2px] after:rounded-full after:bg-accent" : "text-muted hover:text-ink"}`;
 
-function Header({ progress }: { progress: WbProgress | undefined }) {
+function Header({ progress, onJump }: { progress: WbProgress | undefined; onJump: () => void }) {
   // Practice vs Final must be unmistakable: a red badge on the Final, on every screen.
   const config = useWb("/api/config", ConfigResponse);
   const final = config.data?.dataset === "final";
@@ -99,6 +100,7 @@ function Header({ progress }: { progress: WbProgress | undefined }) {
         </NavLink>
       </nav>
       <div className="ml-auto flex items-center gap-2 md:gap-4">
+        <JumpButton onOpen={onJump} />
         {config.data && (
           <span
             className={`whitespace-nowrap rounded px-2 py-0.5 text-[11px] font-bold tracking-[0.08em] ${final ? "bg-fraud text-white" : "hidden bg-bg text-ink-2 sm:inline"}`}
@@ -134,10 +136,11 @@ function Frame() {
   const progress = useWb("/api/wb/progress", WbProgress);
   const loading = useLoading();
   const { pathname } = useLocation();
+  const [jump, setJump] = useState(false);
   return (
     <div className="flex h-dvh flex-col">
       <div className="relative">
-        <Header progress={progress.data} />
+        <Header progress={progress.data} onJump={() => setJump(true)} />
         {loading && <div aria-hidden className="wb-loading absolute inset-x-0 -bottom-px h-[2px]" />}
       </div>
       <main className="flex min-h-0 flex-1 flex-col overflow-x-auto overflow-y-auto" aria-busy={loading}>
@@ -146,6 +149,7 @@ function Frame() {
         </div>
       </main>
       <FloatingDrawer />
+      <Jump open={jump} setOpen={setJump} />
       <Toaster />
     </div>
   );
