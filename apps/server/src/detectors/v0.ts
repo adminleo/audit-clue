@@ -9,7 +9,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig } from "../config.ts";
 import type { Db } from "../db.ts";
-import { coversEntry, readControls, type Delegation, type EntryControl } from "./controls.ts";
+import { coversEntry, EMPLOYEE_NO_OF_MEMO, readControls, type Delegation, type EntryControl } from "./controls.ts";
 import { reconciliationLeads } from "./reconciliation.ts";
 
 const NEAR_BAND = 0.9; // "just below" = within 10 % under a limit
@@ -76,7 +76,7 @@ async function expenseNearLimit(ctx: Ctx): Promise<Lead[]> {
     sample_tx: string[];
   }>(
     `WITH c AS (
-       SELECT extract(memo, '([0-9]{4,})') AS emp, document_number AS doc, sum(toFloat64(debit)) AS amt, any(tx_id) AS tx
+       SELECT ${EMPLOYEE_NO_OF_MEMO} AS emp, document_number AS doc, sum(toFloat64(debit)) AS amt, any(tx_id) AS tx
        FROM ledger WHERE source = 'Expense Claims' AND debit > 0 GROUP BY emp, doc)
      SELECT emp, count() AS n, countIf(amt >= {lo:Float64} AND amt < {hi:Float64}) AS near,
        countIf(amt >= {lo:Float64} AND amt < {hi:Float64} AND toInt64(round(amt * 100)) % 100 != 0) AS odd,
