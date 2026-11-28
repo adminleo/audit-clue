@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { type EvidenceItem, Lead, type WbCaseCard, type WbTest } from "@audit-clue/contracts";
-import { computeLiveEvaluation, currentProofTotals, evaluate, type EvalInput, type TeamResults } from "./index.ts";
+import {
+  computeLiveEvaluation,
+  currentProofTotals,
+  evaluate,
+  freeDataRanking,
+  type EvalInput,
+  type TeamResults,
+} from "./index.ts";
 
 // Invented people and results only (public repo): no Practice names.
 const people = new Map([
@@ -239,4 +246,40 @@ describe("evaluate", () => {
       proven_total: 1,
     });
   });
+});
+
+test("the free-data ranking ignores auditor dismissals and documents, and ranks ties against the culprit", () => {
+  const tests = [
+    flagTest("Split payments", ["p-1", "p-2", "p-4"]),
+    // Dismissed by an auditor: still counts, the code raised it.
+    flagTest("Ghost vendor", ["p-1", "p-2"], { status: "dismissed" }),
+  ];
+  // A document has since named p-6 on the scheme lead: the scheme was still found from free data.
+  const scheme = Lead.parse({
+    lead_id: "L-s",
+    dataset: "practice",
+    person_id: "p-6",
+    pattern_id: "P5",
+    hypothesis: "Paid twice.",
+    subject: { kind: "supplier", id: "S-9", label: "Vexwood Ltd" },
+    signals: [],
+    suspicion_score: 0.7,
+    candidate_tx: [],
+  });
+  const f = freeDataRanking(
+    tests,
+    [scheme],
+    [
+      { name: "Ada Fenwick", person_id: "p-1", what: null },
+      { name: "Dee Okafor", person_id: "p-4", what: null },
+      { name: "Fay Rossi", person_id: "p-6", what: "Paid Vexwood Ltd invoices twice." },
+    ],
+  );
+  expect(f.culprits.map((c) => [c.name, c.rank, c.signs, c.scheme])).toEqual([
+    // Level with the innocent p-2: placed second, not first.
+    ["Ada Fenwick", 2, 2, null],
+    ["Dee Okafor", 3, 1, null],
+    ["Fay Rossi", null, 0, "Vexwood Ltd"],
+  ]);
+  expect(f).toMatchObject({ flagged: 3, flagged_culprits: 2, listed: 2, listed_culprits: 1, top_hits: 2 });
 });
