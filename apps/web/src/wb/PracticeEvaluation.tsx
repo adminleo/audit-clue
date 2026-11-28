@@ -1,40 +1,16 @@
-import { useState } from "react";
-import { PracticeResultsResponse } from "@audit-clue/contracts";
-import { api } from "../api.ts";
+import type { PracticeResultsResponse } from "@audit-clue/contracts";
 import { ProofScorecard } from "./ProofScorecard.tsx";
-import { useWbCtx } from "./data.tsx";
 import { when } from "./format.ts";
-import { Btn, ErrorLine } from "./ui.tsx";
+import { ErrorLine } from "./ui.tsx";
 
 type Props = { result?: PracticeResultsResponse; error?: string };
 
 export function PracticeEvaluation({ result, error }: Props) {
-  const { refresh } = useWbCtx();
-  const [busy, setBusy] = useState(false);
-  const [runError, setRunError] = useState<string>();
-  async function reevaluate() {
-    setBusy(true);
-    setRunError(undefined);
-    try {
-      await api("/api/wb/practice-results", PracticeResultsResponse, { method: "POST" });
-      refresh();
-    } catch (err) {
-      setRunError(err instanceof Error ? err.message : "Practice re-evaluation failed.");
-    } finally {
-      setBusy(false);
-    }
-  }
   return (
     <section className="mb-7" aria-labelledby="practice-evaluation">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 id="practice-evaluation" className="text-[22px] font-semibold tracking-[-0.02em]">
-          Practice evaluation
-        </h2>
-        <Btn size="sm" onClick={reevaluate} disabled={busy || (!error && !result?.people.length)} aria-busy={busy}>
-          {busy ? "Re-evaluating…" : "Re-evaluate Practice"}
-        </Btn>
-      </div>
-      {runError && <ErrorLine error={runError} />}
+      <h2 id="practice-evaluation" className="text-[22px] font-semibold tracking-[-0.02em]">
+        Practice evaluation
+      </h2>
       <PracticeMetrics result={result} error={error} />
     </section>
   );
