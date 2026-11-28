@@ -70,6 +70,8 @@ export const CandidateTx = z.object({
   tx_id: TxId,
   reason: z.string(),
   expected_value: unit(),
+  /** Its documents name who acted (a scheme-first lead's attributing entry): requested before anything else. */
+  names_actor: z.boolean().default(false),
 });
 
 export const Neighbour = z.object({
@@ -646,6 +648,8 @@ export type EspressoStatus = z.infer<typeof EspressoStatus>;
 
 export * from "./workbench.ts";
 export * from "./evaluation.ts";
+export * from "./synthetic-evaluation.ts";
+export * from "./practice-results.ts";
 
 /** Schemas written to contracts/*.schema.json. */
 export const SCHEMAS = {

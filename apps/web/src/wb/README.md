@@ -18,6 +18,27 @@ Menu ──► intake · rules · requests · report (accusations) · graph · a
 
 Rule of thumb: **two levels only** (overview → case). Everything else is a link to a source (opens the evidence) or a menu item.
 
+## Confirmed Practice results
+
+The Analyst page reads checker-confirmed identities from private, dataset-specific state. The matched staff directory provides names and titles.
+Archived submissions in `logs/practice/accusations.jsonl` supply the team's narrative and cited ledger entries when their recorded response is correct.
+Keep the checker export in private storage. From the host directory containing `data` and `state`, run the following in PowerShell with the path to your checker export.
+
+```powershell
+$fromChecker = Get-Content -LiteralPath ../analysis/verified_practice_labels.json -Raw -Encoding UTF8 | ConvertFrom-Json
+$snapshot = [ordered]@{
+  dataset = 'practice'
+  source = $fromChecker.source
+  culprits = @($fromChecker.culprits | Select-Object personId, employeeNo)
+  ledgerSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath data/practice/raw/ledger.csv.gz).Hash.ToLowerInvariant()
+  recordsSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath data/practice/raw/records.zip).Hash.ToLowerInvariant()
+}
+$labels = New-Item -ItemType Directory -Force -Path state/practice/labels
+[IO.File]::WriteAllText((Join-Path $labels.FullName 'verified-results.json'), ($snapshot | ConvertTo-Json -Depth 4))
+```
+
+Each person in the private snapshot can also have an optional `explanationTags` array of short descriptions from the team's accepted submission. These labels appear alongside the cited ledger sources and expand into the submitted reasoning. The Analyst dataset selector also opens the seeded company evaluations. Each synthetic report shows the proof-stage precision and recall, the planted schemes and the evidence the investigator found.
+
 ## Files
 
 | File                                                                                 | What                                                                                                                                |

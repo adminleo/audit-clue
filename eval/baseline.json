@@ -2,34 +2,40 @@
   "default": {
     "companies": 3,
     "culprits": 27,
-    "found": 21,
+    "found": 24,
     "wrong": 0,
     "lookalikes": 0,
     "units": 32,
-    "units_per_found": 1.52,
+    "units_per_found": 1.33,
     "innocents_named_before_documents": 1,
+    "off_ledger_found": 9,
+    "off_ledger_culprits": 12,
     "severity_agreement": 0.47
   },
   "hardened": {
     "companies": 3,
     "culprits": 33,
-    "found": 27,
+    "found": 30,
     "wrong": 0,
     "lookalikes": 0,
-    "units": 49,
-    "units_per_found": 1.81,
+    "units": 51,
+    "units_per_found": 1.7,
     "innocents_named_before_documents": 0,
+    "off_ledger_found": 9,
+    "off_ledger_culprits": 12,
     "severity_agreement": 0.52
   },
   "holdout": {
     "companies": 3,
     "culprits": 31,
-    "found": 25,
+    "found": 28,
     "wrong": 0,
     "lookalikes": 0,
     "units": 44,
-    "units_per_found": 1.76,
+    "units_per_found": 1.57,
     "innocents_named_before_documents": 1,
+    "off_ledger_found": 9,
+    "off_ledger_culprits": 12,
     "severity_agreement": 0.3
   }
 }

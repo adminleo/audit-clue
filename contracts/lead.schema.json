@@ -124,6 +124,10 @@
             "type": "number",
             "minimum": 0,
             "maximum": 1
+          },
+          "names_actor": {
+            "default": false,
+            "type": "boolean"
           }
         },
         "required": ["tx_id", "reason", "expected_value"]

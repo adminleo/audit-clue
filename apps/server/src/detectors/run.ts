@@ -1,8 +1,8 @@
-import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { type Dataset, type EvidenceItem, Lead } from "@audit-clue/contracts";
-import type { FreeRecords } from "../benchmark/types.ts";
+import { type Dataset, EvidenceItem, Lead } from "@audit-clue/contracts";
+import type { FreeRecords, LedgerLine } from "../benchmark/types.ts";
 import type { Config } from "../config.ts";
 import type { Db } from "../db.ts";
 import { inside } from "../safe-path.ts";
@@ -55,6 +55,32 @@ export function anomalyLeads(ds: Dataset, free: FreeRecords, limit = 8): Lead[] 
     });
 }
 
+/**
+ * Graph PMI (#42): preparer-approver pairs who meet far more often on risky entries than on routine ones. It says
+ * nothing about which scheme or who benefits, so it only corroborates: it raises a person who already has a pattern
+ * signal of their own (capped weight in the noisy-OR) and never makes a lead on its own.
+ */
+export function pmiHits(ledger: LedgerLine[], risky: Set<string>) {
+  const pairs: WorkflowPair[] = [];
+  const seen = new Set<string>();
+  for (const l of ledger) {
+    if (seen.has(l.entryNumber)) continue;
+    seen.add(l.entryNumber);
+    if (l.preparerId && l.approverId && l.preparerId !== l.approverId)
+      pairs.push({
+        leftId: l.preparerId,
+        rightId: l.approverId,
+        highRisk: risky.has(l.entryNumber),
+        txId: l.entryNumber,
+      });
+  }
+  return computePairPMI(pairs, "preparer_approver", { minHighRiskCount: 2 }).filter((p) => p.pmi > 1.5);
+}
+
+/** Cap of the PMI weight in the noisy-OR (tuned on the default and hardened synthetic sets). */
+export const PMI_MAX_WEIGHT = 0.3;
+export const pmiWeight = (pmi: number) => round3(Math.min(PMI_MAX_WEIGHT, 0.1 + pmi * 0.04));
+
 /** Who a lead is about: the suspect, or on a scheme-first lead the supplier / employee record it runs through. */
 const aboutOf = (l: Lead) => l.person_id || `${l.subject?.kind ?? "subject"}:${l.subject?.id ?? l.lead_id}`;
 
@@ -89,8 +115,15 @@ export function mergeLeads(leads: Lead[]): Lead[] {
         const reason = shared
           ? `${c.reason} (also a candidate for ${shared} other lead${shared > 1 ? "s" : ""})`
           : c.reason;
-        if ((best.get(c.tx_id)?.expected_value ?? -1) < ev)
-          best.set(c.tx_id, { tx_id: c.tx_id, reason, expected_value: ev });
+        const prev = best.get(c.tx_id);
+        const namesActor = c.names_actor || !!prev?.names_actor;
+        if ((prev?.expected_value ?? -1) < ev || namesActor !== !!prev?.names_actor)
+          best.set(c.tx_id, {
+            tx_id: c.tx_id,
+            reason,
+            expected_value: Math.max(ev, prev?.expected_value ?? 0),
+            names_actor: namesActor,
+          });
       }
       const byDetector = new Map<string, number>();
       for (const l of group) {
@@ -103,7 +136,10 @@ export function mergeLeads(leads: Lead[]): Lead[] {
         hypothesis: [...new Set(ranked.map((l) => l.hypothesis))].join(" · "),
         signals: group.flatMap((l) => l.signals),
         suspicion_score: round3(1 - [...byDetector.values()].reduce((p, s) => p * (1 - s), 1)),
-        candidate_tx: [...best.values()].sort((a, b) => b.expected_value - a.expected_value).slice(0, 3),
+        // Entries whose documents name who acted come first, then by expected value.
+        candidate_tx: [...best.values()]
+          .sort((a, b) => Number(b.names_actor) - Number(a.names_actor) || b.expected_value - a.expected_value)
+          .slice(0, 3),
         neighbours: [...neighbours.values()],
       });
     })
@@ -131,24 +167,11 @@ export async function runAllDetectors(
   }
   if (free && switches.anomaly !== false) leads.push(...anomalyLeads(ds, free));
   if (free && switches.graphPmi !== false && leads.length > 0) {
-    const riskyTx = new Set(leads.flatMap((l) => l.signals.flatMap((s) => s.tx_ids)));
-    const pairs: WorkflowPair[] = [];
-    const seenEntry = new Set<string>();
-    for (const l of free.ledger) {
-      if (seenEntry.has(l.entryNumber)) continue;
-      seenEntry.add(l.entryNumber);
-      if (l.preparerId && l.approverId && l.preparerId !== l.approverId) {
-        pairs.push({
-          leftId: l.preparerId,
-          rightId: l.approverId,
-          highRisk: riskyTx.has(l.entryNumber),
-          txId: l.entryNumber,
-        });
-      }
-    }
-    const pmiHits = computePairPMI(pairs, "preparer_approver", { minHighRiskCount: 2 }).filter((p) => p.pmi > 1.5);
-    for (const hit of pmiHits.slice(0, 3)) {
-      const score = round3(Math.min(1, 0.5 + hit.pmi * 0.08));
+    // Corroborating only: a person with a pattern signal of their own gets the weight, nobody else.
+    const primary = new Set(leads.filter((l) => l.person_id && l.pattern_id !== "PX").map((l) => l.person_id));
+    const risky = new Set(leads.flatMap((l) => l.signals.flatMap((s) => s.tx_ids)));
+    for (const hit of pmiHits(free.ledger, risky).filter((h) => primary.has(h.leftId))) {
+      const score = pmiWeight(hit.pmi);
       const summary = `High-risk pair with ${hit.rightId}: PMI=${hit.pmi}, lift=${hit.lift}× (${hit.highRiskCount} risky vs ${hit.normalCount} normal)`;
       leads.push(
         Lead.parse({
@@ -172,6 +195,7 @@ export async function runAllDetectors(
             tx_id,
             reason: `Check correspondence and approvals between ${hit.leftId} and ${hit.rightId} on this entry.`,
             expected_value: score,
+            names_actor: false,
           })),
         }),
       );
@@ -185,7 +209,12 @@ export async function ensureDetectorLeads(cfg: Config, db: Db, refresh = false, 
   // Fixed file names inside the dataset's state folder only (path guard, #24).
   const path = inside(cfg.stateDir, "leads.json");
   if (!refresh && existsSync(path)) return;
-  const leads = await runAllDetectors(cfg.dataset, db, join(cfg.dataDir, "records"), switches);
+  // Free data finds the schemes; documents already received name who acted, so a rescan keeps those names.
+  const leads = attributeLeads(
+    await runAllDetectors(cfg.dataset, db, join(cfg.dataDir, "records"), switches),
+    storedEvidence(cfg),
+    receivedDocs(cfg),
+  );
   mkdirSync(cfg.stateDir, { recursive: true });
   const temp = inside(cfg.stateDir, `leads.json.${randomUUID()}`);
   try {
@@ -200,6 +229,42 @@ export async function ensureDetectorLeads(cfg: Config, db: Db, refresh = false, 
   return leads;
 }
 
+/** Evidence the reader already wrote (state/{dataset}/evidence.jsonl); unreadable lines are skipped. */
+export function storedEvidence(cfg: Config): EvidenceItem[] {
+  const path = inside(cfg.stateDir, "evidence.jsonl");
+  if (!existsSync(path)) return [];
+  return readFileSync(path, "utf8")
+    .split("\n")
+    .flatMap((line) => {
+      try {
+        const r = line.trim() ? EvidenceItem.safeParse(JSON.parse(line)) : null;
+        return r?.success ? [r.data] : [];
+      } catch {
+        return [];
+      }
+    });
+}
+
+/** Received documents and the entries they were requested for, from the PBC cache (cache/{dataset}/pbc). */
+export function receivedDocs(cfg: Config): ReceivedDoc[] {
+  const dir = join(cfg.cacheDir, "pbc");
+  if (!existsSync(dir)) return [];
+  const txOf = new Map<string, Set<string>>();
+  for (const f of readdirSync(dir).filter((x) => x.endsWith(".json"))) {
+    try {
+      const res = JSON.parse(readFileSync(inside(dir, f), "utf8")) as {
+        documents?: { document_id: string }[];
+        _requested_ids?: string[];
+      };
+      for (const d of res.documents ?? [])
+        txOf.set(d.document_id, new Set([...(txOf.get(d.document_id) ?? []), ...(res._requested_ids ?? [])]));
+    } catch {
+      continue;
+    }
+  }
+  return [...txOf].map(([document_id, txs]) => ({ document_id, tx_ids: [...txs], text: "" }));
+}
+
 /**
  * After the evidence reader: scheme-first leads in leads.json get the person their received documents name
  * (detectors/attribution.ts). Leads that already have a person, and every review status, stay as they are.
@@ -209,7 +274,8 @@ export function attributeDetectorLeads(cfg: Config, evidence: EvidenceItem[], do
   if (!existsSync(path)) return 0;
   const leads = Lead.array().parse(JSON.parse(readFileSync(path, "utf8")));
   const next = attributeLeads(leads, evidence, docs);
-  const named = next.filter((l, i) => l.person_id && !leads[i]!.person_id).length;
+  const before = new Map(leads.map((l) => [l.lead_id, l.person_id]));
+  const named = next.filter((l) => l.person_id && !before.get(l.lead_id)).length;
   if (!named) return 0;
   const temp = inside(cfg.stateDir, `leads.json.${randomUUID()}`);
   writeFileSync(temp, JSON.stringify(next, null, 2) + "\n");

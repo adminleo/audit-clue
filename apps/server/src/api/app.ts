@@ -12,6 +12,7 @@ import {
   ProofOverride,
 } from "@audit-clue/contracts";
 import { type Config, loadConfig, ROOT } from "../config.ts";
+import { syntheticBenchmarkRoutes } from "../benchmark/routes.ts";
 import { type Db, openDb } from "../db.ts";
 import { ensureDetectorLeads } from "../detectors/run.ts";
 import { documentHeaders, withSecurityHeaders } from "./headers.ts";
@@ -159,6 +160,7 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
       draftProven: async (req, draftId) => latestVerdicts((await context(req)).cfg).get(draftId)?.verdict === "proven",
     });
   const workbench: Record<string, RouteValue> = {
+    ...syntheticBenchmarkRoutes,
     "/api/config": async (req) => {
       const { cfg, pbc } = await context(req);
       const used = pbc.unitsUsed();

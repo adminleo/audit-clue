@@ -15,6 +15,8 @@ import { writeSampleCase } from "./sample.ts";
 // Explicit list because some GETs (e.g. report exports) record a decision or download from a provider.
 const READS = new Set([
   "/api/config",
+  "/api/benchmarks/synthetic",
+  "/api/benchmarks/synthetic/:id",
   "/api/people",
   "/api/persons/:person_id",
   "/api/entries/:tx_id",
@@ -45,6 +47,7 @@ const READS = new Set([
   "/api/wb/people/:person_id",
   "/api/wb/tests",
   "/api/wb/cases",
+  "/api/wb/practice-results",
   "/api/wb/cases/:case_id",
   "/api/wb/requests",
   "/api/wb/report",

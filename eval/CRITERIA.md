@@ -36,4 +36,4 @@ One row per pattern: what free data shows (C1), where the scheme runs (the lead'
 - `bun run eval --check`: the CI gate (C4–C7 on the synthetic sets).
 - `bun run replay:build`, then `bun run e2e -- --dataset local-practice-replay`: the received-documents replay. Only entries the team requested have documents, so replay numbers are a floor.
 
-The per-scheme table currently shows one systematic gap: revenue cut-off is surfaced everywhere (C1) but never proven (C4).
+Revenue cut-off has no personal benefit, so it is proven like window dressing: through the misstatement route, by a control bypassed on an entry the ledger shows as misstated. The billing clerk is now found in every company. The sales rep is not, because no received document shows the rep acting, so the scheme as a whole still counts 0 in "named and proven".

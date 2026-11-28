@@ -5,6 +5,7 @@
  */
 import type { Facts } from "./facts.ts";
 import { delegationOn } from "./facts.ts";
+import { EMPLOYEE_NO_OF_MEMO } from "../detectors/controls.ts";
 
 export type Hit = {
   /** Entry (tx_id) or claim/document key. */
@@ -221,9 +222,7 @@ const overLimit: TestDef = {
 
 // ---- expenses: claims kept just under the second-approval limit -------------------------------
 
-const claimsSql = (
-  limit: number,
-) => `SELECT extract(memo, '([0-9]{4,})') AS emp, document_number AS doc, any(tx_id) AS tx,
+const claimsSql = (limit: number) => `SELECT ${EMPLOYEE_NO_OF_MEMO} AS emp, document_number AS doc, any(tx_id) AS tx,
   toString(min(posting_date)) AS day, sum(toFloat64(ifNull(debit, 0))) AS amt, toUInt32(count()) AS lines
 FROM ledger WHERE source = 'Expense Claims' GROUP BY emp, doc HAVING amt >= ${limit * NEAR_BAND} AND amt < ${limit}`;
 
@@ -243,7 +242,7 @@ const expenseNearLimit: TestDef = {
     const totals = new Map(
       (
         await f.db.rows<{ emp: string; n: number }>(
-          "SELECT extract(memo, '([0-9]{4,})') AS emp, toUInt32(uniqExact(document_number)) AS n FROM ledger WHERE source = 'Expense Claims' GROUP BY emp",
+          `SELECT ${EMPLOYEE_NO_OF_MEMO} AS emp, toUInt32(uniqExact(document_number)) AS n FROM ledger WHERE source = 'Expense Claims' GROUP BY emp`,
         )
       ).map((r) => [r.emp, r.n]),
     );
