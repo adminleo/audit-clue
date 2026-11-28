@@ -655,9 +655,10 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
   }, [prev, next, navigate]);
 
   return (
-    // The white header reaches up behind the floating nav pill (Shell's 74px band), so the pill sits inside it.
+    // One big card, 12px in from the window on every side (Shell lowers the pill to sit 12px inside its top edge);
+    // its white header reaches up behind the pill, so the breadcrumb sits 12px under it.
     <div
-      className={`-mt-[74px] flex min-h-0 flex-1 flex-col ${dir === "next" ? "wb-page-next" : dir === "prev" ? "wb-page-prev" : ""}`}
+      className={`mx-3 mb-3 -mt-[62px] flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-line bg-panel ${dir === "next" ? "wb-page-next" : dir === "prev" ? "wb-page-prev" : ""}`}
     >
       <nav
         aria-label="Breadcrumb"

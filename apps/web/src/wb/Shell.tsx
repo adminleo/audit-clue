@@ -87,9 +87,13 @@ function Header({ progress }: { progress: WbProgress | undefined }) {
   const synthetic =
     location.pathname.replace(/\/$/, "") === "/app/cases" && !!new URLSearchParams(location.search).get("example");
   const final = config.data?.dataset === "final";
+  // A case page is one card 12px in from the window; the pill sits 12px inside its top edge.
+  const inCard = /^\/app\/cases\/[^/]+$/.test(location.pathname);
   return (
     // No strip of its own: the pill floats over the page, which scrolls underneath it.
-    <header className="pointer-events-none absolute inset-x-0 top-0 z-30 flex justify-center px-3 pt-3">
+    <header
+      className={`pointer-events-none absolute inset-x-0 top-0 z-30 flex justify-center px-3 ${inCard ? "pt-6" : "pt-3"}`}
+    >
       <nav
         aria-label="Main"
         className="pointer-events-auto flex max-w-full items-center gap-1 rounded-full border border-line bg-panel p-1.5 shadow-[0_10px_30px_-12px_rgba(14,15,17,0.22)]"
