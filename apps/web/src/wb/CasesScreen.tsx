@@ -23,6 +23,7 @@ import { AuditReplay } from "./replay.tsx";
 import { AccusationsLine, CaseAccusation, CaseAround, useAccusationStates } from "./CaseAccusation.tsx";
 import { caseShown, leaveCase } from "./morph.ts";
 import { AnalystDatasets } from "./AnalystDatasets.tsx";
+import { parseSyntheticCaseId, SyntheticCase } from "./SyntheticCase.tsx";
 import { PracticeEvaluation } from "./PracticeEvaluation.tsx";
 import { analystPeople, type AnalystPerson } from "./analyst-people.ts";
 import { AnalystColumnLabels, AnalystPersonRow } from "./AnalystPersonRow.tsx";
@@ -297,6 +298,8 @@ function LiveCaseDetail({ caseId }: { caseId: string }) {
 
 export function CasesScreen() {
   const { caseId } = useParams();
+  // A synthetic company's person opens the same kind of case card (x-<company>~<person>).
+  if (caseId && parseSyntheticCaseId(caseId)) return <SyntheticCase key={caseId} caseId={caseId} />;
   if (caseId) return <LiveCaseDetail caseId={caseId} />;
   return <AnalystDatasets>{(dataset) => <CasesOverview dataset={dataset} />}</AnalystDatasets>;
 }
