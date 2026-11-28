@@ -3,8 +3,11 @@ import { z } from "zod";
 import type { Config } from "../config.ts";
 import type { Db } from "../db.ts";
 import { entries, personCase } from "../graph/index.ts";
+import { path as graphPathQuery, sharedNodes as sharedNodesQuery } from "../graph/queries.ts";
+import { toServed } from "../graph/routes.ts";
+import type { StoredEdge, StoredNode } from "../graph/store.ts";
 import type { PbcClient } from "../pbc/client.ts";
-import { nextRequest } from "../planner/index.ts";
+import { nextRequest, settledTargetsFromStore } from "../planner/index.ts";
 import type { Store } from "../store.ts";
 import { ask, AskBody, explainNextStep } from "./guide.ts";
 import { chdbLog, type LlmLog, loggedModel } from "./log.ts";
@@ -15,7 +18,7 @@ export type LlmCtx = {
   cfg: Config;
   db: Db;
   store: Store;
-  pbc: Pick<PbcClient, "requestedIds" | "cached">;
+  pbc: Pick<PbcClient, "requestedIds" | "cached"> & Partial<Pick<PbcClient, "cachedResponses">>;
   /** Received document IDs per transaction (from the PBC cache). */
   docIds: (txId: string) => string[];
 };
@@ -30,6 +33,7 @@ export type LlmRouteOptions = {
 export function toolDeps(ctx: LlmCtx): ToolDeps {
   const requested = ctx.pbc.requestedIds();
   const done = (t: string) => requested.has(t) || ctx.pbc.cached(t) !== null;
+  const cachedResponses = ctx.pbc.cachedResponses?.() ?? [];
   return {
     leads: () => ctx.store.leads(),
     person: async (personId) => {
@@ -38,12 +42,35 @@ export function toolDeps(ctx: LlmCtx): ToolDeps {
     },
     entry: async (txId) => (await entries(ctx.db, [txId], ctx.docIds))[0] ?? null,
     evidence: () => ctx.store.evidence(),
-    plannerNext: (leadId) =>
-      nextRequest(
-        ctx.store.leads().filter((l) => !leadId || l.lead_id === leadId),
+    plannerNext: (leadId) => {
+      const allLeads = ctx.store.leads();
+      const settledTargets = settledTargetsFromStore(allLeads, ctx.store.evidence(), cachedResponses);
+      return nextRequest(
+        allLeads.filter((l) => !leadId || l.lead_id === leadId),
         done,
-      ),
-    // graphPath / sharedNodes: add here once graph/ exports them (WS-G).
+        { settledTargets },
+      );
+    },
+    graphPath: async (from, to) => {
+      if (!(await ctx.db.hasTable("graph_nodes"))) return null;
+      const found = await graphPathQuery(ctx.db, from, to);
+      return found ? toServed(found) : null;
+    },
+    sharedNodes: async (personIds) => {
+      if (!(await ctx.db.hasTable("graph_nodes"))) return { nodes: [], edges: [] };
+      const wanted = new Set(personIds);
+      const hits = (await sharedNodesQuery(ctx.db)).filter(
+        (s) => s.parties.filter((p) => wanted.has(p.id)).length >= 2,
+      );
+      const nodeMap = new Map<string, StoredNode>();
+      const edges: StoredEdge[] = [];
+      for (const h of hits) {
+        nodeMap.set(h.node.id, h.node);
+        for (const p of h.parties) nodeMap.set(p.id, p);
+        edges.push(...h.edges);
+      }
+      return toServed({ nodes: [...nodeMap.values()], edges });
+    },
   };
 }
 
@@ -87,7 +114,7 @@ export function llmRoutes(resolve: (req: Request) => Promise<LlmCtx>, opts: LlmR
           // Nothing to explain: no model call, no tokens.
           if (!next) return { next: null };
           const lead = deps.leads().find((l) => l.lead_id === next.lead_id) ?? null;
-          return { next: await explainNextStep(model, llm.modelReason, next, lead) };
+          return { next: await explainNextStep(model, llm.modelReason, next, lead, deps.evidence()) };
         });
       },
     },

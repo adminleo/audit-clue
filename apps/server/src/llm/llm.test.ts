@@ -5,9 +5,10 @@ import { join } from "node:path";
 import { type EvidenceItem, Lead, type LlmCall } from "@audit-clue/contracts";
 import { loadConfig } from "../config.ts";
 import { openDb } from "../db.ts";
+import { addEdges, addNodes } from "../graph/store.ts";
 import { ask, explainNextStep } from "./guide.ts";
 import { type GenerateRequest, geminiModel, loadLlmConfig, type Model, type Part } from "./model.ts";
-import { llmRoutes, type LlmCtx } from "./routes.ts";
+import { llmRoutes, toolDeps, type LlmCtx } from "./routes.ts";
 import { buildTools, READ_ONLY_TOOLS, type ToolDeps } from "./tools.ts";
 
 const TX = "GJ-2025-0000001";
@@ -163,4 +164,90 @@ test("without a key the endpoints answer 503 and status says disabled", async ()
     new Request("http://t/api/llm/ask", { method: "POST", body: JSON.stringify({ question: "Who keyed TX?" }) }),
   );
   expect(res.status).toBe(503);
+});
+
+test("toolDeps wires read-only graph tools and deterministic settled-target stopping in plannerNext", async () => {
+  const root = mkdtempSync(join(tmpdir(), "llm-graph-"));
+  const cfg = loadConfig("practice", {}, root);
+  const db = await openDb(cfg);
+  try {
+    await addNodes(db, [
+      { id: "p-00001", type: "person", label: "Alice" },
+      { id: "p-00002", type: "person", label: "Bob" },
+      { id: "ACCT-1", type: "bank_account", label: "ACCT-1" },
+    ]);
+    await addEdges(db, [
+      { source: "p-00001", target: "ACCT-1", relation: "holds_account", origin: "document", document_id: "D-1" },
+      { source: "p-00002", target: "ACCT-1", relation: "holds_account", origin: "document", document_id: "D-2" },
+    ]);
+    const provenLead = Lead.parse({
+      lead_id: "L-proven",
+      dataset: "practice",
+      person_id: "p-00001",
+      pattern_id: "P1",
+      hypothesis: "Already proven person.",
+      suspicion_score: 0.95,
+      candidate_tx: [
+        { tx_id: TX, reason: "first", expected_value: 0.9 },
+        { tx_id: TX2, reason: "second", expected_value: 0.9 },
+      ],
+    });
+    const evidenceItems: EvidenceItem[] = [
+      evidence,
+      { ...evidence, evidence_id: "E-2", document_id: "D-2", field: "registry.owner" },
+    ];
+    const ctx: LlmCtx = {
+      cfg,
+      db,
+      store: { leads: () => [provenLead], evidence: () => evidenceItems } as unknown as LlmCtx["store"],
+      pbc: {
+        requestedIds: () => new Set([TX]),
+        cached: (id) =>
+          id === TX
+            ? {
+                documents: [
+                  {
+                    document_id: "D-1",
+                    filename: "a.html",
+                    content_type: "text/html",
+                    download_path: "/api/practice/documents/D-1",
+                  },
+                ],
+              }
+            : null,
+        cachedResponses: () => [
+          {
+            _requested_ids: [TX],
+            documents: [
+              {
+                document_id: "D-1",
+                filename: "a.html",
+                content_type: "text/html",
+                download_path: "/api/practice/documents/D-1",
+              },
+              {
+                document_id: "D-2",
+                filename: "b.html",
+                content_type: "text/html",
+                download_path: "/api/practice/documents/D-2",
+              },
+            ],
+          },
+        ],
+      },
+      docIds: () => [],
+    };
+    const wired = toolDeps(ctx);
+    const toolNames = buildTools(wired).map((t) => t.name);
+    expect(toolNames).toContain("get_graph_path");
+    expect(toolNames).toContain("get_shared_nodes");
+    const pathGraph = await wired.graphPath!("p-00001", "p-00002");
+    expect(pathGraph?.nodes.map((n) => n.id)).toEqual(["p-00001", "ACCT-1", "p-00002"]);
+    const sharedGraph = await wired.sharedNodes!(["p-00001", "p-00002"]);
+    expect(sharedGraph.nodes.some((n) => n.id === "ACCT-1")).toBe(true);
+    // Proven person's second candidate TX2 is skipped automatically.
+    expect(wired.plannerNext()).toBeNull();
+  } finally {
+    db.close();
+  }
 });

@@ -1,11 +1,18 @@
 /** The combined `bun run detect` pipeline: format-free memos, the three folded rules, merged leads (offline). */
 import { expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Lead } from "@audit-clue/contracts";
 import { generateSyntheticCompany, HARDENED_PROFILES } from "../benchmark/generator.ts";
 import { evaluateSynthetic } from "../benchmark/oracle.ts";
 import { answerKeyV1Proven, detectPipelineProven, pipelineFamilies } from "../benchmark/investigator-v1.ts";
+import { loadConfig } from "../config.ts";
+import { openDb } from "../db.ts";
+import { ingestLocalFiles } from "../ingest/index.ts";
+import { writeSampleCase } from "../preview/sample.ts";
 import { canonicalMemo } from "./memo.ts";
-import { mergeLeads, PMI_MAX_WEIGHT } from "./run.ts";
+import { mergeLeads, PMI_MAX_WEIGHT, runAllDetectors } from "./run.ts";
 import type { SchemeFinding } from "./scheme-first.ts";
 import { runDetectorsV1OnFree } from "./v1.ts";
 
@@ -171,5 +178,30 @@ test("graph PMI only corroborates: no PMI lead of its own, and it never beats a 
     }
   } finally {
     world.oracle.cleanup();
+  }
+});
+
+test("policySql fixture mode executes gated read-only ClickHouse queries and skips noisy proposals cleanly", async () => {
+  const root = mkdtempSync(join(tmpdir(), "detect-polsql-"));
+  const cfg = loadConfig("practice", {}, root);
+  writeSampleCase(cfg.dataDir);
+  const db = await openDb(cfg);
+  try {
+    await ingestLocalFiles(cfg, db);
+    const leads = await runAllDetectors("practice", db, join(cfg.dataDir, "records"), {
+      v0: false,
+      v1: false,
+      anomaly: false,
+      graphPmi: false,
+      policySql: "fixture",
+    });
+    // Every accepted policy_sql lead must carry valid contract fields and detector_id "policy_sql".
+    for (const l of leads) {
+      expect(l.signals[0]?.detector_id).toBe("policy_sql");
+      expect(l.person_id).toMatch(/^p-\d{5}$/);
+      expect(l.candidate_tx.length).toBeGreaterThan(0);
+    }
+  } finally {
+    db.close();
   }
 });

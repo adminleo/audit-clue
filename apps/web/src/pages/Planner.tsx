@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import { z } from "zod";
 import { ConfigResponse, PbcLogEntry, PLANNER_BATCH_LIMIT, PlannerNext, TxId } from "@audit-clue/contracts";
 import { api, useApi } from "../api.ts";
+import { useLlmEnabled, useLlmNextStep } from "../components/llm.ts";
 import { Async } from "../Layout.tsx";
 import { useWbCtx } from "../wb/data.tsx";
 
@@ -11,6 +12,9 @@ const Received = z.array(z.string());
 
 export function Planner() {
   const { refresh } = useWbCtx();
+  const llmEnabled = useLlmEnabled();
+  const [llmTick, setLlmTick] = useState(0);
+  const llmNext = useLlmNextStep(llmEnabled, llmTick);
   const config = useApi("/api/config", ConfigResponse);
   const next = useApi("/api/planner/next", Next);
   const received = useApi("/api/planner/received", Received);
@@ -56,6 +60,7 @@ export function Planner() {
       config.reload();
       next.reload();
       received.reload();
+      setLlmTick((t) => t + 1);
       refresh();
     } catch (err) {
       setResult((err as Error).message);
@@ -76,10 +81,24 @@ export function Planner() {
       </Async>
       <h2>Next question</h2>
       <Async state={next}>
-        {(suggestion) =>
-          suggestion ? (
+        {(suggestion) => {
+          const worded =
+            suggestion && llmNext && llmNext.primary_action.tx_ids.join(",") === suggestion.tx_ids.join(",")
+              ? llmNext
+              : null;
+          return suggestion ? (
             <div className="rounded-xl border border-line bg-panel p-4">
-              <p className="font-medium">{suggestion.reason}</p>
+              {worded ? (
+                <>
+                  <p className="font-medium">{worded.title}</p>
+                  <p className="mt-1 text-[13px] text-ink-2">{worded.why}</p>
+                  <p className="mt-1 text-[11px] text-muted">
+                    Worded by Gemini · entry chosen by deterministic planner
+                  </p>
+                </>
+              ) : (
+                <p className="font-medium">{suggestion.reason}</p>
+              )}
               <p className="mt-1 text-[13px] text-muted">
                 {suggestion.tx_ids.map((id) => (
                   <Link key={id} className="num mr-2" to={`/app/entry/${id}`}>
@@ -103,8 +122,8 @@ export function Planner() {
             </div>
           ) : (
             <p className="text-muted">No open leads have another entry to request.</p>
-          )
-        }
+          );
+        }}
       </Async>
       <h2>Request supporting records</h2>
       <form onSubmit={submit} className="max-w-2xl rounded-xl border border-line bg-panel p-4">
