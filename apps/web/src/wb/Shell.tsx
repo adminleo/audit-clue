@@ -229,8 +229,21 @@ function TopBar({ progress }: { progress: WbProgress | undefined }) {
       {progress && (
         <>
           <span className="text-[13px] text-muted">
-            Checked for you: <span className="num">{n(progress.ledger_lines)}</span> ledger lines ·{" "}
-            <span className="num">{n(progress.record_files)}</span> record files
+            Checked for you:{" "}
+            <Link
+              to="/app/intake/ledger"
+              className="num underline decoration-faint decoration-dotted underline-offset-[3px] hover:decoration-ink"
+            >
+              {n(progress.ledger_lines)}
+            </Link>{" "}
+            ledger lines ·{" "}
+            <Link
+              to="/app/intake"
+              className="num underline decoration-faint decoration-dotted underline-offset-[3px] hover:decoration-ink"
+            >
+              {n(progress.record_files)}
+            </Link>{" "}
+            record files
           </span>
           <Link
             to="/app/requests"
