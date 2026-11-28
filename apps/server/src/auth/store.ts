@@ -20,6 +20,7 @@ export const SIGNUP_TTL_MS = 30 * 60 * 1000;
 export const SIGNUP_LIMIT_IP = 5;
 export const SIGNUP_LIMIT_PHONE = 3;
 export const SIGNUP_WINDOW_MS = 60 * 60 * 1000;
+export const SIGNUP_RETENTION_MS = 24 * 60 * 60 * 1000;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
@@ -334,6 +335,10 @@ export class AuthStore {
     verifyId: string;
   }): string {
     const id = randomBytes(24).toString("base64url");
+    // Signup records only serve verification and the rate limit: drop them after a day.
+    this.db
+      .query("DELETE FROM signups WHERE created_at < $c")
+      .run({ c: new Date(Date.now() - SIGNUP_RETENTION_MS).toISOString() });
     this.db
       .query(
         `INSERT INTO signups (signup_id,planned_user_id,email,name,organisation,phone,pw_hash,method,consent_at,consent_version,ip,duplicate,verify_id,created_at,expires_at)
@@ -394,8 +399,9 @@ export class AuthStore {
   /** Marks a verified signup as turned into an account (once). */
   finishSignup(signupId: string) {
     return (
-      this.db.query("UPDATE signups SET done = 1 WHERE signup_id = $id AND done = 0").run({ id: signupId }).changes ===
-      1
+      this.db
+        .query("UPDATE signups SET done = 1, pw_hash = NULL WHERE signup_id = $id AND done = 0")
+        .run({ id: signupId }).changes === 1
     );
   }
 
