@@ -1,13 +1,13 @@
-/** Panels that slide over the case: entry, document, records file, release gate, graph, log, ask. URL-backed. */
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+/** Panels that slide over the case: entry, document, records file, release gate, graph, log. URL-backed. */
+import { type ReactNode, useCallback, useEffect } from "react";
 import { useSearchParams } from "react-router";
 import { z } from "zod";
 import { AccusationDraft, Document, EvidenceItem, LedgerEntry, LogResponse } from "@audit-clue/contracts";
-import { api, useApi } from "../api.ts";
-import { CodeInput } from "../components/CodeInput.tsx";
+import { useApi } from "../api.ts";
+import { ReleaseGate } from "../components/ReleaseGate.tsx";
 import { GraphPanel } from "../components/EvidenceGraph.tsx";
 import { Async } from "../Layout.tsx";
-import { Chip, dangerBtn, primaryBtn, quietBtn, Stance } from "./ui.tsx";
+import { Chip, quietBtn, Stance } from "./ui.tsx";
 
 export type PanelKind = "entry" | "doc" | "zip" | "release" | "graph" | "log";
 const KINDS: PanelKind[] = ["entry", "doc", "zip", "release", "graph", "log"];
@@ -264,11 +264,6 @@ const MODE: Record<string, string> = {
   blocked_repeat: "blocked: asked before",
   error: "failed",
 };
-const post = (body: unknown): RequestInit => ({
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify(body),
-});
 
 /** The release gate: evidence first, then Freigeben (Final) + 2FA code, then a separate send. */
 function ReleaseBody({
@@ -281,31 +276,12 @@ function ReleaseBody({
   open: (k: PanelKind, v: string) => void;
 }) {
   const state = useApi("/api/drafts", Drafts);
-  const [phrase, setPhrase] = useState("");
-  const [code, setCode] = useState("");
-  const [step, setStep] = useState<"approve" | "code" | "send" | "sent">("approve");
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  async function call(path: string, body: unknown, next: typeof step) {
-    setBusy(true);
-    setError(null);
-    try {
-      await api(path, AccusationDraft, post(body));
-      setStep(next);
-      state.reload();
-    } catch (err) {
-      setError((err as Error).message);
-    }
-    setBusy(false);
-  }
 
   return (
     <Async state={state}>
       {(drafts) => {
         const d = drafts.find((x) => x.draft_id === draftId);
         if (!d) return <p className="p-6 text-muted">No draft {draftId}.</p>;
-        const sent = step === "sent" || d.status === "sent";
         return (
           <div className="flex flex-col gap-5 p-6 text-[15px]">
             <div>
@@ -345,70 +321,8 @@ function ReleaseBody({
             <p className="m-0 text-[13px] text-muted">Reasoning {d.reasoning.length} / 4000</p>
 
             <div className="border-t border-line pt-5">
-              {error && <p className="m-0 mb-3 text-[14px] text-refutes">{error}</p>}
-              {sent ? (
-                <p className="m-0 font-medium text-supports">
-                  Sent{d.response ? ` · ${d.response.accusation_id}` : ""}
-                </p>
-              ) : step === "approve" ? (
-                <div className="flex flex-wrap items-end gap-3">
-                  {final && (
-                    <label className="flex flex-col gap-1.5 text-[13px] text-ink-2">
-                      Type Freigeben to approve this draft
-                      <input
-                        value={phrase}
-                        onChange={(e) => setPhrase(e.target.value)}
-                        placeholder="Freigeben"
-                        className="min-h-11 w-60 rounded-lg border border-line-2 px-3 text-[15px] outline-none focus:border-ink"
-                      />
-                    </label>
-                  )}
-                  <button
-                    type="button"
-                    disabled={busy || (final && phrase !== "Freigeben")}
-                    onClick={() =>
-                      void call(
-                        `/api/drafts/${d.draft_id}/approve`,
-                        { phrase: final ? phrase : "", approved_by: "" },
-                        "code",
-                      )
-                    }
-                    className={final ? dangerBtn : primaryBtn}
-                  >
-                    Approve · send SMS code
-                  </button>
-                </div>
-              ) : step === "code" ? (
-                <div className="flex flex-wrap items-end gap-4">
-                  <div>
-                    <p className="m-0 mb-1.5 text-[13px] text-ink-2">Code for this draft only, valid 10 minutes</p>
-                    <CodeInput value={code} onChange={setCode} />
-                  </div>
-                  <button
-                    type="button"
-                    disabled={busy || code.length !== 6}
-                    onClick={() => void call(`/api/drafts/${d.draft_id}/verify`, { code }, "send")}
-                    className={primaryBtn}
-                  >
-                    Verify
-                  </button>
-                </div>
-              ) : (
-                <div className="flex flex-wrap items-center gap-3">
-                  <p className="m-0 text-[14px]">
-                    Approved with 2FA. Last check: {d.transaction_ids.length} entries, {d.document_ids.length}{" "}
-                    documents.
-                  </p>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void call(`/api/drafts/${d.draft_id}/send`, { confirm: true }, "sent")}
-                    className={final ? dangerBtn : primaryBtn}
-                  >
-                    Send to {final ? "FINAL" : "practice"}
-                  </button>
-                </div>
-              )}
+              {/* The server's step-up gate (Freigeben + second factor, bound to this draft). */}
+              <ReleaseGate draft={d} />
             </div>
           </div>
         );

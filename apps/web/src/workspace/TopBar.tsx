@@ -211,15 +211,13 @@ export function TopBar() {
               >
                 Data
               </Link>
-              {user.role === "admin" && (
-                <Link
-                  to="/app/users"
-                  onClick={() => setMenu(false)}
-                  className="block px-3.5 py-2 text-ink no-underline hover:bg-bg"
-                >
-                  Users
-                </Link>
-              )}
+              <Link
+                to="/app/users"
+                onClick={() => setMenu(false)}
+                className="block px-3.5 py-2 text-ink no-underline hover:bg-bg"
+              >
+                {user.role === "admin" ? "Users and passkeys" : "My passkeys"}
+              </Link>
               <button
                 type="button"
                 onClick={() => void logout()}

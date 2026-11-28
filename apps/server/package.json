@@ -9,12 +9,14 @@
     "test": "bun test",
     "user:bootstrap": "bun --env-file=../../.env src/auth/cli.ts bootstrap",
     "user:dev-admin": "bun --env-file=../../.env src/auth/cli.ts dev-admin",
+    "user:clear-passkeys": "bun --env-file=../../.env src/auth/cli.ts clear-passkeys",
     "detect": "bun --env-file=../../.env src/detectors/cli.ts",
     "evidence": "bun --env-file=../../.env src/evidence/cli.ts",
     "graph": "bun --env-file=../../.env src/graph/cli.ts"
   },
   "dependencies": {
     "@audit-clue/contracts": "workspace:*",
+    "@simplewebauthn/server": "14.1.0",
     "chdb": "^3.6.0",
     "graphology": "^0.26.0",
     "graphology-shortest-path": "^2.1.0",
