@@ -4,12 +4,15 @@
  *
  * Examples:
  *   bun run apps/server/src/benchmark/cli.ts
+ *   bun run apps/server/src/benchmark/cli.ts --budget 25 --practice-data ./data/practice/raw --practice-cache ./cache/practice
+ *   bun run apps/server/src/benchmark/cli.ts --investigator v1        (answer-key-v1 with the proof gate)
  *   bun run apps/server/src/benchmark/cli.ts --ablation --budget 25 --practice-data ./data/practice/raw --practice-cache ./cache/practice
  */
 import { ALL_COMPONENTS_OFF, ALL_COMPONENTS_ON, createSwitchableInvestigator } from "./ablation.ts";
 import { DEFAULT_PROFILES, generateSyntheticCompany } from "./generator.ts";
 import { evaluatePracticeReplay, evaluateSynthetic, PracticeCacheOracle } from "./oracle.ts";
 import { loadFreeRecordsFromDir, loadVerifiedLabels } from "./practice.ts";
+import { answerKeyV1Proven, answerKeyV1Strong } from "./investigator-v1.ts";
 import { baselineV0Investigator, type Investigator } from "./runner.ts";
 import type { PracticeReplayReport, SyntheticEvalReport } from "./types.ts";
 
@@ -23,6 +26,13 @@ const ablationMode = process.argv.includes("--ablation");
 const practiceData = arg("--practice-data");
 const practiceCache = arg("--practice-cache");
 const labelsPath = arg("--labels");
+const byName: Record<string, Investigator> = {
+  baseline: baselineV0Investigator,
+  v1: answerKeyV1Proven,
+  "v1-strong": answerKeyV1Strong,
+};
+const chosen = byName[arg("--investigator") ?? "baseline"];
+if (!chosen) throw new Error(`--investigator must be one of ${Object.keys(byName).join(", ")}`);
 
 const investigators: Investigator[] = ablationMode
   ? [
@@ -41,7 +51,7 @@ const investigators: Investigator[] = ablationMode
       }),
       createSwitchableInvestigator("all-5-components ON", ALL_COMPONENTS_ON),
     ]
-  : [baselineV0Investigator];
+  : [chosen];
 
 const syntheticReports: SyntheticEvalReport[] = [];
 for (const inv of investigators) {

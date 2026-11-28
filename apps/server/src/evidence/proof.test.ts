@@ -1,201 +1,158 @@
 /**
- * Proof check on synthetic bundles (invented names, generic record formats): no Practice data, no network, no units.
- * The real-case replay lives in golden.test.ts and runs only where state/{dataset}/golden exists.
+ * Proof check over reader findings (synthetic evidence items, invented IDs): no Practice data, no network, no units.
+ * The real-case replay is golden.test.ts (runs only where state/{dataset}/golden exists).
  */
 import { expect, test } from "bun:test";
-import { buildEvidence, type EntryOwner } from "./build.ts";
-import { readFacts } from "./facts.ts";
-import { parseFile } from "./parse/index.ts";
+import { EvidenceItem } from "@audit-clue/contracts";
+import type { BuildResult } from "./build.ts";
 import { checkProof, type ProofContext, quotesIn } from "./proof.ts";
-import type { DocFacts, DocRef } from "./types.ts";
 
-const directory = {
-  persons: [
-    { person_id: "p-00010", name: "Ada Q. Testwell", title: "General ledger accountant" },
-    { person_id: "p-00020", name: "Bo R. Sample", title: "Finance manager" },
-    { person_id: "p-00030", name: "Cy T. Ghost", title: "Machine operator" },
-  ],
-  suppliers: [{ supplier_id: "supplier-00099", name: "Acme Bolts Ltd" }],
-};
-
-const csv = (...lines: string[]) => lines.join("\n");
-const html = (title: string, rows: [string, string][]) =>
-  `<html><head><title>${title}</title></head><body><h1>${title}</h1><table>${rows
-    .map(([k, v]) => `<tr><th>${k}</th><td>${v}</td></tr>`)
-    .join("")}</table></body></html>`;
-
-async function bundle(files: Record<string, string>): Promise<DocFacts[]> {
-  const out: DocFacts[] = [];
-  for (const [id, body] of Object.entries(files)) {
-    const filename = id.split("__")[1]!;
-    const parsed = await parseFile(new TextEncoder().encode(body), filename, "");
-    const ref: DocRef = {
-      source: "pbc",
-      document_id: id.split("__")[0]!,
-      zip_path: null,
-      filename,
-      content_type: "",
-      local_path: "",
-      tx_ids: [],
-      lead_id: null,
-    };
-    out.push(readFacts(parsed!, ref));
-  }
-  return out;
-}
-
-const ctxFor = (
-  docs: DocFacts[],
-  dates: Record<string, string>,
-  delegations: [string, string][] = [],
-): ProofContext => ({
-  received: new Set(docs.map((d) => d.ref.document_id!)),
-  docText: new Map(docs.map((d) => [d.ref.document_id!, d.text])),
+const P = "p-00010";
+let n = 0;
+const item = (doc: string, field: string, value: string, stance: "supports" | "neutral", why = "", person = P) =>
+  EvidenceItem.parse({
+    evidence_id: `ev-${++n}`,
+    dataset: "practice",
+    person_id: person,
+    source: "pbc",
+    document_id: doc,
+    field,
+    extracted_value: value,
+    stance,
+    compared_to: why ? { source: "rule", value: why } : null,
+    quote: value,
+    extractor: "rule",
+    confidence: 1,
+  });
+const built = (...evidence: EvidenceItem[]): BuildResult => ({ evidence, edges: [], nodes: [] });
+const ctx = (docs: string[], dates: Record<string, string>, windows: [string, string][] = []): ProofContext => ({
+  received: new Set(docs),
+  docText: new Map(docs.map((d) => [d, `text of ${d} Quiet Counsel approved as p-00010`])),
   entryDate: new Map(Object.entries(dates)),
-  delegations: new Map([["p-00010", delegations]]),
+  delegations: new Map([[P, windows]]),
+});
+const draft = (docs: string[], tx = ["GJ-2025-0000500"], reasoning = "x".repeat(60)) => ({
+  person_id: P,
+  transaction_ids: tx,
+  document_ids: docs,
+  reasoning,
 });
 
-const OWNER: EntryOwner = { tx_id: "GJ-2025-0000100", person_id: "p-00010", employee_no: "100010", source: "Payroll" };
-
-async function payeeCase() {
-  const docs = await bundle({
-    "doc-a__payee_setup-ACCT-111111111111.html": html("Payee setup record ACCT-111111111111", [
-      ["Payee name as keyed", "Quiet Counsel"],
-      ["First payment", "GJ-2025-0000100"],
-    ]),
-    "doc-b__account_holder-ACCT-111111111111.html": html("Bank details on file ACCT-111111111111", [
-      ["Account holder", "Quiet Counsel"],
-    ]),
-    "doc-c__entry_change_history-500.csv": csv(
-      "Record,Change history about a ledger entry",
-      "Journal entry,GJ-2025-0000500",
-      "",
-      "Changed at,Changed by,Record,Record type,Field,Old value,New value",
-      "2025-02-03 09:47,Ada Q. Testwell (p-00010),GJ-2025-0000500,manual_journals,approval,pending,approved as p-00010",
-    ),
-  });
-  const built = buildEvidence(docs, {
-    dataset: "practice",
-    directory,
-    entryOwners: new Map([[OWNER.tx_id, OWNER]]),
-  });
-  return { docs, built };
-}
-
-test("hidden payee account + self-approval outside a delegation = proven", async () => {
-  const { docs, built } = await payeeCase();
+test("account first paid as the person's payroll + approval under someone else's ID = proven", () => {
   const v = checkProof(
-    {
-      person_id: "p-00010",
-      transaction_ids: ["GJ-2025-0000500"],
-      document_ids: ["doc-a", "doc-b", "doc-c"],
-      reasoning: 'Paid to "Quiet Counsel"; the account was first paid via her payroll.',
-    },
-    built,
-    ctxFor(docs, { "GJ-2025-0000500": "2025-02-03" }),
+    draft(["d1", "d2"]),
+    built(
+      item("d1", "payee_setup.first_payment", "GJ-2025-0000100", "supports", "first paid via Payroll of p-00010"),
+      item("d2", "change_history.forged_approval", "approved as p-00020", "supports", "entered approval under p-00020"),
+    ),
+    ctx(["d1", "d2"], { "GJ-2025-0000500": "2025-02-03" }),
   );
   expect(v.verdict).toBe("proven");
-  expect(v.checks.find((c) => c.id === "benefit")!.detail).toContain("belongs to p-00010");
 });
 
-test("the same self-approval inside a delegation window is no bypass: at most strong, never proven", async () => {
-  const { docs } = await payeeCase();
-  const noMoney = docs.filter((d) => d.ref.document_id === "doc-c");
-  const built = buildEvidence(noMoney, { dataset: "practice", directory });
+test("self-approval counts only outside every delegation window", () => {
+  const evidence = built(
+    item("d1", "payee_setup.first_payment", "GJ-2025-0000100", "supports", "first paid via Payroll of p-00010"),
+    item("d2", "change_history.forged_approval", "approved as p-00010", "neutral"),
+  );
+  const outside = checkProof(draft(["d1", "d2"]), evidence, ctx(["d1", "d2"], { "GJ-2025-0000500": "2025-02-03" }));
+  expect(outside.verdict).toBe("proven");
+  const inside = checkProof(
+    draft(["d1", "d2"]),
+    evidence,
+    ctx(["d1", "d2"], { "GJ-2025-0000500": "2025-02-03" }, [["2025-02-01", "2025-02-05"]]),
+  );
+  expect(inside.verdict).toBe("strong");
+  expect(inside.missing.join(" ")).toContain("inside a delegation window");
+});
+
+test("the person's own account 'also used' elsewhere proves nothing; neither does someone else's finding", () => {
   const v = checkProof(
-    { person_id: "p-00010", transaction_ids: ["GJ-2025-0000500"], document_ids: ["doc-c"], reasoning: "x".repeat(60) },
-    built,
-    ctxFor(noMoney, { "GJ-2025-0000500": "2025-02-03" }, [["2025-02-01", "2025-02-05"]]),
+    draft(["d1", "d2"]),
+    built(
+      item("d1", "personnel.bank_account", "ACCT-1", "supports", "ACCT-1 also used by null"),
+      item(
+        "d2",
+        "claim_form.line",
+        "499.20",
+        "supports",
+        "claimed 499.20 vs receipt 395.63 (+103.57 overclaimed)",
+        "p-00099",
+      ),
+    ),
+    ctx(["d1", "d2"], { "GJ-2025-0000500": "2025-02-03" }),
   );
   expect(v.verdict).toBe("insufficient");
-  expect(v.missing.join(" ")).toContain("inside a delegation window");
+  expect(v.missing[0]).toContain("tying a paid account to p-00010");
 });
 
-test("approval recorded under someone else's ID is concealment", async () => {
-  const docs = await bundle({
-    "doc-d__entry_change_history-600.csv": csv(
-      "Record,Change history about a ledger entry",
-      "",
-      "Changed at,Changed by,Record,Record type,Field,Old value,New value",
-      "2025-01-14 14:08,Ada Q. Testwell (p-00010),GJ-2025-0000600,manual_journals,approval,pending,approved as p-00020",
-    ),
-  });
-  const built = buildEvidence(docs, { dataset: "practice", directory });
+test("overclaimed receipt + payee at the home address are benefit; a ghost record is concealment", () => {
   const v = checkProof(
-    { person_id: "p-00010", transaction_ids: ["GJ-2025-0000600"], document_ids: ["doc-d"], reasoning: "x".repeat(60) },
-    built,
-    ctxFor(docs, { "GJ-2025-0000600": "2025-01-14" }),
-  );
-  expect(v.verdict).toBe("strong");
-  expect(v.checks.find((c) => c.id === "concealment")!.detail).toContain("someone else's ID");
-  expect(v.missing[0]).toContain("tying a paid account");
-});
-
-test("bank change to an account the supplier does not hold, and inflated claims, are proven benefit", async () => {
-  const docs = await bundle({
-    "doc-e__entry_change_history-700.csv": csv(
-      "Record,Change history about a ledger entry",
-      "",
-      "Changed at,Changed by,Record,Record type,Field,Old value,New value",
-      "2025-02-04 09:55,Bo R. Sample (p-00020),supplier-00099,vendors,bank_notice,-,ACCT-222222222222",
+    draft(["d1", "d2", "d3"]),
+    built(
+      item("d1", "claim_form.line", "499.20", "supports", "claimed 499.20 vs receipt 395.63 (+103.57 overclaimed)"),
+      item("d2", "account_holder.holder_address", "1 Road", "supports", "matches home address of employee p-00010"),
+      item(
+        "d3",
+        "change_history.record_created",
+        "p-00030",
+        "supports",
+        "created people record with no approved HR hire action",
+      ),
     ),
-    "doc-f__account_holder-ACCT-222222222222.html": html("Bank details on file ACCT-222222222222", [
-      ["Account holder", "Private P. Person"],
-    ]),
-  });
-  const built = buildEvidence(docs, { dataset: "practice", directory });
-  const v = checkProof(
-    {
-      person_id: "p-00020",
-      transaction_ids: ["GJ-2025-0000700"],
-      document_ids: ["doc-e", "doc-f"],
-      reasoning: "x".repeat(60),
-    },
-    built,
-    { ...ctxFor(docs, { "GJ-2025-0000700": "2025-02-04" }) },
+    ctx(["d1", "d2", "d3"], { "GJ-2025-0000500": "2025-02-03" }),
   );
   expect(v.verdict).toBe("proven");
-
-  const claim = await bundle({
-    "doc-g__claim_form-800.html": html("Expense claim EC-1", [
-      ["Person ID", "p-00030"],
-      ["Total claimed", "USD 499.20"],
-    ]),
-    "doc-h__expense_receipt-800.html": html("Receipt R1", [
-      ["Receipt No.", "R1"],
-      ["Total", "USD 395.63"],
-    ]),
-  });
-  const v2 = checkProof(
-    {
-      person_id: "p-00030",
-      transaction_ids: ["GJ-2025-0000800"],
-      document_ids: ["doc-g", "doc-h"],
-      reasoning: "x".repeat(60),
-    },
-    buildEvidence(claim, { dataset: "practice", directory }),
-    ctxFor(claim, { "GJ-2025-0000800": "2025-04-02" }),
-  );
-  expect(v2.checks.find((c) => c.id === "benefit")!.detail).toBe("claimed 499.20, receipts total 395.63");
+  expect(v.checks.find((c) => c.id === "benefit")!.detail).toContain("overclaimed");
+  expect(v.checks.find((c) => c.id === "concealment")!.detail).toContain("HR action");
 });
 
-test("citations must exist and quotes must be in the documents (apostrophes are not quotes)", async () => {
-  const { docs, built } = await payeeCase();
+test("bad citations make it insufficient; misquotes are reported; apostrophes are not quotes", () => {
   expect(quotesIn(`Ada's account "Quiet Counsel" and “approved as p-00010”`)).toEqual([
     "Quiet Counsel",
     "approved as p-00010",
   ]);
   const v = checkProof(
-    {
-      person_id: "p-00010",
-      transaction_ids: ["GJ-2099-9999999"],
-      document_ids: ["doc-a", "doc-zzz"],
-      reasoning: 'She wrote "a sentence that is in no document".',
-    },
-    built,
-    ctxFor(docs, {}),
+    draft(["d1", "zzz"], ["GJ-2099-9999999"], 'She wrote "a sentence that is in no document".'),
+    built(item("d1", "payee_setup.first_payment", "GJ-1", "supports", "first paid via Payroll of p-00010")),
+    ctx(["d1"], {}),
   );
   expect(v.verdict).toBe("insufficient");
   expect(v.checks.find((c) => c.id === "citations")!.ok).toBe(false);
   expect(v.checks.find((c) => c.id === "quotes_verbatim")!.ok).toBe(false);
+});
+
+test("undeclared ownership of the counterparty and a pay account shared with another employee count", () => {
+  const owner = checkProof(
+    draft(["d1", "d2"]),
+    built(
+      item("d1", "registry.owner", "Ada", "supports", "employee p-00010 Ada Q. Testwell"),
+      item("d2", "supplier.none", "-", "supports", "p-00010 Ada Q. Testwell is a member of Acme"),
+    ),
+    ctx(["d1", "d2"], { "GJ-2025-0000500": "2025-02-03" }),
+  );
+  expect(owner.verdict).toBe("proven");
+
+  const ownAccount = checkProof(
+    draft(["d1"]),
+    built(item("d1", "personnel.bank_account", "ACCT-1", "supports", "ACCT-1 also used by p-00010")),
+    ctx(["d1"], { "GJ-2025-0000500": "2025-02-03" }),
+  );
+  expect(ownAccount.checks.find((c) => c.id === "benefit")!.ok).toBe(false);
+
+  const shared = checkProof(
+    draft(["d1", "d2"]),
+    built(
+      item("d1", "personnel.bank_account", "ACCT-1", "supports", "ACCT-1 also used by p-00059"),
+      item(
+        "d2",
+        "change_history.record_created",
+        "p-00059",
+        "supports",
+        "created people record with no approved HR hire action",
+      ),
+    ),
+    ctx(["d1", "d2"], { "GJ-2025-0000500": "2025-02-03" }),
+  );
+  expect(shared.verdict).toBe("proven");
 });

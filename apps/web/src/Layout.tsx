@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect } from "react";
 import { NavLink, Outlet, useLocation } from "react-router";
 import { ConfigResponse } from "@audit-clue/contracts";
 import { type Loaded, useApi } from "./api.ts";
@@ -34,6 +34,10 @@ function Shell() {
   const { user, logout } = useSession();
   const { pathname } = useLocation();
   const config = useApi("/api/config", ConfigResponse);
+  useEffect(() => {
+    window.addEventListener("audit:budget-changed", config.reload);
+    return () => window.removeEventListener("audit:budget-changed", config.reload);
+  }, [config.reload]);
   const c = config.data;
   const final = c?.dataset === "final";
   const initials = user.name
@@ -44,8 +48,8 @@ function Shell() {
     .join("");
 
   return (
-    <div className="flex min-h-full">
-      <aside className="sticky top-0 flex h-screen w-60 shrink-0 flex-col border-r border-line bg-panel px-3 py-5">
+    <div className="flex min-h-full flex-col md:flex-row">
+      <aside className="flex shrink-0 flex-col border-b border-line bg-panel px-3 py-3 md:sticky md:top-0 md:h-screen md:w-60 md:overflow-y-auto md:border-r md:border-b-0 md:py-5">
         <div className="px-2">
           <Brand to="/app" />
           <PreviewRevision />
@@ -70,13 +74,13 @@ function Shell() {
             </p>
           </div>
         )}
-        <nav className="mt-6 flex flex-col gap-5">
+        <nav className="mt-3 flex gap-4 overflow-x-auto md:mt-6 md:flex-col md:gap-5 md:overflow-visible">
           {NAV.map(({ group, items }) => {
             const shown = items.filter((n) => !n.admin || user.role === "admin");
             if (!shown.length) return null;
             return (
-              <div key={group} className="flex flex-col gap-0.5">
-                <p className="px-2.5 pb-1 text-[11px] font-medium text-faint">{group}</p>
+              <div key={group} className="flex shrink-0 gap-0.5 md:flex-col">
+                <p className="hidden px-2.5 pb-1 text-[11px] font-medium text-faint md:block">{group}</p>
                 {shown.map((n) => (
                   <NavLink
                     key={n.to}
@@ -91,7 +95,7 @@ function Shell() {
             );
           })}
         </nav>
-        <div className="mt-auto flex items-center gap-3 border-t border-line px-2 pt-4">
+        <div className="mt-3 flex items-center gap-3 border-t border-line px-2 pt-2 md:mt-auto md:pt-4">
           <span className="grid h-8 w-8 place-items-center rounded-full bg-ink text-[12px] font-semibold text-white">
             {initials}
           </span>
@@ -104,7 +108,9 @@ function Shell() {
           </button>
         </div>
       </aside>
-      <main className={`workbench ${pathname.startsWith("/admin") ? "admin" : ""} min-w-0 flex-1 px-10 py-8`}>
+      <main
+        className={`workbench ${pathname.startsWith("/admin") ? "admin" : ""} min-w-0 flex-1 px-4 py-6 sm:px-8 lg:px-10`}
+      >
         <div className="max-w-6xl">
           <Outlet />
         </div>

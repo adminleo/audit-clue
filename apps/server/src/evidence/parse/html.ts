@@ -124,6 +124,16 @@ export function parseHtml(html: string): ParsedDoc {
   }
 
   const tables: Table[] = [];
+  if (body.classList.contains("t-expense_receipt") || /^Receipt\s+\S+/i.test(title)) {
+    const merchant = body.querySelector(".name");
+    if (merchant) push("Merchant", merchant.text);
+    for (const tr of body.querySelectorAll("tr")) {
+      const cells = tr.querySelectorAll("td");
+      if (cells.length === 2 && /^(?:Total|Date|Receipt No\.)$/i.test(clean(cells[0]!.text))) {
+        push(cells[0]!.text, cells[1]!.text);
+      }
+    }
+  }
   for (const table of body.querySelectorAll("table")) {
     const thead = table.querySelector("thead");
     if (!thead) continue;
