@@ -10,8 +10,8 @@ import { useDecide, useWb } from "./data.tsx";
 import { n, of, when } from "./format.ts";
 import { PdfViewer } from "../pdf/PdfViewer.tsx";
 import { Btn, decidedTitle, draftBorder, Empty, ErrorLine, Tick, Working } from "./ui.tsx";
+import { PAGE } from "../page.ts";
 
-const PAGE = "mx-auto w-full max-w-[1200px] px-4 py-6 md:px-8 md:py-8";
 const KIND: Record<WbIntakeFile["kind"], string> = { ledger: "Ledger", csv: "CSV", html: "HTML", pdf: "PDF" };
 
 function safeDecode(s: string): string {

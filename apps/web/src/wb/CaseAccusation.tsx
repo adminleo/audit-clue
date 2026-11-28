@@ -10,6 +10,7 @@ import { z } from "zod";
 import { AccusationDraft, ProofVerdict, WbAround, WbProgress, WbSourceView } from "@audit-clue/contracts";
 import { api } from "../api.ts";
 import { useWb, useWbCtx } from "./data.tsx";
+import { CaseTree } from "./trees.tsx";
 import { Btn, SourceChip } from "./ui.tsx";
 
 const Drafts = z.array(AccusationDraft);
@@ -127,25 +128,31 @@ function OneAccusation({ draft, last }: { draft: AccusationDraft; last: Verdict[
       </p>
 
       {error && <p className="mt-3 text-[13px] text-fraud">{error}</p>}
+      {proof && <CaseTree personId={draft.person_id} proof={proof} docNames={names} />}
       {proof && (
-        <ul className="mt-4 divide-y divide-line border-y border-line" aria-label="Why it is proven">
-          {proof.checks
-            .filter((c) => CHECK[c.id] && c.id !== "quotes_verbatim")
-            .map((c) => (
-              <li key={c.id} className="grid grid-cols-[18px_minmax(0,1fr)] gap-x-2 py-2.5 text-[14px]">
-                <span aria-hidden className={c.ok ? "text-checked" : "text-fraud"}>
-                  {c.ok ? "✓" : "✗"}
-                </span>
-                <div className="min-w-0">
-                  <p className="font-medium">{CHECK[c.id]}</p>
-                  <p className="mt-0.5 text-[13px] text-ink-2">{c.detail}</p>
-                  {c.document_ids.length > 0 && (
-                    <div className="mt-1.5 flex flex-wrap gap-1.5">{c.document_ids.map(docChip)}</div>
-                  )}
-                </div>
-              </li>
-            ))}
-        </ul>
+        <details className="mt-3 text-[14px]">
+          <summary className="cursor-pointer text-[13px] font-medium text-muted hover:text-ink">
+            The checks in words
+          </summary>
+          <ul className="mt-4 divide-y divide-line border-y border-line" aria-label="Why it is proven">
+            {proof.checks
+              .filter((c) => CHECK[c.id] && c.id !== "quotes_verbatim")
+              .map((c) => (
+                <li key={c.id} className="grid grid-cols-[18px_minmax(0,1fr)] gap-x-2 py-2.5 text-[14px]">
+                  <span aria-hidden className={c.ok ? "text-checked" : "text-fraud"}>
+                    {c.ok ? "✓" : "✗"}
+                  </span>
+                  <div className="min-w-0">
+                    <p className="font-medium">{CHECK[c.id]}</p>
+                    <p className="mt-0.5 text-[13px] text-ink-2">{c.detail}</p>
+                    {c.document_ids.length > 0 && (
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">{c.document_ids.map(docChip)}</div>
+                    )}
+                  </div>
+                </li>
+              ))}
+          </ul>
+        </details>
       )}
       {proof && proof.missing.length > 0 && (
         <p className="mt-3 text-[13px] text-ink-2">

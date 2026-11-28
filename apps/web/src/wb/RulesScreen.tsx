@@ -23,6 +23,7 @@ import {
   Tick,
   Working,
 } from "./ui.tsx";
+import { PAGE } from "../page.ts";
 
 const PEOPLE = "/api/wb/people?q=";
 const People = z.array(WbPersonRow);
@@ -34,7 +35,7 @@ export function RulesScreen() {
   const personId = useMatch("/app/rules/people/:personId")?.params.personId;
   const onPeople = useMatch("/app/rules/people/*") !== null;
   return (
-    <div className="mx-auto w-full max-w-[1200px] px-4 py-6 md:px-8 md:py-8">
+    <div className={PAGE}>
       <h1 className="text-[22px] font-semibold tracking-[-0.02em]">How it should work</h1>
       <p className="mt-1 text-[14px] text-ink-2">
         Who may do what, and the rules the company wrote for itself. The tests that follow check the books against what

@@ -30,6 +30,7 @@ import { AnalystColumnLabels, AnalystPersonRow } from "./AnalystPersonRow.tsx";
 import { n } from "./format.ts";
 import { TagLegend } from "./tags.tsx";
 import { Btn, ErrorLine, PageWorking, useWide } from "./ui.tsx";
+import { CARD_FRAME } from "../page.ts";
 
 const Cards = z.array(WbCaseCardSchema);
 const Drafts = z.array(AccusationDraft);
@@ -225,7 +226,7 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
     // its white header reaches up behind the pill, so the breadcrumb sits 12px under it.
     <div
       ref={cardRef}
-      className={`mx-3 mb-3 -mt-[62px] flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-line bg-panel ${dir === "next" ? "wb-page-next" : dir === "prev" ? "wb-page-prev" : ""}`}
+      className={`${CARD_FRAME} mb-3 -mt-[62px] flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-line bg-panel ${dir === "next" ? "wb-page-next" : dir === "prev" ? "wb-page-prev" : ""}`}
     >
       <nav
         aria-label="Breadcrumb"

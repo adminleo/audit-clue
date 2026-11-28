@@ -25,11 +25,10 @@ import { RequestsScreen } from "./wb/RequestsScreen.tsx";
 import { RulesScreen } from "./wb/RulesScreen.tsx";
 import { WorkbenchShell } from "./wb/Shell.tsx";
 import "./style.css";
+import { PAGE } from "./page.ts";
 
 /** Pages from outside the six steps (graph, account) sit in the same column as the step screens. */
-const Page = ({ children }: { children: React.ReactNode }) => (
-  <div className="workbench mx-auto w-full max-w-6xl px-8 py-8">{children}</div>
-);
+const Page = ({ children }: { children: React.ReactNode }) => <div className={`workbench ${PAGE}`}>{children}</div>;
 
 function AppRoot({ children }: PropsWithChildren) {
   return (

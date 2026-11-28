@@ -11,6 +11,7 @@ import { NavPill } from "../components/NavPill.tsx";
 import { Toaster, useLoading, useWb, WbDataProvider } from "./data.tsx";
 import { DrawerProvider, FloatingDrawer } from "./drawer.tsx";
 import { Jump } from "./Jump.tsx";
+import { PAGE_MAX } from "../page.ts";
 
 function Header({ progress }: { progress: WbProgress | undefined }) {
   const location = useLocation();
@@ -18,10 +19,11 @@ function Header({ progress }: { progress: WbProgress | undefined }) {
   const inCard = /^\/app\/cases\/[^/]+$/.test(location.pathname);
   return (
     // No strip of its own: the pill floats over the page at the top right, and the page scrolls underneath it.
-    <header
-      className={`pointer-events-none absolute inset-x-0 top-0 z-30 flex justify-end px-3 md:px-5 ${inCard ? "pt-6" : "pt-3"}`}
-    >
-      <NavPill flat={inCard} engagement={progress?.engagement} />
+    <header className={`pointer-events-none absolute inset-x-0 top-0 z-30 ${inCard ? "pt-6" : "pt-3"}`}>
+      {/* Over the page's 1440 px (the case card's 1464 with its margins), so the pill stays above the content. */}
+      <div className={`mx-auto flex w-full justify-end px-3 md:px-5 ${inCard ? "max-w-[1464px]" : PAGE_MAX}`}>
+        <NavPill flat={inCard} engagement={progress?.engagement} />
+      </div>
     </header>
   );
 }

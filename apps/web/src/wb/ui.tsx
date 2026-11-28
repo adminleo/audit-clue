@@ -78,8 +78,8 @@ export function StrengthChip({
 
 /**
  * A source chip: opens the drawer on the rows or passage behind a claim. The chip whose source is showing stays
- * selected. Beside the docked panel (the case page) the switch is instant, like a tab: no pen flight, which only
- * explains where a floating drawer's content came from and got in the way of clicking from chip to chip.
+ * selected. Beside the docked panel (the case page) the switch is instant, like a tab: the source shows at once and
+ * the pen draws over it, so it never gets in the way of clicking from chip to chip.
  */
 export function SourceChip({ source, className = "" }: { source: WbSourceRef | null; className?: string }) {
   const { open, stack, docked } = useDrawer();
@@ -91,7 +91,7 @@ export function SourceChip({ source, className = "" }: { source: WbSourceRef | n
       aria-pressed={showing}
       onClick={(e) => {
         e.stopPropagation();
-        if (!docked) launchFlight(e.currentTarget);
+        launchFlight(e.currentTarget, { instant: docked });
         open(source.source_id);
       }}
       className={`inline-flex shrink-0 select-none items-center gap-1 rounded-md border px-2 py-0.5 text-[12px] transition-colors ${showing ? "border-ink bg-ink text-white" : "border-line-2 bg-panel text-ink-2 hover:border-ink-2"} ${className}`}
@@ -123,7 +123,7 @@ export function Num({
       type="button"
       onClick={(e) => {
         e.stopPropagation();
-        if (!docked) launchFlight(e.currentTarget);
+        launchFlight(e.currentTarget, { instant: docked });
         open(id);
       }}
       className={`num cursor-pointer underline decoration-faint decoration-dotted underline-offset-[3px] hover:decoration-ink ${className}`}
