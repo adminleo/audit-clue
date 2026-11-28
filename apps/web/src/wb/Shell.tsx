@@ -98,10 +98,11 @@ function Header({ progress, onJump }: { progress: WbProgress | undefined; onJump
   const config = useWb("/api/config", ConfigResponse);
   const final = config.data?.dataset === "final";
   return (
-    <header className="flex justify-center px-3 pb-2 pt-3">
+    // No strip of its own: the pill floats over the page, which scrolls underneath it.
+    <header className="pointer-events-none absolute inset-x-0 top-0 z-30 flex justify-center px-3 pt-3">
       <nav
         aria-label="Main"
-        className="flex max-w-full items-center gap-1 rounded-full border border-line bg-panel p-1.5 shadow-[0_10px_30px_-12px_rgba(14,15,17,0.22)]"
+        className="pointer-events-auto flex max-w-full items-center gap-1 rounded-full border border-line bg-panel p-1.5 shadow-[0_10px_30px_-12px_rgba(14,15,17,0.22)]"
       >
         <Link
           to="/app/cases"
@@ -142,12 +143,10 @@ function Frame() {
   const { pathname } = useLocation();
   const [jump, setJump] = useState(false);
   return (
-    <div className="flex h-dvh flex-col">
-      <div className="relative">
-        <Header progress={progress.data} onJump={() => setJump(true)} />
-        {loading && <div aria-hidden className="wb-loading absolute inset-x-0 -bottom-px h-[2px]" />}
-      </div>
-      <main className="flex min-h-0 flex-1 flex-col overflow-x-auto overflow-y-auto" aria-busy={loading}>
+    <div className="relative flex h-dvh flex-col">
+      <Header progress={progress.data} onJump={() => setJump(true)} />
+      {loading && <div aria-hidden className="wb-loading absolute inset-x-0 top-0 z-40 h-[2px]" />}
+      <main className="flex min-h-0 flex-1 flex-col overflow-x-auto overflow-y-auto pt-[68px]" aria-busy={loading}>
         <div key={pageKey(pathname)} className="wb-page flex min-h-0 flex-1 flex-col">
           <Outlet />
         </div>
