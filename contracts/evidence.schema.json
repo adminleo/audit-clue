@@ -89,6 +89,31 @@
           "type": "null"
         }
       ]
+    },
+    "bbox": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "l": {
+              "type": "number"
+            },
+            "t": {
+              "type": "number"
+            },
+            "r": {
+              "type": "number"
+            },
+            "b": {
+              "type": "number"
+            }
+          },
+          "required": ["l", "t", "r", "b"]
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": ["evidence_id", "dataset", "source", "field", "stance", "quote", "extractor", "confidence"]

@@ -1,0 +1,6 @@
+Record,Supplier master data
+Source,"Exemplar Manufacturing, Inc."
+Number,supplier-00004
+
+Supplier ID,Name,Remittance account,Category,Registry no,Registered address,Invoicing address,Onboarded on,Onboarded by,Terms (days),Delivery terms
+supplier-00004,Dorway Bearings LLC,ACCT-924702131267,goods,REG-22900884,4807 Meadow Road; Dunmore,-,2023-01-26,Zara K. Pemwood (p-00031),30,DDP buyer site

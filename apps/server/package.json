@@ -9,11 +9,14 @@
     "test": "bun test",
     "user:bootstrap": "bun --env-file=../../.env src/auth/cli.ts bootstrap",
     "user:dev-admin": "bun --env-file=../../.env src/auth/cli.ts dev-admin",
-    "detect": "bun --env-file=../../.env src/detectors/cli.ts"
+    "detect": "bun --env-file=../../.env src/detectors/cli.ts",
+    "evidence": "bun --env-file=../../.env src/evidence/cli.ts"
   },
   "dependencies": {
     "@audit-clue/contracts": "workspace:*",
     "chdb": "^3.6.0",
+    "node-html-parser": "^9.0.7",
+    "unpdf": "^2.2.3",
     "zod": "^4.6.7"
   }
 }

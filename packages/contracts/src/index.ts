@@ -94,6 +94,9 @@ export const Lead = z.object({
 
 export const ComparedTo = z.object({ source: z.string(), value: z.string() });
 
+/** Where a quote sits on its page: PDF points, origin top-left (as a viewer draws the highlight). */
+export const Bbox = z.object({ l: z.number(), t: z.number(), r: z.number(), b: z.number() });
+
 export const EvidenceItem = z.object({
   evidence_id: z.string(),
   dataset: Dataset,
@@ -111,6 +114,8 @@ export const EvidenceItem = z.object({
   extractor: z.enum(["rule", "llm", "human"]),
   confidence: unit(),
   page: z.int().nullable().default(null),
+  /** Quote position on `page`, when the reader knew the layout (Docling). */
+  bbox: Bbox.nullable().optional(),
 });
 
 export const Document = z.object({
@@ -484,6 +489,7 @@ export type Person = z.infer<typeof Person>;
 export type Signal = z.infer<typeof Signal>;
 export type Lead = z.infer<typeof Lead>;
 export type EvidenceItem = z.infer<typeof EvidenceItem>;
+export type Bbox = z.infer<typeof Bbox>;
 export type Document = z.infer<typeof Document>;
 export type Unavailable = z.infer<typeof Unavailable>;
 export type PbcLogEntry = z.infer<typeof PbcLogEntry>;
