@@ -12,6 +12,7 @@ import { Users } from "./pages/Users.tsx";
 import { Accusations } from "./pages/Accusations.tsx";
 import { DocumentViewer, ZipViewer } from "./pages/DocumentViewer.tsx";
 import { Entry } from "./pages/Entry.tsx";
+import { GraphExplorer } from "./pages/GraphExplorer.tsx";
 import { LeadBoard } from "./pages/LeadBoard.tsx";
 import { Log } from "./pages/Log.tsx";
 import { PersonCaseFile } from "./pages/PersonCaseFile.tsx";
@@ -34,6 +35,7 @@ createRoot(document.getElementById("root")!).render(
           <Route path="planner" element={<Planner />} />
           <Route path="accuse/:draftId?" element={<Accusations />} />
           <Route path="log" element={<Log />} />
+          <Route path="graph" element={<GraphExplorer />} />
         </Route>
         <Route path="admin" element={<Layout />}>
           <Route index element={<AdminDashboard />} />

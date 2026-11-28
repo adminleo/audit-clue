@@ -232,9 +232,12 @@ export const LedgerEntry = z.object({
   document_ids: z.array(z.string()),
 });
 
+/** Where a graph edge comes from: aggregated ledger entries, a records-zip file, a PBC document, or a person. */
+export const GraphOrigin = z.enum(["ledger", "records", "document", "human"]);
 export const GraphNode = z.object({
   id: z.string(),
-  type: z.enum(["person", "supplier", "customer", "entry", "document", "bank_account", "address"]),
+  /** `registry` = company registry no. (`REG-…`). */
+  type: z.enum(["person", "supplier", "customer", "entry", "document", "bank_account", "address", "registry"]),
   label: z.string(),
   /** Job title for people. */
   title: z.string().optional(),
@@ -256,6 +259,10 @@ export const GraphEdge = z.object({
   detail: z.string().optional(),
   /** `refutes` marks an exculpating link, e.g. a declared interest. */
   stance: Stance.optional(),
+  /** Edge read from a PBC document: its ID and the verbatim text (≤ 500 chars) that states the link. */
+  document_id: z.string().nullable().optional(),
+  quote: z.string().max(500).nullable().optional(),
+  origin: GraphOrigin.optional(),
 });
 export const Graph = z.object({ nodes: z.array(GraphNode), edges: z.array(GraphEdge) });
 
@@ -496,6 +503,7 @@ export type AuthEvent = z.infer<typeof AuthEvent>;
 export type PersonSummary = z.infer<typeof PersonSummary>;
 export type LedgerEntry = z.infer<typeof LedgerEntry>;
 export type Graph = z.infer<typeof Graph>;
+export type GraphOrigin = z.infer<typeof GraphOrigin>;
 export type GraphNode = z.infer<typeof GraphNode>;
 export type GraphEdge = z.infer<typeof GraphEdge>;
 export type PersonCase = z.infer<typeof PersonCase>;
