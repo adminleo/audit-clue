@@ -126,3 +126,78 @@ function subjectOf(
   const p = (named && staff.get(named)) || fromMemo || staff.get(f.personId);
   return p ? { kind, id: p.personId, label: `${p.name} (${p.personId}), employee ${p.employeeNo}` } : null;
 }
+
+/** Detectors that emit leads directly (not v1 findings) and run through an object the ledger does not show. */
+const LEAD_SCHEMES: Record<string, Scheme> = {
+  duplicate_net_payment: {
+    subject: "supplier",
+    upstream: /supplier bank|supplier master|bank details/i,
+    names: "the payment instruction, the supplier's change history and bank notice",
+  },
+};
+
+/** The same move for leads built outside v1: one lead per supplier, the person who paid becomes a neighbour. */
+export function schemeFirstLeads(leads: Lead[], free: FreeRecords): Lead[] {
+  const memoOf = new Map<string, string>();
+  const actorsOf = new Map<string, Set<string>>();
+  for (const l of free.ledger) {
+    if (!memoOf.has(l.entryNumber)) memoOf.set(l.entryNumber, l.memo);
+    const a = actorsOf.get(l.entryNumber) ?? new Set<string>();
+    for (const id of [l.preparerId, l.approverId]) if (id) a.add(id);
+    actorsOf.set(l.entryNumber, a);
+  }
+  const staff = new Map(free.staff.map((p) => [p.personId, p]));
+  const suppliers = [...free.suppliers].sort((a, b) => b.name.length - a.name.length);
+  const titlesWith = (re: RegExp) => [
+    ...new Set(free.accessRights.filter((r) => re.test(r.right)).map((r) => r.title)),
+  ];
+  return leads.map((lead) => {
+    const scheme = LEAD_SCHEMES[lead.signals[0]?.detector_id ?? ""];
+    if (!scheme || !lead.person_id) return lead;
+    const txs = [...new Set(lead.signals.flatMap((s) => s.tx_ids))];
+    const text = `${lead.signals.map((s) => s.summary).join(" ")} ${txs.map((t) => memoOf.get(t) ?? "").join(" ")}`;
+    const s = suppliers.find((x) => text.toLowerCase().includes(x.name.toLowerCase()));
+    if (!s) return lead;
+    const actors = new Set([lead.person_id, ...txs.flatMap((t) => [...(actorsOf.get(t) ?? [])])]);
+    const neighbours: Neighbour[] = [...actors].flatMap((pid) => {
+      const p = staff.get(pid);
+      if (!p) return [];
+      const right = free.accessRights.find((r) => r.title === p.title && scheme.upstream.test(r.right))?.right;
+      return [
+        right
+          ? {
+              person_id: pid,
+              relation: "could have acted",
+              why_not_to_blame: `${p.title} holds the right "${right}", but no record shows them using it here`,
+            }
+          : {
+              person_id: pid,
+              relation: "processor",
+              why_not_to_blame: `${p.title}: keyed or approved the entries; the role cannot do the act behind them`,
+            },
+      ];
+    });
+    const who = titlesWith(scheme.upstream);
+    // The payments themselves go first: their bundle carries the payment instruction and the supplier's bank
+    // change, the records that name who acted. One of them is usually enough.
+    const attributing = lead.signals
+      .flatMap((sig) => sig.tx_ids)
+      .map((tx_id) => ({
+        tx_id,
+        reason: `Request the payment: its documents (${scheme.names}) name who acted`,
+        expected_value: 0.95,
+      }));
+    return {
+      ...lead,
+      candidate_tx: [
+        ...attributing,
+        ...lead.candidate_tx.filter((c) => !attributing.some((a) => a.tx_id === c.tx_id)),
+      ].slice(0, 3),
+      lead_id: `${lead.lead_id}-${s.supplierId}`,
+      person_id: "",
+      subject: { kind: scheme.subject, id: s.supplierId, label: s.name },
+      neighbours,
+      hypothesis: `${lead.hypothesis} Who acted is not in the ledger${who.length ? ` (roles that could: ${who.join(", ")})` : ""}; the entries' documents (${scheme.names}) name them.`,
+    };
+  });
+}

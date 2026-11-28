@@ -401,3 +401,48 @@ export function evaluatePracticeReplay(
     wrongAccusations,
   };
 }
+
+/**
+ * A local dataset's received documents (`data/local-<name>/pbc/<tx_id>/`) as an oracle: answers from files only,
+ * counts one unit per new entry like the API would. An entry without a folder comes back empty (still a unit).
+ */
+export class LocalPbcOracle implements BenchmarkOracle {
+  readonly documentRoot: string;
+  readonly #requested = new Set<string>();
+  readonly #log: OracleRequestRecord[] = [];
+
+  constructor(pbcDir: string) {
+    this.documentRoot = resolve(pbcDir);
+  }
+
+  request(txId: string, reason: string, leadId: string | null = null): OracleRequestResult {
+    const dir = confinedPath([this.documentRoot], join(this.documentRoot, assertSafeId(txId, "entry")));
+    const files = existsSync(dir) ? readdirSync(dir).sort() : [];
+    const unitCharged = !this.#requested.has(txId);
+    this.#requested.add(txId);
+    this.#log.push({ txId, reason, cached: files.length > 0, unitCharged, documentCount: files.length });
+    const docs: DocRef[] = files.map((f, i) => ({
+      source: "pbc",
+      document_id: `doc-${txId.replace(/\W/g, "").toLowerCase()}-${i}`,
+      zip_path: null,
+      filename: f,
+      content_type: "",
+      local_path: confinedPath([dir], join(dir, f)),
+      tx_ids: [txId],
+      lead_id: leadId,
+    }));
+    return { txId, cached: files.length > 0, unitCharged, docs };
+  }
+
+  unitsUsed(): number {
+    return this.#requested.size;
+  }
+
+  requestedTxIds(): string[] {
+    return [...this.#requested];
+  }
+
+  history(): OracleRequestRecord[] {
+    return [...this.#log];
+  }
+}
