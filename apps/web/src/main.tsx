@@ -7,6 +7,7 @@ import { FigureDetail } from "./admin/FigureDetail.tsx";
 import { FiguresPage } from "./admin/FiguresPage.tsx";
 import { Layout } from "./Layout.tsx";
 import { PreviewProvider } from "./components/PreviewRevision.tsx";
+import { ExpenseReviews } from "./pages/ExpenseReviews.tsx";
 import { GraphExplorer } from "./pages/GraphExplorer.tsx";
 import { Landing } from "./pages/Landing.tsx";
 import { Legal } from "./pages/Legal.tsx";
@@ -56,6 +57,14 @@ createRoot(document.getElementById("root")!).render(
           <Route path="requests/sent/:key" element={<RequestsScreen />} />
           <Route path="report" element={<ReportScreen />} />
           <Route path="report/accusations/:draftId" element={<AccusationScreen />} />
+          <Route
+            path="reviews/:txId?"
+            element={
+              <Page>
+                <ExpenseReviews />
+              </Page>
+            }
+          />
           <Route
             path="graph"
             element={

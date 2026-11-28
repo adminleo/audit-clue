@@ -8,14 +8,27 @@ const APP_CSP = [
   "font-src 'self' https://fonts.gstatic.com",
   "img-src 'self' data: blob:",
   "connect-src 'self'",
+  "frame-src 'self'",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
   "frame-ancestors 'none'",
 ].join("; ");
 
-/** JSON and files from the API are never rendered as a page. */
+/** The default API policy. Only raw audit records opt into same-origin framing. */
 const API_CSP = "default-src 'none'; frame-ancestors 'none'";
+
+/** The authenticated document viewer embeds original files; HTML originals can include inline print styles. */
+export function documentHeaders(contentType: string) {
+  const html = contentType.split(";")[0]?.trim().toLowerCase() === "text/html";
+  return {
+    "Content-Type": contentType,
+    "X-Frame-Options": "SAMEORIGIN",
+    "Content-Security-Policy": html
+      ? "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'"
+      : "default-src 'none'; frame-ancestors 'self'",
+  };
+}
 
 const COMMON: Record<string, string> = {
   "X-Content-Type-Options": "nosniff",
