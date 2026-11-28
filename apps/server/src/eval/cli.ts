@@ -1,5 +1,5 @@
 /**
- * `bun run eval [--check] [--update-baseline] [--root <checkout>]`: one scorecard for the judging criteria.
+ * `bun run eval [--check] [--update-baseline] [--synthetic-only]`: one scorecard for the judging criteria.
  *
  * - Synthetic benchmark (always, also in CI): the shipped detect pipeline as investigator on the default, the
  *   hardened and the holdout companies. Found, wrong accusations, look-alikes accused, units, innocents a lead
@@ -22,7 +22,7 @@ import { loadConfig, ROOT } from "../config.ts";
 import { openDb } from "../db.ts";
 import { runAllDetectors } from "../detectors/run.ts";
 import { replayGolden } from "../evidence/golden.ts";
-import { inside } from "../safe-path.ts";
+import { confinedPath, inside } from "../safe-path.ts";
 
 /**
  * Holdout companies: fixed seeds that no detector, rule or threshold was ever tuned on. Only measure on them;
@@ -185,12 +185,15 @@ async function scoreSet(profiles: readonly CompanyProfile[]): Promise<SetScore> 
 const round = (x: number) => Math.round(x * 100) / 100;
 
 /** Practice, local only: counts of known culprits among the leads. The answer key never leaves state/. */
-async function practiceRanking(root: string) {
-  const cfg = loadConfig("practice", Bun.env, root);
+async function practiceRanking() {
+  const cfg = loadConfig("practice");
   // Fixed file name inside the dataset's state folder only (path guard, #24).
-  const keyPath = inside(inside(cfg.stateDir, "labels"), "answer-key.json");
+  const labels = join(cfg.stateDir, "labels");
+  const keyPath = inside(labels, "answer-key.json");
   if (!existsSync(keyPath) || !existsSync(join(cfg.dataDir, "raw"))) return null;
-  const key = JSON.parse(readFileSync(keyPath, "utf8")) as { culprits: { person_id: string }[] };
+  const key = JSON.parse(readFileSync(confinedPath([labels], keyPath), "utf8")) as {
+    culprits: { person_id: string }[];
+  };
   const known = new Set(key.culprits.flatMap((c) => c.person_id.split("|")));
   const db = await openDb(cfg);
   try {
@@ -212,8 +215,8 @@ async function practiceRanking(root: string) {
   }
 }
 
-async function goldenReplay(root: string) {
-  const cfg = loadConfig("practice", Bun.env, root);
+async function goldenReplay() {
+  const cfg = loadConfig("practice");
   if (!existsSync(join(cfg.dataDir, "raw"))) return null;
   const db = await openDb(cfg);
   try {
@@ -234,21 +237,17 @@ const { values } = parseArgs({
     check: { type: "boolean" },
     "update-baseline": { type: "boolean" },
     "synthetic-only": { type: "boolean" },
-    root: { type: "string" },
   },
 });
-const root = values.root ?? ROOT;
 const synthetic = {
   default: await scoreSet(DEFAULT_PROFILES),
   hardened: await scoreSet(HARDENED_PROFILES),
   holdout: await scoreSet(HOLDOUT_PROFILES),
 };
-const local = values["synthetic-only"]
-  ? null
-  : { golden: await goldenReplay(root), practice: await practiceRanking(root) };
+const local = values["synthetic-only"] ? null : { golden: await goldenReplay(), practice: await practiceRanking() };
 const scorecard = { at: new Date().toISOString(), budget_per_company: BUDGET, synthetic, ...local };
 
-const outDir = join(loadConfig("practice", Bun.env, root).stateDir, "..", "eval");
+const outDir = join(ROOT, "state", "eval");
 mkdirSync(outDir, { recursive: true });
 writeFileSync(join(outDir, "scorecard.json"), JSON.stringify(scorecard, null, 2) + "\n");
 
@@ -277,7 +276,8 @@ if (local) {
 }
 
 // The gate covers the synthetic sets only: CI has no Practice data and the repo is public.
-const baselinePath = inside(join(ROOT, "eval"), "baseline.json");
+const baselineDir = join(ROOT, "eval");
+const baselinePath = inside(baselineDir, "baseline.json");
 const gated = (["default", "hardened", "holdout"] as const).map((k) => [k, synthetic[k]] as const);
 if (values["update-baseline"]) {
   mkdirSync(join(ROOT, "eval"), { recursive: true });
@@ -285,7 +285,7 @@ if (values["update-baseline"]) {
   console.log(`\nbaseline written: ${baselinePath}`);
 }
 if (values.check) {
-  const base = JSON.parse(readFileSync(baselinePath, "utf8")) as Record<string, SetScore>;
+  const base = JSON.parse(readFileSync(confinedPath([baselineDir], baselinePath), "utf8")) as Record<string, SetScore>;
   const problems: string[] = [];
   for (const [name, now] of gated) {
     const was = base[name];
