@@ -18,7 +18,7 @@ export function PersonCaseFile() {
               {person.manager_id && (
                 <>
                   {" "}
-                  · manager <Link to={`/person/${person.manager_id}`}>{person.manager_id}</Link>
+                  · manager <Link to={`/app/person/${person.manager_id}`}>{person.manager_id}</Link>
                 </>
               )}
             </p>
@@ -40,7 +40,8 @@ export function PersonCaseFile() {
                   <ul>
                     {l.neighbours.map((n) => (
                       <li key={n.person_id}>
-                        <Link to={`/person/${n.person_id}`}>{n.person_id}</Link> ({n.relation}): {n.why_not_to_blame}
+                        <Link to={`/app/person/${n.person_id}`}>{n.person_id}</Link> ({n.relation}):{" "}
+                        {n.why_not_to_blame}
                       </li>
                     ))}
                   </ul>

@@ -19,13 +19,13 @@ export function Accusations() {
             return (
               <>
                 <h2>
-                  {draft.name} ({draft.employee_id}, <Link to={`/person/${draft.person_id}`}>{draft.person_id}</Link>) ·{" "}
-                  {draft.status}
+                  {draft.name} ({draft.employee_id},{" "}
+                  <Link to={`/app/person/${draft.person_id}`}>{draft.person_id}</Link>) · {draft.status}
                 </h2>
                 <p>
                   Entries:{" "}
                   {draft.transaction_ids.map((t) => (
-                    <Link key={t} to={`/entry/${t}`}>
+                    <Link key={t} to={`/app/entry/${t}`}>
                       {t}{" "}
                     </Link>
                   ))}
@@ -33,12 +33,12 @@ export function Accusations() {
                 <p>
                   Documents:{" "}
                   {draft.document_ids.map((d) => (
-                    <Link key={d} to={`/doc/${d}`}>
+                    <Link key={d} to={`/app/doc/${d}`}>
                       {d}{" "}
                     </Link>
                   ))}
                   {draft.zip_paths.map((p) => (
-                    <Link key={p} to={`/zip/${p}`}>
+                    <Link key={p} to={`/app/zip/${p}`}>
                       {p}{" "}
                     </Link>
                   ))}
@@ -61,7 +61,7 @@ export function Accusations() {
             <ul>
               {drafts.map((d) => (
                 <li key={d.draft_id}>
-                  <Link to={`/accuse/${d.draft_id}`}>{d.name}</Link> · {d.status}
+                  <Link to={`/app/accuse/${d.draft_id}`}>{d.name}</Link> · {d.status}
                 </li>
               ))}
             </ul>

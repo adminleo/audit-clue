@@ -46,7 +46,7 @@ export function DocumentViewer() {
             <p>
               Entries:{" "}
               {document.tx_ids.map((t) => (
-                <Link key={t} to={`/entry/${t}`}>
+                <Link key={t} to={`/app/entry/${t}`}>
                   {t}{" "}
                 </Link>
               ))}

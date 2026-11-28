@@ -18,7 +18,7 @@ export function EntriesTable({ entries, personId }: { entries: LedgerEntry[]; pe
         {entries.map((e) => (
           <tr key={e.tx_id}>
             <td>
-              <Link to={`/entry/${e.tx_id}`}>{e.tx_id}</Link>
+              <Link to={`/app/entry/${e.tx_id}`}>{e.tx_id}</Link>
             </td>
             <td>{e.posting_date}</td>
             <td>{e.source}</td>
