@@ -397,7 +397,7 @@ export function SyntheticScores({ scores }: { scores: readonly SyntheticEvaluati
   return (
     <Section
       title="Synthetic evaluations"
-      note="Re-scan & update reruns every published company on its fixed seed. Open a company to see its findings."
+      note="Re-scan & update reruns the current investigation and all six synthetic companies. Open a company to see its findings."
     >
       {scores.length === 0 ? (
         <p className="text-sm text-muted">No synthetic companies have been scored on this server yet.</p>

@@ -11,5 +11,5 @@ From **Requests**, choose **Plan a request by ledger entry** to see the next que
 Run `bun run dev`, sign in as an admin, and open `/admin` directly.
 **Refresh** reads the latest evaluation and can retry a failed load.
 **Re-scan & update** reruns the local investigation and all six published synthetic companies. The synthetic results table links to each company's findings and shows when its evaluation finished.
-On **Analyst**, select **Practice** to compare the current proof findings with the verified local reference, or select a seeded company and use **Evaluate again** to score the same dataset with the running investigator.
+On **Analyst**, select **Practice** to compare the current proof findings with the verified local reference, or select a seeded company to inspect its latest score and supporting evidence.
 Run `bun test apps/web/src/admin/Evaluation.test.tsx` to check that the Admin route renders on a direct visit.
