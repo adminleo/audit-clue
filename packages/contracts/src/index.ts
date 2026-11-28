@@ -70,6 +70,8 @@ export const CandidateTx = z.object({
   tx_id: TxId,
   reason: z.string(),
   expected_value: unit(),
+  /** Its documents name who acted (a scheme-first lead's attributing entry): requested before anything else. */
+  names_actor: z.boolean().default(false),
 });
 
 export const Neighbour = z.object({

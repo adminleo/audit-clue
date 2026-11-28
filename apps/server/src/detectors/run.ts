@@ -89,8 +89,15 @@ export function mergeLeads(leads: Lead[]): Lead[] {
         const reason = shared
           ? `${c.reason} (also a candidate for ${shared} other lead${shared > 1 ? "s" : ""})`
           : c.reason;
-        if ((best.get(c.tx_id)?.expected_value ?? -1) < ev)
-          best.set(c.tx_id, { tx_id: c.tx_id, reason, expected_value: ev });
+        const prev = best.get(c.tx_id);
+        const namesActor = c.names_actor || !!prev?.names_actor;
+        if ((prev?.expected_value ?? -1) < ev || namesActor !== !!prev?.names_actor)
+          best.set(c.tx_id, {
+            tx_id: c.tx_id,
+            reason,
+            expected_value: Math.max(ev, prev?.expected_value ?? 0),
+            names_actor: namesActor,
+          });
       }
       const byDetector = new Map<string, number>();
       for (const l of group) {
@@ -103,7 +110,10 @@ export function mergeLeads(leads: Lead[]): Lead[] {
         hypothesis: [...new Set(ranked.map((l) => l.hypothesis))].join(" · "),
         signals: group.flatMap((l) => l.signals),
         suspicion_score: round3(1 - [...byDetector.values()].reduce((p, s) => p * (1 - s), 1)),
-        candidate_tx: [...best.values()].sort((a, b) => b.expected_value - a.expected_value).slice(0, 3),
+        // Entries whose documents name who acted come first, then by expected value.
+        candidate_tx: [...best.values()]
+          .sort((a, b) => Number(b.names_actor) - Number(a.names_actor) || b.expected_value - a.expected_value)
+          .slice(0, 3),
         neighbours: [...neighbours.values()],
       });
     })
@@ -148,7 +158,8 @@ export async function runAllDetectors(
     }
     const pmiHits = computePairPMI(pairs, "preparer_approver", { minHighRiskCount: 2 }).filter((p) => p.pmi > 1.5);
     for (const hit of pmiHits.slice(0, 3)) {
-      const score = round3(Math.min(1, 0.5 + hit.pmi * 0.08));
+      // A pair seen together unusually often is pattern-free, like the anomaly model: it adds weight, never leads.
+      const score = round3(Math.min(0.5, 0.25 + hit.pmi * 0.04));
       const summary = `High-risk pair with ${hit.rightId}: PMI=${hit.pmi}, lift=${hit.lift}× (${hit.highRiskCount} risky vs ${hit.normalCount} normal)`;
       leads.push(
         Lead.parse({

@@ -186,6 +186,7 @@ export function schemeFirstLeads(leads: Lead[], free: FreeRecords): Lead[] {
         tx_id,
         reason: `Request the payment: its documents (${scheme.names}) name who acted`,
         expected_value: 0.95,
+        names_actor: true,
       }));
     return {
       ...lead,
