@@ -8,6 +8,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { z } from "zod";
 import { WbCaseFile, WbProgress, type WbSourceRef, WbTest } from "@audit-clue/contracts";
 import { useWb } from "./data.tsx";
+import { type StepKind, StepExplanation, StepInfo } from "./explain.tsx";
 import { RelatedReviews } from "../pages/ExpenseReviews.tsx";
 import { n, usd } from "./format.ts";
 import { Btn, SourceChip, STATE_LABEL, STRENGTH_LABEL, Working } from "./ui.tsx";
@@ -36,7 +37,15 @@ function rememberReplayed(caseId: string) {
   }
 }
 
-type Step = { title: string; body: ReactNode; source?: WbSourceRef | null; tone?: "flag" | "clear" | "open" };
+type Step = {
+  title: string;
+  body: ReactNode;
+  source?: WbSourceRef | null;
+  tone?: "flag" | "clear" | "open";
+  /** What kind of step (its plain meaning) and the step in words (what Gemini is asked about). */
+  kind: StepKind;
+  text: string;
+};
 
 const EXPLANATION: Record<string, { word: string; tone: Step["tone"] }> = {
   unlikely: { word: "Ruled out", tone: "flag" },
@@ -52,6 +61,15 @@ export function AuditReplay({ caseId }: { caseId: string }) {
   // A case already replayed this session opens at the end (shown = Infinity), as if "Skip to the end" was pressed.
   const [shown, setShown] = useState(() => (replayedCases().includes(caseId) ? Infinity : 1));
   const [run, setRun] = useState(0);
+  // Steps whose explanation is open (the info button beside each title).
+  const [info, setInfo] = useState<Set<number>>(new Set());
+  const toggleInfo = (i: number) =>
+    setInfo((open) => {
+      const next = new Set(open);
+      if (next.has(i)) next.delete(i);
+      else next.add(i);
+      return next;
+    });
 
   const steps: Step[] = [];
   if (f) {
@@ -60,6 +78,8 @@ export function AuditReplay({ caseId }: { caseId: string }) {
       (t) => t.unexplained > 0 && t.status !== "dismissed" && t.people.some((x) => x.person_id === f.card.person_id),
     );
     steps.push({
+      kind: "scan",
+      text: p ? `${p.ledger_lines} ledger lines and ${p.record_files} record files read, no requests used.` : "",
       title: "Scanned the books",
       body: p ? (
         <>
@@ -71,6 +91,8 @@ export function AuditReplay({ caseId }: { caseId: string }) {
       ),
     });
     steps.push({
+      kind: "signs",
+      text: flags.length ? flags.map((t) => t.title).join("; ") : f.card.reason,
       title: `${flags.length || "No"} warning sign${flags.length === 1 ? "" : "s"} pointed at ${f.card.name}`,
       tone: "flag",
       body: flags.length ? (
@@ -86,18 +108,22 @@ export function AuditReplay({ caseId }: { caseId: string }) {
         f.card.reason
       ),
     });
-    const q = (label: string, x: WbCaseFile["could"]) =>
+    const q = (label: string, x: WbCaseFile["could"], kind: StepKind) =>
       steps.push({
+        kind,
+        text: x.finding ?? "Nothing found.",
         title: label,
         body: x.finding ?? "Nothing found.",
         source: x.source,
         tone: x.finding ? "flag" : "open",
       });
-    q("Could they do it?", f.could);
-    q("Did they do it?", f.did);
-    q("Did they gain from it?", f.gain);
+    q("Could they do it?", f.could, "could");
+    q("Did they do it?", f.did, "did");
+    q("Did they gain from it?", f.gain, "gain");
     for (const e of f.explanations)
       steps.push({
+        kind: "explanation",
+        text: e.reason,
         title: `${EXPLANATION[e.status]?.word ?? e.status}: ${e.question}`,
         body: e.reason,
         source: e.source,
@@ -105,6 +131,8 @@ export function AuditReplay({ caseId }: { caseId: string }) {
       });
     if (f.done.length)
       steps.push({
+        kind: "checked",
+        text: f.done.map((d) => d.text).join("; "),
         title: "Checked for you",
         body: (
           <ul className="mt-1 list-disc space-y-0.5 pl-4">
@@ -115,6 +143,8 @@ export function AuditReplay({ caseId }: { caseId: string }) {
         ),
       });
     steps.push({
+      kind: "stands",
+      text: `${STATE_LABEL[f.card.state]}, ${STRENGTH_LABEL[f.card.strength].toLowerCase()}, ${usd(f.card.amount)} at stake.`,
       title: "Where it stands",
       body: (
         <>
@@ -186,9 +216,20 @@ export function AuditReplay({ caseId }: { caseId: string }) {
                       : "bg-ink-2"
               } ${i === shown - 1 && !done ? "wb-pulse" : ""}`}
             />
-            <p className="text-[14px] font-semibold">{s.title}</p>
+            <p className="flex items-center text-[14px] font-semibold">
+              <span>{s.title}</span>
+              <StepInfo open={info.has(i)} onToggle={() => toggleInfo(i)} title={s.title} />
+            </p>
             <div className="mt-0.5 text-[14px] leading-relaxed text-ink-2">{s.body}</div>
             {s.source && <SourceChip source={s.source} className="mt-1.5" />}
+            {info.has(i) && f && (
+              <StepExplanation
+                kind={s.kind}
+                cacheKey={`${caseId}:${s.title}`}
+                personId={f.card.person_id}
+                question={`In two or three short sentences for an auditor: what does this step of the audit show about ${f.card.name}, and why does it matter? Step: "${s.title}". Finding: "${s.text}". Cite the ledger entries or documents behind it.`}
+              />
+            )}
           </li>
         ))}
       </ol>

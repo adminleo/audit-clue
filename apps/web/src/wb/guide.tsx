@@ -10,7 +10,7 @@ import { useDrawer } from "./drawer.tsx";
 import { usd } from "./format.ts";
 import { Btn, SourceChip, STATE_LABEL, STRENGTH_LABEL } from "./ui.tsx";
 
-const AskSource = z.union([
+export const AskSource = z.union([
   z.object({ tx_id: z.string() }),
   z.object({ document_id: z.string(), quote: z.string() }),
   z.object({ zip_path: z.string() }),
