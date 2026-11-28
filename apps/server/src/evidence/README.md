@@ -45,3 +45,18 @@ docker run --rm -p 5001:5001 ghcr.io/docling-project/docling-serve-cpu:latest
 ```
 
 Delete the cache folder after changing the request options (`do_ocr`, `to_formats`); mapping changes need no flush.
+
+## Docling sidecar (#6, Julius Stoerk)
+
+`docling.ts` is the client for the Python sidecar in [services/docling](../../../../services/docling/README.md), an alternative to `docling-serve` that runs locally without Docker.
+
+### How to run the sidecar
+
+```bash
+# 1. Start the local Docling sidecar (see services/docling/README.md)
+DOCLING_PORT=8788 services/docling/.venv/bin/python services/docling/server.py
+# 2. Point the server at it (optional — defaults to http://127.0.0.1:8788)
+export DOCLING_URL=http://127.0.0.1:8788
+# 3. Run unit tests (spends 0 PBC units, no live API or sidecar required)
+bun test apps/server/src/evidence/docling.test.ts
+```
