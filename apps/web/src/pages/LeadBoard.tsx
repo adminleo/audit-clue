@@ -7,6 +7,13 @@ import { PATTERNS } from "../patterns.ts";
 
 const Leads = z.array(Lead);
 
+const STATUS_TONE: Record<string, string> = {
+  open: "text-muted",
+  suspect: "text-refutes",
+  proven: "text-final",
+  cleared: "text-supports",
+};
+
 function Score({ v }: { v: number }) {
   return (
     <div className="flex items-center gap-2.5">
@@ -71,6 +78,8 @@ export function LeadBoard() {
               <th>Signal</th>
               <th>Peers with it</th>
               <th>Score</th>
+              <th>Status</th>
+              <th className="text-right">Evidence</th>
             </tr>
           </thead>
           <tbody>
@@ -91,6 +100,13 @@ export function LeadBoard() {
                   <td>
                     <Score v={l.suspicion_score} />
                   </td>
+                  <td>
+                    <span className={`inline-flex items-center gap-1.5 text-[13px] ${STATUS_TONE[l.status]}`}>
+                      <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                      {l.status}
+                    </span>
+                  </td>
+                  <td className="num text-right text-[13px] text-ink-2">{l.evidence_ids.length}</td>
                 </tr>
               );
             })}
