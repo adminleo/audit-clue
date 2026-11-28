@@ -79,6 +79,9 @@ export function Landing() {
             <a href="#graph" className="text-muted hover:text-ink">
               Evidence graph
             </a>
+            <Link to="/signup" className="text-muted hover:text-ink">
+              Request access
+            </Link>
             <Link to="/login" className="rounded-lg bg-ink px-3.5 py-1.5 font-medium text-white hover:bg-ink-2">
               Log in
             </Link>
