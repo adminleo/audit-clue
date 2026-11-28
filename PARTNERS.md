@@ -31,7 +31,7 @@ Hackathon minimum of 4 partner technologies: Gemini, ClickHouse, Vonage, Aikido.
 
 ## Vonage — design
 
-- Vonage Verify API (SMS/voice/WhatsApp fallback chain). Keys `VONAGE_API_KEY`, `VONAGE_API_SECRET` (or application ID + private key path) in `.env`; approver phone numbers in `.env` as `APPROVER_PHONES=name:+49...`, never in the repo.
+- Vonage Verify API (SMS/voice/WhatsApp fallback chain). Official Vonage Node SDK (`@vonage/verify2`): application ID + private key path in `.env` (`VONAGE_APPLICATION_ID`, `VONAGE_PRIVATE_KEY_PATH`); approver phone numbers in `.env` as `APPROVER_PHONES=name:+49...`, never in the repo.
 - Flow: login (password) → session. `POST /api/drafts/{id}/approve` with `Freigeben` starts a Verify request bound to that draft_id → `POST /api/drafts/{id}/verify {code}` → `approved`. `send` refuses any draft without a verified second factor less than 10 minutes old.
 - Practice uses the same flow (that's our 2FA demo); Final adds the second confirm.
 
