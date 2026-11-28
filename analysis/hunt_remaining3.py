@@ -473,7 +473,7 @@ def main() -> None:
     p(piv[cols].to_string())
 
     # =========================================================================
-    # 8. CHECK ALL 12 DUPLICATE-SUFFIX SUPPLIERS & WHO WAS IN CALLUM'S SCHEME
+    # 8. CHECK ALL 12 DUPLICATE-SUFFIX SUPPLIERS & WHO WAS IN <person>'S SCHEME
     # =========================================================================
     p("\n================ 8. ALL NORMALIZED DUPLICATE-SUFFIX INVOICES DETAIL ================")
     def norm_inv(s: str) -> str:

@@ -5,7 +5,7 @@ Final zero-unit forensic checks before surgical PBC requests:
   3. Stock count adjustment direction (Inventory Debit = surplus vs Credit = shortage) by Site & Quarter
   4. Fast-pay AP suppliers & Kilview price drift & AP duplicate-suffix non-voided list
   5. General wire payees by (Preparer, Approver, Self-Approved)
-  6. Relocation allowances & Petra A. Radmore wage jump
+  6. Relocation allowances & <person> wage jump
 """
 
 import io
@@ -148,26 +148,26 @@ sup_set = set(suppliers["Name"].astype(str))
 gw = non_open[(non_open["Source"] == "General") & (non_open["Memo"].str.contains("Wire payment", case=False, na=False)) & (non_open["Debit"] > 0)].copy()
 gw["PayeeFull"] = gw["Memo"].str.replace(r"^Wire payment\s*-\s*", "", regex=True)
 gw["InSupList"] = gw["PayeeFull"].apply(lambda x: any(s in x for s in sup_set))
-non_sup_gw = gw[(~gw["InSupList"]) & (~gw["PayeeFull"].str.contains("Federal Tax|State Department|Zimvard Insurance", case=False))].copy()
+non_sup_gw = gw[(~gw["InSupList"]) & (~gw["PayeeFull"].str.contains("Federal Tax|State Department|<counterparty>", case=False))].copy()
 print(f"Non-supplier, non-tax, non-insurance General wires: {len(non_sup_gw)} entries, ${non_sup_gw['Debit'].sum():,.2f}")
 print("By (Preparer, Approver):")
 print(non_sup_gw.groupby(["Preparer", "Approver"]).agg(cnt=("Entry number", "count"), tot=("Debit", "sum"), payees=("PayeeFull", "nunique")))
 
 # 6. RELOCATION ALLOWANCES & PETRA RADMORE WAGE JUMP
 print("\n================ 6. RELOCATION ALLOWANCES & PETRA RADMORE ================")
-for kw in ["relocation", "682269"]:
+for kw in ["relocation", "<employee-no>"]:
     sub = non_open[non_open["Memo"].str.contains(kw, case=False, na=False) & (non_open["Debit"] > 0)]
     print(f"--- Keyword: {kw} ({len(sub)} lines) ---")
     for _, r in sub.head(15).iterrows():
         print(f"  {r['Entry number']} {r['Posting date']} {r['Source']:12s} {r['Acc']:32s} ${r['Debit']:10,.2f} | {r['Memo']} | Prep:{r['Preparer']} Appr:{r['Approver']}")
 
-# Check who Anton E. Stanmore, Quinn D. Halworth, Robin C. Greenmore are in staff directory
-for nm in ["Anton E. Stanmore", "Quinn D. Halworth", "Robin C. Greenmore"]:
+# Check who <person>, <person>, <person> are in staff directory
+for nm in ["<person>", "<person>", "<person>"]:
     m = staff[staff["Name"] == nm]
     print("STAFF:", nm, "->", m.to_dict("records"))
 
 # 7. FAST-PAID SUPPLIERS: CHECK WHICH SUPPLIER HAS PAYMENT TERMS != ACTUAL LAG
-# Look at Belley Seals Co vs Junbar Optics LLC vs Zimgate Bearings LLC vs Pellwell Fasteners Ltd vs Corbridge Actuators Co
+# Look at <counterparty> vs <counterparty> vs <counterparty> vs <counterparty> vs <counterparty>
 print("\n================ 7. AP FAST-PAID SUPPLIERS: INDIVIDUAL FAST ENTRIES ================")
 ap_inv_m = pd.merge(
     ap_inv[["Entry number", "Date", "Sup", "Ref", "Credit", "Preparer", "Approver"]],
@@ -177,9 +177,9 @@ ap_inv_m = pd.merge(
 )
 ap_inv_m["Lag"] = (ap_inv_m["Date_pay"] - ap_inv_m["Date_inv"]).dt.days
 # Check suppliers with median lag <= 8d — how many entries have lag <= 8d and what are their AP counts?
-for sup in ["Belley Seals Co", "Quorport Consulting Inc", "Ostiton Seals Inc", "Zimside Seals LLC",
-            "Holcliff Radiation Electronics LLC", "Terniton Alloys Ltd", "Kelmere Radiation Electronics Co",
-            "Havway Optics Ltd", "Kilside Facilities Co", "Pellwell Fasteners Ltd", "Kilview Radiation Electronics Co"]:
+for sup in ["<counterparty>", "<counterparty>", "<counterparty>", "<counterparty>",
+            "<counterparty>", "<counterparty>", "<counterparty>",
+            "<counterparty>", "<counterparty>", "<counterparty>", "<counterparty>"]:
     g = ap_inv_m[ap_inv_m["Sup"] == sup].sort_values("Date_inv")
     if len(g) > 0:
         print(f"  {sup:38s} | n={len(g):3d} | tot=${g['Credit'].sum():11,.2f} | lag min/med/max={g['Lag'].min()}/{g['Lag'].median():.0f}/{g['Lag'].max()} | first={g['Entry number_inv'].iloc[0]} last={g['Entry number_inv'].iloc[-1]}")

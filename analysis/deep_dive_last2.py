@@ -1,7 +1,7 @@
 """
 Deep-dive zero-unit check on EVERY remaining high-signal area for Culprits #5 and #6:
 1. Read ALL meeting_minutes (16), board_resolutions (2), covenant_certificates (8), loan_agreements (2), lease_agreements (5), item_master, opening_items from records.zip!
-2. Inspect ALL General Journal wires with cnt == 1 OR unusual memos ("service fee", etc.) & check ALL Cyrus C. Halworth / Kofi D. Mercombe / Jordan / Mateo unusual entries!
+2. Inspect ALL General Journal wires with cnt == 1 OR unusual memos ("service fee", etc.) & check ALL <person> / <person> / Jordan / Mateo unusual entries!
 3. Check EVERY AP supplier for:
    - Unmatched Cash Disbursements (paid without AP invoice, or paid > AP invoice, or multiple Cash Disbursements per AP invoice!)
    - Exact invoice-number anomalies (missing/altered/short/sequential patterns across ALL 264 suppliers)
