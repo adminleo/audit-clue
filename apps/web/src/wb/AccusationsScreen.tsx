@@ -7,6 +7,7 @@ import { Link, useParams } from "react-router";
 import { z } from "zod";
 import { AccusationDraft } from "@audit-clue/contracts";
 import { DraftCheck } from "../components/DraftCheck.tsx";
+import { RelatedReviews } from "../pages/ExpenseReviews.tsx";
 import { ReleaseGate } from "../components/ReleaseGate.tsx";
 import { useWb } from "./data.tsx";
 import { n } from "./format.ts";
@@ -150,12 +151,9 @@ export function AccusationScreen() {
             </section>
           )}
 
-          {/* Validate the payload and see what the documents prove on their own before the release gate (#20, #26). */}
-          <section className="mt-6">
-            <DraftCheck key={draft.draft_id} draft={draft} />
-          </section>
-
-          <ReleaseGate draft={draft} />
+          <RelatedReviews draftId={draft.draft_id} />
+          <DraftCheck key={draft.draft_id} draft={draft} />
+          <ReleaseGate key={draft.draft_id + "-release"} draft={draft} />
         </>
       )}
     </div>

@@ -3,7 +3,6 @@ import { z } from "zod";
 import { ExpenseReview } from "@audit-clue/contracts";
 import { useApi } from "../api.ts";
 import { DraftCheck } from "../components/DraftCheck.tsx";
-import { SourceChip } from "../wb/ui.tsx";
 import { Async } from "../Layout.tsx";
 
 const Reviews = z.array(ExpenseReview);
@@ -46,7 +45,9 @@ function SourceCard({ title, amount, id }: { title: string; amount: string; id: 
           <p className="text-[13px] text-muted">{title}</p>
           <strong className="num text-[22px]">{amount}</strong>
         </div>
-        <SourceChip source={{ source_id: `doc:${id}`, label: "Open original" }} />
+        <Link className="text-[13px]" to={`/app/doc/${encodeURIComponent(id)}`}>
+          Open original →
+        </Link>
       </div>
       <iframe
         sandbox=""
@@ -65,7 +66,9 @@ function CaseDetail({ review: r }: { review: Review }) {
         ← Evidence reviews
       </Link>
       <h1 className="mt-3">Expense claim {r.claim_number}</h1>
-      <SourceChip source={{ source_id: `tx:${r.tx_id}`, label: r.tx_id }} />
+      <Link className="num text-[13px]" to={`/app/entry/${r.tx_id}`}>
+        {r.tx_id}
+      </Link>
       <div className="mt-5 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-line bg-panel p-5">
         <div>
           <p className="text-muted">Claim less receipt</p>
@@ -75,14 +78,14 @@ function CaseDetail({ review: r }: { review: Review }) {
           <div>
             <dt className="text-[12px] text-muted">Claimant</dt>
             <dd>
-              <Link to={`/app/cases/c-${r.claimant.person_id}`}>{r.claimant.name}</Link>
+              <Link to={`/app/person/${r.claimant.person_id}`}>{r.claimant.name}</Link>
             </dd>
           </div>
           <div>
             <dt className="text-[12px] text-muted">Approved by</dt>
             <dd>
               {r.approver.person_id ? (
-                <Link to={`/app/cases/c-${r.approver.person_id}`}>{r.approver.name}</Link>
+                <Link to={`/app/person/${r.approver.person_id}`}>{r.approver.name}</Link>
               ) : (
                 r.approver.name
               )}
@@ -162,7 +165,7 @@ export function ExpenseReviews() {
               </div>
             ) : (
               <p className="mt-5 rounded-lg border border-line bg-panel p-4">
-                No comparable claim and receipt pairs are available. <Link to="/app/requests">Open requests</Link>
+                No comparable claim and receipt pairs are available. <Link to="/app/planner">Open request planner</Link>
               </p>
             )}
           </>

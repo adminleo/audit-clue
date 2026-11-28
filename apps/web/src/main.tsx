@@ -6,8 +6,13 @@ import { AdminRecords } from "./admin/AdminRecords.tsx";
 import { FigureDetail } from "./admin/FigureDetail.tsx";
 import { FiguresPage } from "./admin/FiguresPage.tsx";
 import { Layout } from "./Layout.tsx";
-import { PreviewProvider } from "./components/PreviewRevision.tsx";
+import { DocumentViewer } from "./pages/DocumentViewer.tsx";
+import { Entry } from "./pages/Entry.tsx";
 import { ExpenseReviews } from "./pages/ExpenseReviews.tsx";
+import { LeadBoard } from "./pages/LeadBoard.tsx";
+import { PersonCaseFile } from "./pages/PersonCaseFile.tsx";
+import { Planner } from "./pages/Planner.tsx";
+import { PreviewProvider } from "./components/PreviewRevision.tsx";
 import { GraphExplorer } from "./pages/GraphExplorer.tsx";
 import { Landing } from "./pages/Landing.tsx";
 import { Legal } from "./pages/Legal.tsx";
@@ -52,11 +57,38 @@ createRoot(document.getElementById("root")!).render(
           <Route path="rules/*" element={<RulesScreen />} />
           <Route path="tests" element={<TestsScreen />} />
           <Route path="cases/:caseId?" element={<CasesScreen />} />
-          <Route path="chat" element={<ChatScreen />} />
-          <Route path="requests" element={<RequestsScreen />} />
-          <Route path="requests/sent/:key" element={<RequestsScreen />} />
-          <Route path="report" element={<ReportScreen />} />
-          <Route path="report/accusations/:draftId" element={<AccusationScreen />} />
+          <Route
+            path="leads"
+            element={
+              <Page>
+                <LeadBoard />
+              </Page>
+            }
+          />
+          <Route
+            path="person/:personId"
+            element={
+              <Page>
+                <PersonCaseFile />
+              </Page>
+            }
+          />
+          <Route
+            path="entry/:txId"
+            element={
+              <Page>
+                <Entry />
+              </Page>
+            }
+          />
+          <Route
+            path="doc/:documentId"
+            element={
+              <Page>
+                <DocumentViewer />
+              </Page>
+            }
+          />
           <Route
             path="reviews/:txId?"
             element={
@@ -65,6 +97,21 @@ createRoot(document.getElementById("root")!).render(
               </Page>
             }
           />
+          <Route
+            path="planner"
+            element={
+              <Page>
+                <Planner />
+              </Page>
+            }
+          />
+          <Route path="accuse" element={<Navigate to="/app/report" replace />} />
+          <Route path="accuse/:draftId" element={<AccusationScreen />} />
+          <Route path="chat" element={<ChatScreen />} />
+          <Route path="requests" element={<RequestsScreen />} />
+          <Route path="requests/sent/:key" element={<RequestsScreen />} />
+          <Route path="report" element={<ReportScreen />} />
+          <Route path="report/accusations/:draftId" element={<AccusationScreen />} />
           <Route
             path="graph"
             element={

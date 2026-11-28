@@ -2,6 +2,7 @@
  * Cases: an overview of every case (↑ ↓, Enter), and one page per case with breadcrumbs, back, previous and next,
  * the case file and its evidence docked next to it (← → move between cases, Backspace goes back).
  */
+import { RelatedReviews } from "../pages/ExpenseReviews.tsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { z } from "zod";
@@ -527,6 +528,7 @@ function CaseFileView({ caseId, story, onStory }: { caseId: string; story: boole
             {!c.decided && <span className="text-faint"> · placed by the AI</span>}
           </p>
           <FoundBy ids={file.tests} />
+          <RelatedReviews personId={c.person_id} />
         </div>
         <div className="flex shrink-0 flex-col items-start gap-2 sm:items-end">
           <div className="flex gap-1.5">

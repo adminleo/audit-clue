@@ -71,11 +71,9 @@ function makeContext(espresso: EspressoClient, preview?: PreviewRuntime) {
       ctx = (async () => {
         const db = preview?.db ?? (await openDb(cfg));
         try {
-          if (!preview) {
-            await ingest(cfg, db);
-            await ensureDetectorLeads(cfg, db);
-            await ensureGraph(db, cfg.dataset);
-          }
+          if (!preview) await ingest(cfg, db);
+          await ensureDetectorLeads(cfg, db);
+          if (!preview) await ensureGraph(db, cfg.dataset);
           return { cfg, db, pbc: new PbcClient(cfg), store: new Store(cfg), figures: new FigureStore(cfg, espresso) };
         } catch (error) {
           if (!preview) db.close();
