@@ -39,6 +39,10 @@ export class HiddenOracle implements BenchmarkOracle {
     this.#revealDir = mkdtempSync(join(tmpdir(), "audit-clue-bench-"));
   }
 
+  get documentRoot(): string {
+    return this.#revealDir;
+  }
+
   request(txId: string, reason: string, leadId: string | null = null): OracleRequestResult {
     const existing = this.#revealed.get(txId);
     if (existing) {
@@ -111,6 +115,7 @@ type CachedPbcPayload = {
  * Never performs network requests and never spends live units.
  */
 export class PracticeCacheOracle implements BenchmarkOracle {
+  readonly documentRoot: string;
   readonly #txIndex: Map<string, DocRef[]>;
   readonly #requested = new Set<string>();
   readonly #log: OracleRequestRecord[] = [];
@@ -120,6 +125,7 @@ export class PracticeCacheOracle implements BenchmarkOracle {
     const root = resolve(cacheDir);
     const txDir = existsSync(join(root, "tx")) ? join(root, "tx") : join(root, "pbc");
     const docsDir = join(root, "docs");
+    this.documentRoot = docsDir;
     this.#txIndex = new Map();
 
     if (!existsSync(txDir)) return;

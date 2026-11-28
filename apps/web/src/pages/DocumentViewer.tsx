@@ -3,6 +3,7 @@ import { z } from "zod";
 import { Document, EvidenceItem } from "@audit-clue/contracts";
 import { useApi } from "../api.ts";
 import { Async } from "../Layout.tsx";
+import { PdfViewer } from "../pdf/PdfViewer.tsx";
 
 const DocumentResponse = z.object({ document: Document, evidence: z.array(EvidenceItem) });
 
@@ -39,12 +40,21 @@ export function DocumentViewer() {
     <Async state={state}>
       {({ document, evidence }) => (
         <div className="grid gap-5 lg:grid-cols-2">
-          <iframe
-            sandbox=""
-            className="h-[70vh] w-full rounded-lg border border-line"
-            title={document.filename}
-            src={`/api/documents/${document.document_id}/raw`}
-          />
+          {document.content_type === "application/pdf" ? (
+            <PdfViewer
+              url={`/api/documents/${encodeURIComponent(document.document_id)}/raw`}
+              name={document.filename}
+              highlights={evidence.map((item) => item.quote)}
+              className="h-[70vh]"
+            />
+          ) : (
+            <iframe
+              sandbox=""
+              className="h-[70vh] w-full rounded-lg border border-line"
+              title={document.filename}
+              src={`/api/documents/${encodeURIComponent(document.document_id)}/raw`}
+            />
+          )}
           <div>
             <h1>{document.filename}</h1>
             <p>
