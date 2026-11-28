@@ -495,7 +495,7 @@ export async function resolveSource(a: Analysis, id: string): Promise<WbSourceVi
         source_id: id,
         title: "Source · Ledger",
         scope: `${arg} · ${lines[0]!.day} · ${lines[0]!.memo}`,
-        rows: lineRows(lines),
+        rows: lineRows(lines, () => false, lines.length, true),
         computed: { rule: "Every line of the entry.", query: `SELECT * FROM ledger WHERE tx_id = '${arg}'` },
       });
     }

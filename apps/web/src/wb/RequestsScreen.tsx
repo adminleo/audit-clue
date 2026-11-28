@@ -559,7 +559,10 @@ function ReturnedView({ requestKey }: { requestKey: string }) {
             </h2>
             <div className="mt-3">
               {total === 0 ? (
-                <Empty>Nothing from these documents has been matched against the ledger yet.</Empty>
+                <Empty>
+                  No fields read from these documents yet. They are read when a live request returns; until then,
+                  compare the document with the ledger lines above.
+                </Empty>
               ) : (
                 <>
                   <div className="mb-3 min-h-5">

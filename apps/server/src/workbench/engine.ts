@@ -24,6 +24,7 @@ import {
 import type { Config } from "../config.ts";
 import type { Db } from "../db.ts";
 import { parseFile } from "../evidence/parse/index.ts";
+import { readReceived } from "../evidence/index.ts";
 import type { PbcClient } from "../pbc/client.ts";
 import type { Store } from "../store.ts";
 import { analyse, type Analysis } from "./analysis.ts";
@@ -462,6 +463,11 @@ export class Workbench {
       { target: { kind: "suggestion", id: suggestionId }, action: "send", reason: s.purpose, value: entry.mode },
       actor,
     );
+    // Read what came back so the returned view shows its checks; the units are spent either way.
+    if (entry.mode === "live")
+      await readReceived(this.cfg, this.db, this.pbc, { download: true }).catch((err) =>
+        console.warn(`[wb] reading returned documents failed: ${err instanceof Error ? err.message : err}`),
+      );
     return this.sentList()[0]!;
   }
 
