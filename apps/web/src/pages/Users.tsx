@@ -1,5 +1,14 @@
 import { type FormEvent, useState } from "react";
-import { AuthEventsResponse, type Role, type User, UserResponse, UsersResponse } from "@audit-clue/contracts";
+import { browserSupportsWebAuthn, startRegistration } from "@simplewebauthn/browser";
+import {
+  AuthEventsResponse,
+  PasskeysResponse,
+  type Role,
+  type User,
+  UserResponse,
+  UsersResponse,
+  WebauthnOptions,
+} from "@audit-clue/contracts";
 import { api, useApi } from "../api.ts";
 import { useSession } from "../session.tsx";
 
@@ -19,6 +28,90 @@ const send = (method: string, body: unknown): RequestInit => ({
 
 export function Users() {
   const { user: me } = useSession();
+  return (
+    <div className="space-y-10">
+      <MyPasskeys />
+      {me.role === "admin" && <UserAdmin me={me} />}
+    </div>
+  );
+}
+
+/** The logged-in user's passkeys: add one on this device, remove old ones. */
+function MyPasskeys() {
+  const keys = useApi("/api/auth/passkeys", PasskeysResponse);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const supported = browserSupportsWebAuthn();
+
+  async function add() {
+    setBusy(true);
+    setError(null);
+    try {
+      const { ticket, options } = await api("/api/auth/passkey/register/options", WebauthnOptions, send("POST", {}));
+      const response = await startRegistration({ optionsJSON: options as never });
+      await api("/api/auth/passkey/register", PasskeysResponse, send("POST", { ticket, response }));
+      keys.reload();
+    } catch (err) {
+      const e = err as Error;
+      setError(e.name === "NotAllowedError" ? "Passkey cancelled." : e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove(id: string) {
+    setError(null);
+    try {
+      await api(`/api/auth/passkeys/${encodeURIComponent(id)}`, PasskeysResponse, { method: "DELETE" });
+      keys.reload();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  const list = keys.data?.passkeys ?? [];
+  return (
+    <div>
+      <h1 className="text-[26px] font-semibold tracking-[-0.025em]">Your passkeys</h1>
+      <p className="mt-1 max-w-2xl text-[14px] text-muted">
+        A passkey logs you in with Touch ID, Face ID or your device PIN, no password. Once you add one, your password no
+        longer works for login. Releasing an accusation always needs the confirmation on your phone as well.
+      </p>
+      {(error || keys.error) && (
+        <p role="alert" className="mt-3 text-[14px] text-refutes">
+          {error ?? keys.error}
+        </p>
+      )}
+      <ul className="m-0 mt-4 max-w-2xl list-none divide-y divide-line rounded-xl border border-line bg-panel p-0 text-[14px]">
+        {!list.length && <li className="px-4 py-3 text-muted">No passkey yet.</li>}
+        {list.map((k) => (
+          <li key={k.credential_id} className="flex items-center gap-4 px-4 py-2.5">
+            <span className="font-medium">Passkey</span>
+            <span className="num text-[12px] text-muted">added {k.created_at.slice(0, 16).replace("T", " ")}</span>
+            <span className="num text-[12px] text-muted">
+              {k.last_used_at ? `last used ${k.last_used_at.slice(0, 16).replace("T", " ")}` : "not used yet"}
+            </span>
+            <button
+              onClick={() => void remove(k.credential_id)}
+              className="ml-auto bg-transparent p-0 text-[13px] font-normal text-muted hover:text-ink"
+            >
+              Remove
+            </button>
+          </li>
+        ))}
+      </ul>
+      {supported ? (
+        <button disabled={busy} onClick={() => void add()} className="mt-4">
+          {busy ? "Waiting for your device…" : "Add passkey"}
+        </button>
+      ) : (
+        <p className="mt-4 text-[13px] text-muted">This browser does not support passkeys.</p>
+      )}
+    </div>
+  );
+}
+
+function UserAdmin({ me }: { me: User }) {
   const users = useApi("/api/admin/users", UsersResponse);
   const events = useApi("/api/admin/events", AuthEventsResponse);
   const [form, setForm] = useState(EMPTY);
@@ -26,7 +119,6 @@ export function Users() {
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  if (me.role !== "admin") return <p className="text-[14px] text-muted">Admins only.</p>;
   const reload = () => {
     users.reload();
     events.reload();
@@ -64,8 +156,10 @@ export function Users() {
   return (
     <div className="space-y-10">
       <div>
-        <h1 className="text-[26px] font-semibold tracking-[-0.025em]">Users</h1>
-        <p className="mt-1 text-[14px] text-muted">Everyone logs in with a password and a code sent to their phone.</p>
+        <h2 className="mt-0 text-[22px] font-semibold tracking-[-0.025em]">Users</h2>
+        <p className="mt-1 text-[14px] text-muted">
+          Everyone logs in with a passkey, or a password and a confirmation on their phone.
+        </p>
         {(error || users.error) && (
           <p role="alert" className="mt-4 text-[14px] text-refutes">
             {error ?? users.error}
