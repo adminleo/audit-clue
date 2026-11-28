@@ -40,7 +40,8 @@ export function LeadBoard() {
         <div>
           <h1>Leads</h1>
           <p className="mt-1 text-muted">
-            From free data only. A signal counts by how unusual it is among colleagues in the same role.
+            Investigate signals from the ledger and supporting records.{" "}
+            <Link to="/app/reviews">Review cached claim evidence →</Link>
           </p>
         </div>
         {leads.data && (

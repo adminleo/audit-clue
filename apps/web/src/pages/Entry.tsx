@@ -2,6 +2,7 @@ import { Link, useParams } from "react-router";
 import { LedgerEntry } from "@audit-clue/contracts";
 import { useApi } from "../api.ts";
 import { Async } from "../Layout.tsx";
+import { RelatedReviews } from "./ExpenseReviews.tsx";
 
 export function Entry() {
   const { txId } = useParams();
@@ -15,6 +16,7 @@ export function Entry() {
             {e.posting_date} · {e.source} · {e.document_number}
           </p>
           <p>{e.memo}</p>
+          <RelatedReviews txId={e.tx_id} />
           <table>
             <thead>
               <tr>

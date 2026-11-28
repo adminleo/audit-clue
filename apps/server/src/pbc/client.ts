@@ -9,10 +9,10 @@
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { z } from "zod";
-import { PbcLogEntry, type Unavailable } from "@audit-clue/contracts";
+import { PbcLogEntry, PLANNER_BATCH_LIMIT, type Unavailable } from "@audit-clue/contracts";
 import type { Config } from "../config.ts";
 
-export const MAX_IDS_PER_REQUEST = 3; // "Three IDs always fit" (SCOPE F13)
+export const MAX_IDS_PER_REQUEST = PLANNER_BATCH_LIMIT;
 const MIN_REQUEST_GAP_MS = 1000;
 
 export type PbcDocument = {
@@ -71,6 +71,13 @@ export class PbcClient {
   cached(txId: string): PbcResponse | null {
     const path = join(this.pbcDir, `${txId}.json`);
     return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : null;
+  }
+
+  cachedIds(): string[] {
+    return readdirSync(this.pbcDir)
+      .filter((name) => name.endsWith(".json"))
+      .map((name) => name.slice(0, -5))
+      .sort();
   }
 
   cachedResponses(): PbcResponse[] {

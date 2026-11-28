@@ -1,5 +1,5 @@
 import { type FormEvent, useState } from "react";
-import { useNavigate } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 import { LoginResponse, UserResponse } from "@audit-clue/contracts";
 import { api } from "../api.ts";
 import { Brand } from "../components/Brand.tsx";
@@ -17,6 +17,7 @@ const post = (body: unknown): RequestInit => ({
 
 export function Login() {
   const navigate = useNavigate();
+  const destination = useLocation().state?.returnTo;
   const [step, setStep] = useState<Step>({ kind: "password" });
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -46,7 +47,10 @@ export function Login() {
     setError(null);
     try {
       await api("/api/auth/verify", UserResponse, post({ challenge_id: step.challengeId, code }));
-      void navigate("/app", { replace: true });
+      void navigate(
+        typeof destination === "string" && /^\/(?:app|admin)(?:\/|\?|$)/.test(destination) ? destination : "/app",
+        { replace: true },
+      );
     } catch (err) {
       const message = (err as Error).message;
       setCode("");

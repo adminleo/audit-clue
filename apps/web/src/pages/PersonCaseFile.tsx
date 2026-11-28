@@ -5,6 +5,7 @@ import { GraphPanel } from "../components/EvidenceGraph.tsx";
 import { Async } from "../Layout.tsx";
 import { PATTERNS } from "../patterns.ts";
 import { EntriesTable } from "./EntriesTable.tsx";
+import { RelatedReviews } from "./ExpenseReviews.tsx";
 
 function Stat({ k, v }: { k: string; v: number }) {
   return (
@@ -56,6 +57,7 @@ export function PersonCaseFile() {
               </div>
             </div>
 
+            <RelatedReviews personId={person.person_id} />
             {leads.length > 0 && (
               <div className="mt-6 grid gap-3 md:grid-cols-2">
                 {leads.map((l) => (
