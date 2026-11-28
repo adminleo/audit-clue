@@ -82,8 +82,10 @@ export function NavPill({ flat = false, engagement }: { flat?: boolean; engageme
   const { user } = useSession();
   const config = useApi("/api/config", ConfigResponse);
   const location = useLocation();
+  // A synthetic company: its overview (?example=…) and its people's case cards (/app/cases/x-<company>~<person>).
   const synthetic =
-    location.pathname.replace(/\/$/, "") === "/app/cases" && !!new URLSearchParams(location.search).get("example");
+    (location.pathname.replace(/\/$/, "") === "/app/cases" && !!new URLSearchParams(location.search).get("example")) ||
+    location.pathname.startsWith("/app/cases/x-");
   const final = config.data?.dataset === "final";
   const tabs = [
     { to: "/app/cases", label: "Analyst", end: false },
