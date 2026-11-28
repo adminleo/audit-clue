@@ -44,7 +44,7 @@ export function StepRail({ steps }: { steps: { key: string; label: string; state
         <li key={s.key} className="flex min-w-[150px] flex-1 items-stretch">
           <div
             aria-current={s.state === "current" ? "step" : undefined}
-            className={`flex-1 border-t-2 pt-2.5 pr-4 ${s.state === "done" ? "border-ink" : s.state === "current" ? "border-accent" : "border-line"}`}
+            className={`flex-1 border-t-2 pt-2.5 pr-4 transition-colors duration-700 ${s.state === "done" ? "border-ink" : s.state === "current" ? "border-accent" : "border-line"}`}
           >
             <p className={`text-[13px] font-semibold ${s.state === "todo" ? "text-muted" : "text-ink"}`}>
               <span className="num mr-1.5 text-[12px] font-normal text-muted">{i + 1}</span>

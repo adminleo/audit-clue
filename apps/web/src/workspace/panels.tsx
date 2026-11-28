@@ -56,7 +56,7 @@ function Frame({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
   return (
-    <div className="absolute inset-0 z-20 flex justify-end bg-ink/15" onClick={onClose}>
+    <div data-panel className="absolute inset-0 z-20 flex justify-end bg-ink/15" onClick={onClose}>
       <section
         onClick={(e) => e.stopPropagation()}
         className={`flex h-full flex-col bg-panel shadow-[-8px_0_24px_rgba(14,15,17,0.08)] ${wide ? "w-full" : "w-full max-w-[880px]"}`}

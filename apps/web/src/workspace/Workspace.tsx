@@ -13,7 +13,7 @@ import {
   PersonCase,
 } from "@audit-clue/contracts";
 import { api, useApi } from "../api.ts";
-import { relationText } from "../components/EvidenceGraph.tsx";
+import { edgeKey, relationText } from "../components/EvidenceGraph.tsx";
 import { PATTERNS } from "../patterns.ts";
 import {
   buildPeople,
@@ -29,8 +29,9 @@ import {
   strength,
 } from "./model.ts";
 import { GuideDock } from "./Guide.tsx";
+import { buildPack, downloadPack } from "./pack.ts";
 import { PanelHost, usePanel } from "./panels.tsx";
-import { Chip, linkBtn, MiniTrack, primaryBtn, Section, StatusDot, StepRail } from "./ui.tsx";
+import { Chip, linkBtn, MiniTrack, primaryBtn, quietBtn, Section, StatusDot, StepRail } from "./ui.tsx";
 
 const Leads = z.array(Lead);
 const Drafts = z.array(AccusationDraft);
@@ -65,9 +66,11 @@ function PeopleList({ list, selected }: { list: Person[]; selected: string | nul
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
       if (t.closest("input, textarea, [contenteditable]") || e.metaKey || e.ctrlKey) return;
-      if (e.key !== "j" && e.key !== "k") return;
+      const fwd = e.key === "j" || e.key === "n" || e.key === "ArrowRight";
+      if (!fwd && e.key !== "k" && e.key !== "ArrowLeft") return;
+      if (document.querySelector("[data-panel]")) return;
       const i = shown.findIndex((p) => p.person_id === selected);
-      const next = shown[Math.min(shown.length - 1, Math.max(0, i + (e.key === "j" ? 1 : -1)))];
+      const next = shown[Math.min(shown.length - 1, Math.max(0, i + (fwd ? 1 : -1)))];
       if (next) void navigate(`/app/person/${next.person_id}`);
     };
     window.addEventListener("keydown", onKey);
@@ -128,6 +131,23 @@ function PeopleList({ list, selected }: { list: Person[]; selected: string | nul
   );
 }
 
+/**
+ * Keys that appeared after the first load (e.g. graph links from documents that just arrived). They stay
+ * marked for a few seconds, then fade into the rest.
+ */
+function useFresh(keys: string[], ready: boolean): Set<string> {
+  const [known, setKnown] = useState<Set<string> | null>(null);
+  if (ready && known === null) setKnown(new Set(keys));
+  const fresh = new Set(known ? keys.filter((k) => !known.has(k)) : []);
+  const sig = [...fresh].join("|");
+  useEffect(() => {
+    if (!sig) return;
+    const t = setTimeout(() => setKnown((k) => new Set([...(k ?? []), ...sig.split("|")])), 4000);
+    return () => clearTimeout(t);
+  }, [sig]);
+  return fresh;
+}
+
 export function CaseView({
   person,
   requested,
@@ -169,10 +189,23 @@ export function CaseView({
             ? `${r.document_ids.length} document(s) received for ${next.tx_id} · 1 request used`
             : `${next.tx_id}: ${r.mode.replace("_", " ")}${r.error ? ` · ${r.error}` : ""}`,
       );
+      // New documents become evidence and graph links: reload so they can arrive on screen.
+      graph.reload();
+      state.reload();
     } catch (err) {
       onChanged((err as Error).message);
     }
     setBusy(false);
+  }
+
+  async function exportPack() {
+    try {
+      const [log, cfg] = await Promise.all([api("/api/log", LogResponse), api("/api/config", ConfigResponse)]);
+      const g = graph.data ?? { nodes: [], edges: [] };
+      downloadPack(buildPack(person, g, state.data?.entries ?? [], log.pbc, cfg.dataset), person);
+    } catch (err) {
+      onChanged(`Evidence pack failed: ${(err as Error).message}`);
+    }
   }
 
   const primary: { label: string; hint: string; run?: () => void } | null =
@@ -211,6 +244,48 @@ export function CaseView({
                     hint: "No entry left that is worth a request.",
                   };
 
+  // Keyboard autopilot: Enter / Space runs the primary action. A request waits 3 s so it can be undone (Esc).
+  const [countdown, setCountdown] = useState<number | null>(null);
+  const timer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const disarm = () => {
+    if (timer.current) clearInterval(timer.current);
+    timer.current = null;
+    setCountdown(null);
+  };
+  const arm = () => {
+    if (timer.current || busy) return;
+    let left = 3;
+    setCountdown(left);
+    timer.current = setInterval(() => {
+      left -= 1;
+      if (left > 0) return setCountdown(left);
+      disarm();
+      void request();
+    }, 1000);
+  };
+  useEffect(
+    () => () => {
+      if (timer.current) clearInterval(timer.current);
+    },
+    [],
+  );
+  useEffect(() => {
+    const onPrimary = () => (canRequest ? arm() : primary?.run?.());
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && timer.current) {
+        e.stopImmediatePropagation();
+        disarm();
+      }
+    };
+    window.addEventListener("case:primary", onPrimary);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("case:primary", onPrimary);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  });
+
+  const fresh = useFresh((graph.data?.edges ?? []).map(edgeKey), !!graph.data);
   const personEdges = (graph.data?.edges ?? []).filter(
     (e) => e.source === person.person_id || e.target === person.person_id,
   );
@@ -234,13 +309,43 @@ export function CaseView({
             {lead && ` · ${PATTERNS[lead.pattern_id] ?? lead.pattern_id}`}
           </p>
         </div>
-        {primary && (
-          <button type="button" disabled={busy || !primary.run} onClick={primary.run} className={primaryBtn}>
-            {busy ? "Getting documents…" : primary.label}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void exportPack()}
+            title="A self-contained page for an auditor: claim, entry, document, quote, who was cleared, what it cost"
+            className={quietBtn}
+          >
+            Evidence pack ↓
           </button>
-        )}
+          {primary && (
+            <button
+              type="button"
+              disabled={busy || !primary.run || countdown !== null}
+              onClick={primary.run}
+              className={primaryBtn}
+            >
+              {busy ? "Getting documents…" : primary.label}
+            </button>
+          )}
+        </div>
       </div>
-      {primary && <p className="m-0 mt-2 text-right text-[13px] text-muted max-md:text-left">{primary.hint}</p>}
+      {countdown !== null && next ? (
+        <p role="status" className="m-0 mt-2 text-right text-[13px] text-ink max-md:text-left">
+          Getting documents for <span className="num">{next.tx_id}</span> in <span className="num">{countdown}</span> s
+          ·{" "}
+          <button type="button" onClick={disarm} className={linkBtn}>
+            Undo (Esc)
+          </button>
+        </p>
+      ) : (
+        primary && (
+          <p className="m-0 mt-2 text-right text-[13px] text-muted max-md:text-left">
+            {primary.hint}
+            {primary.run && <span className="ml-2 text-[12px] text-muted">· Enter</span>}
+          </p>
+        )
+      )}
 
       <div className="mt-8">
         <StepRail steps={rail} />
@@ -320,11 +425,23 @@ export function CaseView({
             const other = e.source === person.person_id ? e.target : e.source;
             return (
               <p
-                key={i}
-                className="m-0 flex flex-wrap items-baseline gap-x-2 border-t border-line py-2.5 text-[14px] first:border-t-0"
+                key={`${edgeKey(e)}-${i}`}
+                className={`m-0 flex flex-wrap items-baseline gap-x-2 border-t border-line py-2.5 text-[14px] transition-colors duration-[1500ms] first:border-t-0 ${fresh.has(edgeKey(e)) ? "bg-supports-soft" : ""}`}
               >
-                <span className={e.stance === "refutes" ? "text-supports" : "text-ink-2"}>{relationText(e)}</span>
-                <span className="font-medium">{label(other)}</span>
+                {fresh.has(edgeKey(e)) && <span className="text-[11px] font-semibold text-supports">new</span>}
+                {e.source === person.person_id ? (
+                  <>
+                    <span className={e.stance === "refutes" ? "text-supports" : "text-ink-2"}>{relationText(e)}</span>
+                    <span className="font-medium">{label(other)}</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="font-medium">{label(other)}</span>
+                    <span className={e.stance === "refutes" ? "text-supports" : "text-ink-2"}>
+                      {relationText(e)} {person.name.split(" ")[0]}
+                    </span>
+                  </>
+                )}
                 {e.count != null && <span className="num text-[12px] text-muted">{e.count}×</span>}
                 {e.document_id && <Chip onClick={() => open("doc", e.document_id!)}>document</Chip>}
                 {e.zip_path && <Chip onClick={() => open("zip", e.zip_path!)}>{e.zip_path}</Chip>}
@@ -419,6 +536,10 @@ export function Workspace() {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
       if (t.closest("input, textarea, [contenteditable]") || e.metaKey || e.ctrlKey || kind) return;
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        window.dispatchEvent(new Event("case:primary"));
+      }
       if (e.key === "g") open("graph");
       if (e.key === "a" || e.key === "/") {
         e.preventDefault();

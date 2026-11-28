@@ -6,8 +6,9 @@
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { z } from "zod";
-import { PbcLogEntry, PlannerNext } from "@audit-clue/contracts";
+import { Graph, type GraphEdge, PbcLogEntry, PlannerNext } from "@audit-clue/contracts";
 import { api } from "../api.ts";
+import { relationText } from "../components/EvidenceGraph.tsx";
 import { useLlmEnabled } from "../components/NextStepCard.tsx";
 import { PATTERNS } from "../patterns.ts";
 import { guide, type Person, rarity, STATUS_LABEL, strength } from "./model.ts";
@@ -166,6 +167,107 @@ export function GuideDock({
       .filter((x) => x.person_id !== p.person_id && (x.status === "open" || x.status === "suspect") && x.worth > 0)
       .sort((a, b) => b.worth - a.worth)[0] ?? null;
   const focus = (p: Person) => void navigate(`/app/person/${p.person_id}`);
+
+  /** Edges that tell the case best: documents first (they carry quotes), then records, then the busiest ledger links. */
+  function storyEdges(g: Graph, pid: string): GraphEdge[] {
+    const rank = (e: GraphEdge) => (e.document_id ? 0 : e.zip_path && e.stance === "refutes" ? 1 : e.zip_path ? 3 : 2);
+    return g.edges
+      .filter((e) => e.source === pid || e.target === pid)
+      .sort((a, b) => rank(a) - rank(b) || (b.count ?? 0) - (a.count ?? 0))
+      .slice(0, 3);
+  }
+
+  const storyRef = useRef(0);
+  const [telling, setTelling] = useState(false);
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  /** "Tell me the story": the case hop by hop, each hop with its proof opened next to the chat. */
+  async function story(p: Person) {
+    const run = ++storyRef.current;
+    const alive = () => storyRef.current === run;
+    setTelling(true);
+    const first = p.name.split(" ")[0];
+    const l = p.leads[0];
+    say({ from: "user", body: `Tell me ${first}'s story` });
+    let g: Graph = { nodes: [], edges: [] };
+    try {
+      g = await api(`/api/graph/person/${encodeURIComponent(p.person_id)}`, Graph);
+    } catch {
+      // the story still works from the leads alone
+    }
+    const label = (id: string) => g.nodes.find((n) => n.id === id)?.label ?? id;
+    const hops: { body: ReactNode; proof?: [PanelKind, string] }[] = [];
+    const tx = l?.signals.flatMap((s) => s.tx_ids)[0];
+    hops.push({
+      body: (
+        <>
+          <span className="num mr-1.5 text-muted">1</span>
+          It starts in the free ledger: {l?.signals[0]?.summary ?? l?.hypothesis}, and{" "}
+          {rarity(l?.signals[0]?.base_rate ?? 0)}.
+        </>
+      ),
+      proof: tx ? ["entry", tx] : undefined,
+    });
+    for (const e of storyEdges(g, p.person_id)) {
+      // Edges point from actor to object: "Emil approved claims of Kenji" when Kenji is the target.
+      const outgoing = e.source === p.person_id;
+      const other = label(outgoing ? e.target : e.source);
+      const proof: [PanelKind, string] | undefined = e.document_id
+        ? ["doc", e.document_id]
+        : e.zip_path
+          ? ["zip", e.zip_path]
+          : (e.tx_ids?.[0] ?? e.tx_id)
+            ? ["entry", (e.tx_ids?.[0] ?? e.tx_id)!]
+            : undefined;
+      hops.push({
+        body: (
+          <>
+            <span className="num mr-1.5 text-muted">{hops.length + 1}</span>
+            {e.stance === "refutes" ? "In their favour: " : ""}
+            {outgoing ? (
+              <>
+                {first} {relationText(e)} <span className="font-semibold">{other}</span>
+              </>
+            ) : (
+              <>
+                <span className="font-semibold">{other}</span> {relationText(e)} {first}
+              </>
+            )}
+            {e.count != null && e.count > 1 ? ` (${e.count} times)` : ""}
+            {e.quote ? <q className="ml-1 text-ink-2">{e.quote}</q> : null}.
+          </>
+        ),
+        proof,
+      });
+    }
+    const evidence = p.leads.reduce((n, x) => n + x.evidence_ids.length, 0);
+    const neighbours = p.leads.flatMap((x) => x.neighbours);
+    hops.push({
+      body: (
+        <>
+          <span className="num mr-1.5 text-muted">{hops.length + 1}</span>
+          Proof so far: {evidence === 0 ? "no documents yet, only the free data" : `${evidence} of 2 documents`}.{" "}
+          {neighbours.length
+            ? `Cleared around ${first}: ${neighbours.map((n) => `${n.person_id} (${n.why_not_to_blame})`).join("; ")}.`
+            : "Nobody around them is involved so far."}
+        </>
+      ),
+    });
+    for (const h of hops) {
+      if (!alive()) return;
+      say({ from: "agent", body: h.body });
+      if (h.proof) open(h.proof[0], h.proof[1]);
+      await pause(1800);
+    }
+    if (!alive()) return;
+    setTelling(false);
+    say({ from: "agent", body: null, about: p.person_id });
+  }
+
+  function stopStory() {
+    storyRef.current++;
+    setTelling(false);
+  }
 
   function whyPerson(p: Person) {
     const l = p.leads[0];
@@ -338,6 +440,10 @@ export function GuideDock({
   }
 
   function run(q: string) {
+    if (/^tell me (the|.*'s) story/i.test(q) && person) {
+      void story(person);
+      return;
+    }
     say({ from: "user", body: q });
     if (/^(next|what now|what next|what should i do)/i.test(q)) void nextStep(person ?? undefined);
     else if (/^why\b/i.test(q) && person) whyPerson(person);
@@ -383,7 +489,12 @@ export function GuideDock({
   };
 
   const suggestions = person
-    ? [`Why ${person.name.split(" ")[0]}?`, "What next?", `Who approved ${person.name.split(" ")[0]}'s entries?`]
+    ? [
+        "Tell me the story",
+        `Why ${person.name.split(" ")[0]}?`,
+        "What next?",
+        `Who approved ${person.name.split(" ")[0]}'s entries?`,
+      ]
     : ["What next?", "Who is most suspicious?"];
 
   if (dataReady && person && person.person_id !== seen) {
@@ -475,6 +586,7 @@ export function GuideDock({
       ),
       actions: [
         { label: "Get documents · 1 request", primary: true, run: () => void request(n.tx_id, n.reason, n.leadId) },
+        { label: "Tell me the story", run: () => void story(p) },
         { label: `Why ${first}?`, run: () => whyPerson(p) },
         ...(gemini ? [{ label: "Explain with Gemini", run: () => void nextStep(p) }] : []),
       ],
@@ -499,6 +611,14 @@ export function GuideDock({
             const p = m.about ? list.find((x) => x.person_id === m.about) : undefined;
             return <Bubble key={m.id} m={p ? { id: m.id, ...contextFor(p) } : m} />;
           })}
+          {telling && (
+            <p className="m-0 flex items-center gap-3 text-[14px] text-muted">
+              Telling the story, proof opens on the left…
+              <button type="button" onClick={stopStory} className="text-accent hover:underline">
+                Stop
+              </button>
+            </p>
+          )}
           {busy && (
             <p className="m-0 text-[14px] text-muted">
               Reading the ledger and the graph… <span className="num">{secs}</span> s
