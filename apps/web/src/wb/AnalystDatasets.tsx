@@ -22,6 +22,10 @@ export function AnalystDatasets({ children }: { children: ReactNode }) {
         ? "Practice"
         : "Current investigation";
   const unknown = id !== "" && !!options.data && !options.data.some((option) => option.id === id);
+  const current = !id
+    ? liveName
+    : (options.data?.find((option) => option.id === id)?.company_name ??
+      (unknown ? "Unknown example" : "Selected example"));
   function choose(value: string) {
     const next = new URLSearchParams(params);
     if (value) next.set("example", value);
@@ -32,12 +36,28 @@ export function AnalystDatasets({ children }: { children: ReactNode }) {
     <div className="mx-auto w-full max-w-5xl px-4 py-6 md:px-8 md:py-8">
       <header className="mb-7 flex flex-wrap items-end justify-between gap-4 border-b border-line pb-5">
         <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Analyst</h1>
-        {/* One control like the app's buttons: the muted label inside, the value after it, our chevron. The select
-            itself covers the whole control, so any click opens it and the keyboard and screen readers get the native one. */}
-        <label className="relative inline-flex h-9 items-center rounded-md border border-line-2 bg-panel text-[13px] transition-colors hover:border-ink-2 has-[select:focus-visible]:outline-2 has-[select:focus-visible]:outline-offset-2 has-[select:focus-visible]:outline-accent">
-          <span className="pointer-events-none absolute left-3 text-muted">Dataset</span>
+        {/* One control like the app's buttons, as wide as its value: "Dataset", the value and a chevron are drawn; the
+            native select lies transparent over all of it, so any click opens it and keyboard and screen readers get the
+            real control. Focus darkens the border with a faint halo (like the text fields), no heavy ring: Chrome counts
+            a mouse-picked select as focus-visible, so a ring would linger after every choice. */}
+        <label className="relative inline-flex h-9 max-w-full items-center gap-2 rounded-md border border-line-2 bg-panel pl-3 pr-2.5 text-[13px] transition-[border-color,box-shadow] duration-150 hover:border-ink-2 has-[select:focus-visible]:border-ink-2 has-[select:focus-visible]:shadow-[0_0_0_3px_rgba(14,15,17,0.07)]">
+          <span className="text-muted">Dataset</span>
+          <span className="truncate font-medium text-ink">{current}</span>
+          <svg
+            aria-hidden
+            viewBox="0 0 12 12"
+            className="h-3 w-3 shrink-0 text-muted"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M3 4.5 6 7.5 9 4.5" />
+          </svg>
           <select
-            className="h-full max-w-[280px] cursor-pointer appearance-none truncate rounded-md bg-transparent pl-[70px] pr-8 font-medium text-ink outline-none"
+            aria-label="Dataset"
+            className="absolute inset-0 h-full w-full cursor-pointer appearance-none opacity-0"
             value={id}
             onChange={(event) => choose(event.target.value)}
           >
@@ -53,18 +73,6 @@ export function AnalystDatasets({ children }: { children: ReactNode }) {
               ))}
             </optgroup>
           </select>
-          <svg
-            aria-hidden
-            viewBox="0 0 12 12"
-            className="pointer-events-none absolute right-3 h-3 w-3 text-muted"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M3 4.5 6 7.5 9 4.5" />
-          </svg>
         </label>
       </header>
       {options.error && <ErrorLine error={`Could not load synthetic datasets. ${options.error}`} />}
