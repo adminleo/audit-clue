@@ -37,7 +37,7 @@ import { type IntakeRead, LEDGER_FILE, readAll, toDoc, toFile } from "./intake.t
 import { personPage, peopleRows } from "./people.ts";
 import { conclusionText, decisionLogCsv, severity, workpaper } from "./report.ts";
 import { actAlone, RULES, rulebook } from "./rules.ts";
-import { resolveSource, SourceNotFound } from "./sources.ts";
+import { originalKind, resolveSource, SourceNotFound } from "./sources.ts";
 import { buildSuggestions, type SuggestionModel } from "./suggestions.ts";
 
 export class WbError extends Error {
@@ -325,7 +325,15 @@ export class Workbench {
   async source(id: string): Promise<WbSourceView> {
     if (id.startsWith("doc:")) return this.documentSource(id.slice(4), id);
     try {
-      return await resolveSource(await this.analysis(), id);
+      const v = await resolveSource(await this.analysis(), id);
+      // A ledger entry also lists the documents already received for it. Reading the cache spends nothing.
+      if (id.startsWith("tx:"))
+        v.originals = (this.pbc.cached(id.slice(3))?.documents ?? []).map((d) => ({
+          source_id: `doc:${d.document_id}`,
+          name: d.filename,
+          kind: originalKind(d.filename, d.content_type),
+        }));
+      return v;
     } catch (err) {
       if (err instanceof SourceNotFound) throw new WbError(404, err.message);
       throw err;
@@ -339,10 +347,13 @@ export class Workbench {
       .flatMap((r) => r.documents ?? [])
       .find((d) => d.document_id === documentId);
     if (!found) throw new WbError(404, `document ${documentId} was not received`);
-    const path = this.pbc.localPath(found);
-    if (!existsSync(path)) throw new WbError(404, `document ${documentId} is not downloaded yet`);
+    // A received document is fetched on first view, like /api/documents/:id/raw: downloads are not metered (F10).
+    const path = await this.pbc.download(found).catch((err: Error) => {
+      throw new WbError(404, `document ${documentId} could not be opened: ${err.message}`);
+    });
     const text = (await parseFile(new Uint8Array(readFileSync(path)), found.filename, found.content_type))?.text ?? "";
     const quotes = this.store.evidence().filter((e) => e.document_id === documentId);
+    const foundQuotes = [...new Set(quotes.map((q) => q.quote).filter((q) => q && text.includes(q)))];
     return {
       source_id: id,
       title: "Source · Document",
@@ -361,6 +372,13 @@ export class Workbench {
             ? `/api/documents/${documentId}/raw`
             : null,
       },
+      original: {
+        url: `/api/documents/${documentId}/raw`,
+        kind: originalKind(found.filename, found.content_type),
+        name: found.filename,
+        quotes: foundQuotes,
+      },
+      originals: [],
       more: null,
       computed: {
         rule: "Fields read by the document reader; each highlighted quote is verbatim text of the file.",

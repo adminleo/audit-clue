@@ -5,7 +5,7 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { WbRows, WbSourceView } from "@audit-clue/contracts";
+import type { WbOriginal, WbRows, WbSourceView } from "@audit-clue/contracts";
 import { parseFile } from "../evidence/parse/index.ts";
 import type { Analysis } from "./analysis.ts";
 import { amount, month, n, of, usd } from "./format.ts";
@@ -37,9 +37,22 @@ const view = (
   chart: null,
   rows: null,
   passage: null,
+  original: null,
+  originals: [],
   more: null,
   ...v,
 });
+
+/** How an original file is shown, from its name or content type. */
+export function originalKind(name: string, contentType = ""): WbOriginal["kind"] {
+  const n = name.toLowerCase();
+  const ct = contentType.toLowerCase();
+  if (n.endsWith(".pdf") || ct.includes("pdf")) return "pdf";
+  if (n.endsWith(".html") || n.endsWith(".htm") || ct.includes("html")) return "html";
+  if (n.endsWith(".csv") || ct.includes("csv")) return "csv";
+  if (/\.(png|jpe?g|gif|webp)$/.test(n) || ct.startsWith("image/")) return "image";
+  return "text";
+}
 
 type LedgerLine = {
   tx: string;
@@ -335,6 +348,12 @@ async function zipPassage(a: Analysis, path: string, id: string, highlight: stri
       highlights: at >= 0 ? [{ start: at, end: at + highlight!.length }] : [],
       open_url: `/api/zip/${path}?raw=1`,
       pdf_url: path.endsWith(".pdf") ? `/api/zip/${path}?raw=1` : null,
+    },
+    original: {
+      url: `/api/zip/${path}?raw=1`,
+      kind: originalKind(path, ct),
+      name: path.split("/").pop()!,
+      quotes: highlight && at >= 0 ? [text.slice(at, at + highlight.length)] : [],
     },
     computed: { rule: "The file as it sits in the records zip, read as text.", query: `records/${path}` },
   });
