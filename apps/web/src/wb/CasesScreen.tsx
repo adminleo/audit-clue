@@ -467,56 +467,60 @@ function YourCall({ file, onRequested }: { file: WbCaseFile; onRequested: () => 
           />
         </div>
       </Reveal>
-      {confirm === "request" && (
-        <ConfirmDialog
-          title={call.label}
-          confirm={busy ? "Sending…" : "Send request"}
-          busy={busy}
-          onCancel={() => setConfirm(null)}
-          onConfirm={() => void send()}
-        >
-          {suggestion && <ExpectedValue s={suggestion} />}
-          <p className={suggestion ? "mt-3" : ""}>{suggestion?.purpose ?? call.consequence}</p>
-          {suggestion && (
-            <p className="mt-3">
-              Entries: <span className="num">{suggestion.tx_ids.join(", ")}</span>
+      <AnimatePresence>
+        {confirm === "request" && (
+          <ConfirmDialog
+            title={call.label}
+            confirm={busy ? "Sending…" : "Send request"}
+            busy={busy}
+            onCancel={() => setConfirm(null)}
+            onConfirm={() => void send()}
+          >
+            {suggestion && <ExpectedValue s={suggestion} />}
+            <p className={suggestion ? "mt-3" : ""}>{suggestion?.purpose ?? call.consequence}</p>
+            {suggestion && (
+              <p className="mt-3">
+                Entries: <span className="num">{suggestion.tx_ids.join(", ")}</span>
+              </p>
+            )}
+            {requests.data && suggestion && (
+              <p className="mt-3 font-medium">
+                Requests used: <span className="num">{n(requests.data.used)}</span> →{" "}
+                <span className="num">{n(requests.data.used + (requests.data.dry_run ? 0 : suggestion.units))}</span> of{" "}
+                <span className="num">{n(requests.data.budget)}</span>
+              </p>
+            )}
+            {requests.data?.dry_run && suggestion && (
+              <p className="mt-2 text-muted">
+                Dry run: it is logged, nothing is sent and no units are spent. Sent live it would use{" "}
+                {n(suggestion.units)} {suggestion.units === 1 ? "unit" : "units"}.
+              </p>
+            )}
+          </ConfirmDialog>
+        )}
+      </AnimatePresence>
+      <AnimatePresence>
+        {confirm && typeof confirm === "object" && (
+          <ConfirmDialog
+            title={`Conclude fraud for ${file.card.name}?`}
+            confirm="Conclude fraud"
+            danger
+            onCancel={() => setConfirm(null)}
+            onConfirm={() => {
+              const reason = confirm.reason;
+              setConfirm(null);
+              setMode(null);
+              void decide({ target, action: "conclude", value: "fraud", reason }, `${file.card.name}: concluded fraud`);
+            }}
+          >
+            <p>
+              This records your conclusion that {file.card.name} committed fraud. It goes into the report and the
+              decision log under your name.
             </p>
-          )}
-          {requests.data && suggestion && (
-            <p className="mt-3 font-medium">
-              Requests used: <span className="num">{n(requests.data.used)}</span> →{" "}
-              <span className="num">{n(requests.data.used + (requests.data.dry_run ? 0 : suggestion.units))}</span> of{" "}
-              <span className="num">{n(requests.data.budget)}</span>
-            </p>
-          )}
-          {requests.data?.dry_run && suggestion && (
-            <p className="mt-2 text-muted">
-              Dry run: it is logged, nothing is sent and no units are spent. Sent live it would use{" "}
-              {n(suggestion.units)} {suggestion.units === 1 ? "unit" : "units"}.
-            </p>
-          )}
-        </ConfirmDialog>
-      )}
-      {confirm && typeof confirm === "object" && (
-        <ConfirmDialog
-          title={`Conclude fraud for ${file.card.name}?`}
-          confirm="Conclude fraud"
-          danger
-          onCancel={() => setConfirm(null)}
-          onConfirm={() => {
-            const reason = confirm.reason;
-            setConfirm(null);
-            setMode(null);
-            void decide({ target, action: "conclude", value: "fraud", reason }, `${file.card.name}: concluded fraud`);
-          }}
-        >
-          <p>
-            This records your conclusion that {file.card.name} committed fraud. It goes into the report and the decision
-            log under your name.
-          </p>
-          <p className="mt-2 text-muted">You can undo it from the decision log; nothing is sent to anyone.</p>
-        </ConfirmDialog>
-      )}
+            <p className="mt-2 text-muted">You can undo it from the decision log; nothing is sent to anyone.</p>
+          </ConfirmDialog>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

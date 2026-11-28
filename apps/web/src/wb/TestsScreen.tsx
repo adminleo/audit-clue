@@ -247,34 +247,30 @@ function TestRow({ t, selected, onToggle }: { t: WbTest; selected: boolean; onTo
           )}
         </div>
 
-        {mode === "dismiss" && (
-          <div className="max-w-[560px]">
-            <ReasonPrompt
-              label="Why is this not a problem?"
-              placeholder="e.g. Month-end batch, checked against the payment run"
-              confirm="Mark as not a problem"
-              onCancel={() => setMode(null)}
-              onSubmit={(reason) => {
-                setMode(null);
-                void decide({ target, action: "dismiss", reason }, `Dismissed “${t.title}”`);
-              }}
-            />
-          </div>
-        )}
-        {mode === "note" && (
-          <div className="max-w-[560px]">
-            <ReasonPrompt
-              label="Note"
-              placeholder="What you looked at, or what to check next"
-              confirm="Save note"
-              onCancel={() => setMode(null)}
-              onSubmit={(value) => {
-                setMode(null);
-                void decide({ target, action: "note", value }, "Note added");
-              }}
-            />
-          </div>
-        )}
+        <Reveal show={mode === "dismiss"} className="max-w-[560px]">
+          <ReasonPrompt
+            label="Why is this not a problem?"
+            placeholder="e.g. Month-end batch, checked against the payment run"
+            confirm="Mark as not a problem"
+            onCancel={() => setMode(null)}
+            onSubmit={(reason) => {
+              setMode(null);
+              void decide({ target, action: "dismiss", reason }, `Dismissed “${t.title}”`);
+            }}
+          />
+        </Reveal>
+        <Reveal show={mode === "note"} className="max-w-[560px]">
+          <ReasonPrompt
+            label="Note"
+            placeholder="What you looked at, or what to check next"
+            confirm="Save note"
+            onCancel={() => setMode(null)}
+            onSubmit={(value) => {
+              setMode(null);
+              void decide({ target, action: "note", value }, "Note added");
+            }}
+          />
+        </Reveal>
 
         {t.notes.length > 0 && (
           <ul className="space-y-1">
@@ -425,17 +421,15 @@ export function TestsScreen() {
                       Clear selection
                     </Btn>
                   </div>
-                  {bulkDismiss && (
-                    <div className="max-w-[560px]">
-                      <ReasonPrompt
-                        label={`Why ${dismissable.length === 1 ? "is this red flag" : `are these ${n(dismissable.length)} red flags`} not a problem? One reason for all.`}
-                        placeholder="e.g. Known batch jobs, reviewed with the finance team"
-                        confirm={`Mark ${n(dismissable.length)} as not a problem`}
-                        onCancel={() => setBulkDismiss(false)}
-                        onSubmit={(reason) => void applyBulk("dismiss", dismissable, reason)}
-                      />
-                    </div>
-                  )}
+                  <Reveal show={bulkDismiss} className="max-w-[560px]">
+                    <ReasonPrompt
+                      label={`Why ${dismissable.length === 1 ? "is this red flag" : `are these ${n(dismissable.length)} red flags`} not a problem? One reason for all.`}
+                      placeholder="e.g. Known batch jobs, reviewed with the finance team"
+                      confirm={`Mark ${n(dismissable.length)} as not a problem`}
+                      onCancel={() => setBulkDismiss(false)}
+                      onSubmit={(reason) => void applyBulk("dismiss", dismissable, reason)}
+                    />
+                  </Reveal>
                 </div>
               ) : (
                 <div className={`${COLS} hidden px-4 py-1.5 text-[11px] font-medium text-muted md:grid`}>

@@ -240,7 +240,7 @@ function KeyRows({ rows }: { rows: WbRows }) {
   const shown = all ? rows : { ...rows, rows: key, shown: key.length };
   return (
     <div className="mt-5">
-      <RowsTable rows={shown} dense fresh={all ? new Set(key) : undefined} />
+      <RowsTable rows={shown} dense fresh={all ? new Set(rows.rows.filter((r) => !key.includes(r))) : undefined} />
       {!all && rows.rows.length > key.length && (
         <button onClick={() => setAll(true)} className="mt-1 text-[13px] font-medium text-accent hover:underline">
           Show all {rows.total.toLocaleString("en-US")} rows
@@ -320,11 +320,11 @@ function SourceBody({ id }: { id: string }) {
 }
 
 /** The scrolling body of the drawer; a source opened from a chip flies in and lands here (flight.ts). */
-function Landing({ children }: { children: ReactNode }) {
+function Landing({ source, children }: { source: string; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   // The pen's marks go as soon as the drawer starts to slide out, not when it has gone (they would point at nothing).
   const present = useIsPresent();
-  useEffect(() => (ref.current && present ? land(ref.current) : undefined), [present]);
+  useEffect(() => (ref.current && present ? land(ref.current, source) : undefined), [present, source]);
   return (
     <div ref={ref} className="relative flex-1 overflow-y-auto px-5 pb-8">
       {children}
@@ -360,7 +360,7 @@ export function DrawerContent({ docked = false }: { docked?: boolean }) {
           ×
         </button>
       </div>
-      <Landing key={id}>
+      <Landing key={id} source={id}>
         <SourceBody id={id} />
       </Landing>
     </div>

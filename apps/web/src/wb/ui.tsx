@@ -11,7 +11,7 @@ import type { WbDecided, WbSourceRef, WbStrength } from "@audit-clue/contracts";
 import { useDrawer } from "./drawer.tsx";
 import { when } from "./format.ts";
 import { launchFlight } from "./flight.ts";
-import { ENTER, fade, popIn } from "../motion.tsx";
+import { fade, popIn, scrollBehavior } from "../motion.tsx";
 
 export const STRENGTH_LABEL: Record<WbStrength, string> = {
   indication: "Indication",
@@ -187,7 +187,10 @@ export function Btn({
   );
 }
 
-/** A small inline form that asks for a reason before an action (no modal: only requests and fraud get a dialog). */
+/**
+ * A small inline form that asks for a reason before an action (no modal: only requests and fraud get a dialog).
+ * Callers mount it inside `<Reveal>`, which grows it open and folds it away; it comes into view once grown.
+ */
 export function ReasonPrompt({
   label,
   placeholder,
@@ -205,46 +208,46 @@ export function ReasonPrompt({
 }) {
   const [reason, setReason] = useState("");
   const ref = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => ref.current?.focus({ preventScroll: true }), []);
+  useEffect(() => {
+    // Focusing inside the growing (clipped) box must not scroll it; bring the form into view once it has grown.
+    ref.current?.focus({ preventScroll: true });
+    const t = setTimeout(
+      () => ref.current?.form?.scrollIntoView({ block: "nearest", behavior: scrollBehavior() }),
+      220,
+    );
+    return () => clearTimeout(t);
+  }, []);
   function submit(e: FormEvent) {
     e.preventDefault();
     if (required && !reason.trim()) return;
     onSubmit(reason.trim());
   }
   return (
-    <motion.div
-      initial={{ height: 0, opacity: 0, overflow: "hidden" }}
-      animate={{ height: "auto", opacity: 1, transitionEnd: { overflow: "visible" } }}
-      transition={ENTER}
-      // Focusing inside the clipped box must not scroll it; bring the form into view once it has grown.
-      onAnimationComplete={() => ref.current?.form?.scrollIntoView({ block: "nearest" })}
+    <form
+      onSubmit={submit}
+      className="mt-2 rounded-lg border border-line-2 bg-panel p-3"
+      onKeyDown={(e) => e.key === "Escape" && onCancel()}
     >
-      <form
-        onSubmit={submit}
-        className="mt-2 rounded-lg border border-line-2 bg-panel p-3"
-        onKeyDown={(e) => e.key === "Escape" && onCancel()}
-      >
-        <label className="text-[12px] font-medium text-ink-2">
-          {label}
-          <textarea
-            ref={ref}
-            rows={2}
-            value={reason}
-            onChange={(e) => setReason(e.target.value)}
-            placeholder={placeholder}
-            className="mt-1 block w-full resize-none rounded-md border border-line-2 bg-panel px-2.5 py-1.5 text-[13px] font-normal outline-none focus:border-ink-2"
-          />
-        </label>
-        <div className="mt-2 flex justify-end gap-2">
-          <Btn size="sm" kind="ghost" onClick={onCancel}>
-            Cancel
-          </Btn>
-          <Btn size="sm" kind="secondary" type="submit" disabled={required && !reason.trim()}>
-            {confirm}
-          </Btn>
-        </div>
-      </form>
-    </motion.div>
+      <label className="text-[12px] font-medium text-ink-2">
+        {label}
+        <textarea
+          ref={ref}
+          rows={2}
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+          placeholder={placeholder}
+          className="mt-1 block w-full resize-none rounded-md border border-line-2 bg-panel px-2.5 py-1.5 text-[13px] font-normal outline-none focus:border-ink-2"
+        />
+      </label>
+      <div className="mt-2 flex justify-end gap-2">
+        <Btn size="sm" kind="ghost" onClick={onCancel}>
+          Cancel
+        </Btn>
+        <Btn size="sm" kind="secondary" type="submit" disabled={required && !reason.trim()}>
+          {confirm}
+        </Btn>
+      </div>
+    </form>
   );
 }
 

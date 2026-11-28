@@ -17,6 +17,8 @@ const FRESH_MS = 900;
 const SVG = "http://www.w3.org/2000/svg";
 
 let launched: { el: Element; rect: DOMRect; at: number } | null = null;
+/** Sources whose flight has landed in this page session. */
+const flown = new Set<string>();
 
 /** Called by the element that opens a source, just before it opens. */
 export function launchFlight(from: Element) {
@@ -184,13 +186,14 @@ function draw(path: SVGPathElement, p: number) {
 /**
  * Flies the last launch to `target` (the drawer's body) and lands it on the exact line the source shows; the marks
  * then stay tied to the chip and the line. Returns the cleanup (the source closes or another opens). Without a fresh
- * launch, or with reduced motion, the target just shows.
+ * launch, with reduced motion, or for a `source` that already flew this session, the target just shows: opening a
+ * source is done all day, and the connection only needs drawing once.
  */
-export function land(target: HTMLElement): () => void {
+export function land(target: HTMLElement, source?: string): () => void {
   // The launch is used up only by a flight that lands: an effect run twice (React's dev check) or cancelled early
   // flies again instead of losing it.
   const from = launched;
-  if (!from || performance.now() - from.at > FRESH_MS || reduced()) return () => {};
+  if (!from || performance.now() - from.at > FRESH_MS || reduced() || (source && flown.has(source))) return () => {};
 
   target.classList.add("wb-paper-wait");
   const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#2547d0";
@@ -269,6 +272,7 @@ export function land(target: HTMLElement): () => void {
     // The source lands as the pen reaches it.
     if (!landed && lt >= LINE_MS) {
       landed = true;
+      if (source) flown.add(source);
       if (launched === from) launched = null;
       const tr = target.getBoundingClientRect();
       target.style.setProperty("--land-x", `${b.x - tr.left}px`);

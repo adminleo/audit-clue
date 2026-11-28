@@ -184,23 +184,21 @@ function SuggestionCard({
           </Btn>
         </div>
       </div>
-      {skipping && (
-        <div className="ml-11 max-w-[560px]">
-          <ReasonPrompt
-            label="Why skip this request?"
-            placeholder="e.g. The plan is already in the file"
-            confirm="Skip request"
-            onCancel={() => setSkipping(false)}
-            onSubmit={(reason) => {
-              setSkipping(false);
-              void decide(
-                { target: { kind: "suggestion", id: s.suggestion_id }, action: "skip", reason },
-                `Skipped “${s.label}”`,
-              );
-            }}
-          />
-        </div>
-      )}
+      <Reveal show={skipping} className="ml-11 max-w-[560px]">
+        <ReasonPrompt
+          label="Why skip this request?"
+          placeholder="e.g. The plan is already in the file"
+          confirm="Skip request"
+          onCancel={() => setSkipping(false)}
+          onSubmit={(reason) => {
+            setSkipping(false);
+            void decide(
+              { target: { kind: "suggestion", id: s.suggestion_id }, action: "skip", reason },
+              `Skipped “${s.label}”`,
+            );
+          }}
+        />
+      </Reveal>
     </div>
   );
 }
@@ -434,41 +432,43 @@ function RequestsList() {
         )}
       </div>
 
-      {confirming && d && (
-        <ConfirmDialog
-          title={confirming.label}
-          confirm={busy ? "Sending…" : d.dry_run ? "Run dry run" : "Send request"}
-          busy={busy}
-          onCancel={() => setConfirming(null)}
-          onConfirm={() => void send(confirming)}
-        >
-          <ExpectedValue s={confirming} />
-          <p className="mt-3">{confirming.purpose}</p>
-          {confirming.settles.length > 0 && (
-            <p className="mt-2 text-ink-2">
-              Can settle: <CaseNames settles={confirming.settles} />
+      <AnimatePresence>
+        {confirming && d && (
+          <ConfirmDialog
+            title={confirming.label}
+            confirm={busy ? "Sending…" : d.dry_run ? "Run dry run" : "Send request"}
+            busy={busy}
+            onCancel={() => setConfirming(null)}
+            onConfirm={() => void send(confirming)}
+          >
+            <ExpectedValue s={confirming} />
+            <p className="mt-3">{confirming.purpose}</p>
+            {confirming.settles.length > 0 && (
+              <p className="mt-2 text-ink-2">
+                Can settle: <CaseNames settles={confirming.settles} />
+              </p>
+            )}
+            <p className="mt-3 max-h-24 overflow-auto">
+              {confirming.tx_ids.length === 1 ? "Entry" : "Entries"}:{" "}
+              <span className="num">{confirming.tx_ids.join(", ")}</span>
             </p>
-          )}
-          <p className="mt-3 max-h-24 overflow-auto">
-            {confirming.tx_ids.length === 1 ? "Entry" : "Entries"}:{" "}
-            <span className="num">{confirming.tx_ids.join(", ")}</span>
-          </p>
-          <p className="mt-3 font-medium">
-            Requests used: <span className="num">{n(d.used)}</span> →{" "}
-            <span className="num">{n(d.dry_run ? d.used : d.used + confirming.units)}</span> of{" "}
-            <span className="num">{n(d.budget)}</span>
-          </p>
-          {d.dry_run && (
-            <p className="mt-2 text-muted">
-              Dry run: it is logged, nothing is sent and no units are spent. Sent for real it would use{" "}
-              <span className="num">{units(confirming.units)}</span>.
+            <p className="mt-3 font-medium">
+              Requests used: <span className="num">{n(d.used)}</span> →{" "}
+              <span className="num">{n(d.dry_run ? d.used : d.used + confirming.units)}</span> of{" "}
+              <span className="num">{n(d.budget)}</span>
             </p>
-          )}
-          <div className="mt-2">
-            <ErrorLine error={error} />
-          </div>
-        </ConfirmDialog>
-      )}
+            {d.dry_run && (
+              <p className="mt-2 text-muted">
+                Dry run: it is logged, nothing is sent and no units are spent. Sent for real it would use{" "}
+                <span className="num">{units(confirming.units)}</span>.
+              </p>
+            )}
+            <div className="mt-2">
+              <ErrorLine error={error} />
+            </div>
+          </ConfirmDialog>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

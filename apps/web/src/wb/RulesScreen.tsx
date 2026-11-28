@@ -7,7 +7,7 @@ import { type FormEvent, useEffect, useState } from "react";
 import { Link, useMatch, useSearchParams } from "react-router";
 import { WbPersonPage, WbPersonRow, WbRulebook, type WbActAlone, type WbRule } from "@audit-clue/contracts";
 import { z } from "zod";
-import { TabIndicator } from "../motion.tsx";
+import { Reveal, TabIndicator } from "../motion.tsx";
 import { useDecide, useWb } from "./data.tsx";
 import { cap, n, of } from "./format.ts";
 import {
@@ -193,7 +193,7 @@ function RuleCard({ rule }: { rule: WbRule }) {
           </div>
         </form>
       )}
-      {mode === "reject" && (
+      <Reveal show={mode === "reject"}>
         <ReasonPrompt
           label="Why does this rule not apply?"
           placeholder="e.g. The company does not work this way"
@@ -205,7 +205,7 @@ function RuleCard({ rule }: { rule: WbRule }) {
             )
           }
         />
-      )}
+      </Reveal>
     </article>
   );
 }
