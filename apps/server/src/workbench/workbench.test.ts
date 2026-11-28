@@ -165,7 +165,7 @@ test("extra person-attributed detector leads produce request suggestions and sto
       tx_id: tx!.tx_id,
       field: "registry.owner",
       extracted_value: "p-00002",
-      compared_to: null,
+      compared_to: { source: "company/staff-directory.csv", value: "employee p-00002" },
       stance: "supports",
       quote: "Owner p-00002",
       extractor: "rule",

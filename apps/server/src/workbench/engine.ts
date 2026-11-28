@@ -161,6 +161,11 @@ export class Workbench {
     return this.analysisP;
   }
 
+  /** Currently stored extracted evidence items (read-only view for live evaluation). */
+  evidenceItems() {
+    return this.store.evidence();
+  }
+
   private suggestions(a: Analysis): SuggestionModel[] {
     let s = this.suggestionsOf.get(a);
     if (!s) this.suggestionsOf.set(a, (s = buildSuggestions(a)));

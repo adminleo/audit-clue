@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { WbCaseCard, WbTest } from "@audit-clue/contracts";
-import { evaluate, type EvalInput, type TeamResults } from "./index.ts";
+import { type EvidenceItem, Lead, type WbCaseCard, type WbTest } from "@audit-clue/contracts";
+import { computeLiveEvaluation, evaluate, type EvalInput, type TeamResults } from "./index.ts";
 
 // Invented people and results only (public repo): no Practice names.
 const people = new Map([
@@ -143,5 +143,94 @@ describe("evaluate", () => {
     ];
     const k = evaluate(input(team, { tests }));
     expect(k.culprits.find((c) => c.name === "Eli Park")).toMatchObject({ status: "keyed_only", flags: [] });
+  });
+
+  test("computeLiveEvaluation scores current proof gate and planner replay independently of frozen server totals", () => {
+    const tx1 = "GJ-2025-0000001";
+    const tx2 = "GJ-2025-0000002";
+    const leads = [
+      Lead.parse({
+        lead_id: "L-1",
+        dataset: "practice",
+        person_id: "p-1",
+        pattern_id: "P1",
+        hypothesis: "Undisclosed supplier.",
+        signals: [
+          {
+            detector_id: "goods_3way_bypass_fast_pay",
+            pattern_id: "P1",
+            summary: "fast",
+            tx_ids: [tx1],
+            zip_paths: [],
+            weight: 0.9,
+            base_rate: 0.05,
+          },
+        ],
+        suspicion_score: 0.85,
+        candidate_tx: [{ tx_id: tx1, reason: "Check order and registry", expected_value: 0.9 }],
+      }),
+      Lead.parse({
+        lead_id: "L-2",
+        dataset: "practice",
+        person_id: "p-2",
+        pattern_id: "P13",
+        hypothesis: "Routine self-approval only.",
+        signals: [
+          {
+            detector_id: "self_approval",
+            pattern_id: "P13",
+            summary: "self",
+            tx_ids: [tx2],
+            zip_paths: [],
+            weight: 0.5,
+            base_rate: 0.1,
+          },
+        ],
+        suspicion_score: 0.45,
+        candidate_tx: [{ tx_id: tx2, reason: "Check approval", expected_value: 0.5 }],
+      }),
+    ];
+    const ev = (id: string, person_id: string, doc: string, field: string, compared: string | null): EvidenceItem => ({
+      evidence_id: id,
+      dataset: "practice",
+      lead_id: null,
+      person_id,
+      source: "pbc",
+      document_id: doc,
+      zip_path: null,
+      tx_id: person_id === "p-1" ? tx1 : tx2,
+      field,
+      extracted_value: person_id,
+      compared_to: compared ? { source: "records", value: compared } : null,
+      stance: "supports",
+      quote: "verbatim",
+      extractor: "rule",
+      confidence: 1,
+      page: 1,
+    });
+    const evidence: EvidenceItem[] = [
+      ev("E-1", "p-1", "D-1", "registry.owner", "employee p-1"),
+      ev("E-2", "p-1", "D-2", "change_history.forged_approval", "override"),
+      // p-2 has two self_approval items with ZERO benefit → must NOT be counted as proven_wrong!
+      ev("E-3", "p-2", "D-3", "change_history.self_approval", "self"),
+      ev("E-4", "p-2", "D-4", "change_history.self_approval", "self"),
+    ];
+    const cached = [
+      { _requested_ids: [tx1], documents: [{ document_id: "D-1" }, { document_id: "D-2" }] },
+      { _requested_ids: [tx2], documents: [{ document_id: "D-3" }, { document_id: "D-4" }] },
+    ];
+    const live = computeLiveEvaluation(leads, evidence, cached, new Set(["p-1"]), [
+      card("p-1", "50"),
+      card("p-2", "900"),
+    ]);
+    expect(live).toMatchObject({
+      proven_right: 1,
+      proven_wrong: 0,
+      proven_total: 1,
+      planner_units_to_find: 1,
+      planner_found: 1,
+      planner_wrong: 0,
+      cached_entries: 2,
+    });
   });
 });

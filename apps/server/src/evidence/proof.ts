@@ -100,6 +100,32 @@ function match(rules: typeof BENEFIT, items: EvidenceItem[]): Finding[] {
   });
 }
 
+/**
+ * Reusable proof check over a person's received PBC evidence items: returns true only when at least two
+ * distinct supporting documents establish BOTH benefit and concealment (matching `checkProof()`).
+ */
+export function isProvenByEvidence(personId: string, evidence: readonly EvidenceItem[]): boolean {
+  const supporting = evidence.filter(
+    (e) => e.person_id === personId && e.source === "pbc" && e.stance === "supports" && e.document_id,
+  );
+  const benefit = match(BENEFIT, supporting);
+  const conceal = match(CONCEALMENT, supporting);
+  const selfApproval = supporting.filter((i) => i.field.endsWith(".self_approval"));
+  if (!benefit.length || (!conceal.length && !selfApproval.length)) return false;
+  const accounts = new Set(
+    benefit.flatMap((b) => b.items.flatMap((i) => (i.extracted_value ?? "").match(/ACCT-\d+/g) ?? [])),
+  );
+  const corroborating = supporting.filter((i) =>
+    ((i.extracted_value ?? "").match(/ACCT-\d+/g) ?? []).some((a) => accounts.has(a)),
+  );
+  const docs = new Set(
+    [...benefit, ...conceal, { why: "", items: [...selfApproval, ...corroborating] }].flatMap((f) =>
+      f.items.map((i) => i.document_id),
+    ),
+  );
+  return docs.size >= 2;
+}
+
 export function checkProof(draft: Draft, built: BuildResult, ctx: ProofContext): ProofVerdict {
   const p = draft.person_id;
   const cited = new Set(draft.document_ids);

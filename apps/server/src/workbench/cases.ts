@@ -16,6 +16,7 @@ import {
   type WbStrength,
 } from "@audit-clue/contracts";
 import type { Analysis } from "./analysis.ts";
+import { isProvenByEvidence } from "../evidence/proof.ts";
 import { type Decisions, decided } from "./decisions.ts";
 import { money, month, monthShort, n, of, plural, shortTitle, usd } from "./format.ts";
 import { rightsOf } from "./rules.ts";
@@ -523,10 +524,10 @@ export type CaseContext = {
 };
 
 function strengthOf(m: CaseModel, p: Profile, evidence: EvidenceItem[]): WbStrength {
-  const docs = evidence.filter((e) => e.person_id === m.person_id && e.source === "pbc");
-  const supports = docs.filter((e) => e.stance === "supports").length;
-  const refutes = docs.filter((e) => e.stance === "refutes").length;
-  if (supports >= 2 && refutes === 0) return "proven";
+  if (isProvenByEvidence(m.person_id, evidence)) return "proven";
+  const supports = evidence.filter(
+    (e) => e.person_id === m.person_id && e.source === "pbc" && e.stance === "supports",
+  ).length;
   const signals = m.byTest.size + (p.gain.finding ? 1 : 0) + (supports ? 1 : 0);
   return signals >= 2 ? "supported" : "indication";
 }

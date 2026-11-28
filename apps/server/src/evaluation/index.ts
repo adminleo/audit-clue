@@ -7,9 +7,11 @@ import { z } from "zod";
 import {
   criterionOf,
   detectedCases,
+  type EvidenceItem,
   type EvalAccusation,
   type EvalCulprit,
   type EvalDetectedRow,
+  type EvalLive,
   type EvalScheme,
   type EvalStatus,
   type Evaluation,
@@ -21,7 +23,10 @@ import {
 import { Cloud } from "../cloud.ts";
 import { recordRun } from "./runs.ts";
 import type { Config } from "../config.ts";
+import { attributeLeads } from "../detectors/attribution.ts";
+import { isProvenByEvidence } from "../evidence/proof.ts";
 import type { PbcClient } from "../pbc/client.ts";
+import { type CachedBundle, nextRequest, settledTargetsFromStore } from "../planner/index.ts";
 import { detectorTitle } from "../workbench/detectors.ts";
 import { type Workbench, WbError } from "../workbench/engine.ts";
 import type { TestRun } from "../workbench/tests.ts";
@@ -72,8 +77,135 @@ export type EvalInput = {
   explained: ReadonlyMap<string, Explanation[]>;
   /** Schemes found on a supplier, payee or employee record that no document has tied to a person yet. */
   schemes: readonly EvalScheme[];
+  /** Optional local artifacts used to compute live current-code proof & planner-replay totals (0 API calls). */
+  leads?: readonly Lead[];
+  evidence?: readonly EvidenceItem[];
+  cachedResponses?: readonly CachedBundle[];
   cloud: Evaluation["cloud"];
 };
+
+/**
+ * Replays the current deterministic planner and proof gate strictly over locally held leads, evidence, and
+ * cached PBC responses (0 network calls, 0 live units), so Admin → Evaluation reflects live code changes
+ * alongside the frozen challenge-server totals.
+ */
+export function computeLiveEvaluation(
+  leads: readonly Lead[],
+  evidence: readonly EvidenceItem[],
+  cachedResponses: readonly CachedBundle[],
+  culpritIds: ReadonlySet<string>,
+  cards: readonly WbCaseCard[],
+): EvalLive {
+  // Ghost-employee records created without an HR action are instruments, never perpetrators.
+  const ghostTargets = new Set(
+    evidence
+      .filter((e) => e.stance === "supports" && /\.record_created$/.test(e.field) && e.extracted_value)
+      .flatMap((e) => {
+        const target = e.extracted_value?.match(/\b(p-\d{5})\b/)?.[1];
+        return target && target !== e.person_id ? [target] : [];
+      }),
+  );
+
+  // Live proof gate over open cases (aligned with workbench `strengthOf` / `isProvenByEvidence`).
+  const caseIds = new Set(cards.map((c) => c.person_id));
+  const provenPeople = [...caseIds].filter((pid) => !ghostTargets.has(pid) && isProvenByEvidence(pid, evidence));
+  const provenRight = provenPeople.filter((pid) => culpritIds.has(pid)).length;
+  const provenWrong = provenPeople.filter((pid) => !culpritIds.has(pid)).length;
+
+  // Live local replay of the current deterministic planner from free-data leads (document_attribution stripped).
+  const bundleByTx = new Map<string, CachedBundle>();
+  for (const res of cachedResponses) {
+    for (const tx of res._requested_ids ?? []) bundleByTx.set(tx, res);
+  }
+  const evByDoc = new Map<string, EvidenceItem[]>();
+  for (const e of evidence) {
+    if (e.source === "pbc" && e.document_id) {
+      const list = evByDoc.get(e.document_id) ?? [];
+      list.push(e);
+      evByDoc.set(e.document_id, list);
+    }
+  }
+
+  let simLeads: Lead[] = leads.map((l) =>
+    l.subject && l.signals.some((s) => s.detector_id === "document_attribution")
+      ? {
+          ...l,
+          person_id: "",
+          status: "open",
+          signals: l.signals.filter((s) => s.detector_id !== "document_attribution"),
+        }
+      : { ...l },
+  );
+
+  const requested = new Set<string>();
+  const revealedBundles: CachedBundle[] = [];
+  const revealedEv: EvidenceItem[] = [];
+  const revealedDocs: { document_id: string; tx_ids: string[]; text: string }[] = [];
+  const seenDocs = new Set<string>();
+  const foundCulprits = new Set<string>();
+  let plannerUnits = 0;
+  let bestFound = 0;
+  let unitsToFind = 0;
+
+  // Cap iterations to cached entry count so replay always terminates cleanly.
+  const maxSteps = bundleByTx.size;
+  for (let step = 0; step < maxSteps; step++) {
+    const settledTargets = settledTargetsFromStore(simLeads, revealedEv, revealedBundles);
+    const next = nextRequest(simLeads, (tx) => requested.has(tx) || !bundleByTx.has(tx), { settledTargets });
+    if (!next) break;
+    const tx = next.tx_ids[0]!;
+    requested.add(tx);
+    plannerUnits += 1;
+
+    const bundle = bundleByTx.get(tx);
+    if (bundle) {
+      revealedBundles.push(bundle);
+      for (const d of bundle.documents ?? []) {
+        if (seenDocs.has(d.document_id)) continue;
+        seenDocs.add(d.document_id);
+        revealedDocs.push({ document_id: d.document_id, tx_ids: [tx], text: "" });
+        const items = evByDoc.get(d.document_id) ?? [];
+        revealedEv.push(...items);
+        for (const item of items) {
+          if (item.stance === "supports" && item.person_id && culpritIds.has(item.person_id)) {
+            foundCulprits.add(item.person_id);
+          }
+        }
+      }
+      simLeads = attributeLeads(simLeads, revealedEv, revealedDocs);
+      for (const l of simLeads) {
+        if (
+          l.person_id &&
+          culpritIds.has(l.person_id) &&
+          l.signals.some((s) => s.detector_id === "document_attribution")
+        ) {
+          foundCulprits.add(l.person_id);
+        }
+      }
+    }
+
+    if (foundCulprits.size > bestFound) {
+      bestFound = foundCulprits.size;
+      unitsToFind = plannerUnits;
+    }
+    if (culpritIds.size > 0 && foundCulprits.size >= culpritIds.size) break;
+  }
+
+  const replayWrong = [...caseIds].filter(
+    (pid) => !culpritIds.has(pid) && !ghostTargets.has(pid) && isProvenByEvidence(pid, revealedEv),
+  ).length;
+
+  return {
+    proven_right: provenRight,
+    proven_wrong: provenWrong,
+    proven_total: provenPeople.length,
+    planner_units: plannerUnits,
+    planner_units_to_find: unitsToFind,
+    planner_found: bestFound,
+    planner_wrong: replayWrong,
+    cached_entries: bundleByTx.size,
+  };
+}
 
 /** "Jordan A. Example" → "jordan a example"; accents and punctuation dropped. */
 const norm = (s: string) =>
@@ -218,6 +350,10 @@ export function evaluate(input: EvalInput): Evaluation {
   const total = culprits.length + missed;
   const hits = culprits.filter((c) => c.status === "detected").length;
   const units = int(team.metered?.metered_units);
+  const live =
+    input.leads && input.evidence && input.cachedResponses
+      ? computeLiveEvaluation(input.leads, input.evidence, input.cachedResponses, culpritIds, cards)
+      : null;
   return {
     dataset: input.dataset,
     team: team.team ?? null,
@@ -234,6 +370,7 @@ export function evaluate(input: EvalInput): Evaluation {
       accusations_wrong: accusations.filter((a) => a.correct === false).length,
       units,
     },
+    live,
     culprits,
     missed,
     detected: rows,
@@ -283,8 +420,9 @@ export async function evaluationFor(
   cfg: Config,
   pbc: PbcClient,
   wb: Workbench,
-  opts: { fresh?: boolean; openedBy?: string } = {},
+  opts: { fresh?: boolean; rescan?: boolean; openedBy?: string } = {},
 ): Promise<Evaluation> {
+  if (opts.rescan) await wb.scan();
   const cloudClient = cloudOf(cfg);
   const [team, a, cards, tests, cloud] = await Promise.all([
     teamResults(cfg, pbc, opts.fresh ?? false),
@@ -302,6 +440,9 @@ export async function evaluationFor(
     tests,
     explained: explainedByPerson(a.runs),
     schemes: openSchemes(a.leads),
+    leads: a.leads,
+    evidence: wb.evidenceItems(),
+    cachedResponses: pbc.cachedResponses(),
     cloud,
   });
   if (!cloudClient || !cloud?.ok) return e;
