@@ -99,6 +99,26 @@ export const EvalScore = z.object({
   units: z.int(),
 });
 
+/** Live metrics of the current code on locally held data + cached documents (0 API calls). */
+export const EvalLive = z.object({
+  /** Culprits currently proven by the proof gate from held documents. */
+  proven_right: z.int(),
+  /** Non-culprits wrongly marked proven by the proof gate (target: 0). */
+  proven_wrong: z.int(),
+  /** Total cases currently marked proven by the proof gate. */
+  proven_total: z.int(),
+  /** Total units used when replaying the current deterministic planner over locally cached entries. */
+  planner_units: z.int(),
+  /** Fewest planner units needed to reach peak culprits found in the local replay. */
+  planner_units_to_find: z.int(),
+  /** Known culprits reached (proven or document-attributed) during the live local replay. */
+  planner_found: z.int(),
+  /** Non-culprits wrongly marked proven during the live local replay (target: 0). */
+  planner_wrong: z.int(),
+  /** Cached entries available to the local replay. */
+  cached_entries: z.int(),
+});
+
 export const Evaluation = z.object({
   dataset: z.string(),
   team: z.string().nullable(),
@@ -106,6 +126,8 @@ export const Evaluation = z.object({
   released: z.boolean(),
   fetched_at: z.iso.datetime({ offset: true }),
   score: EvalScore,
+  /** Live current-code proof-gate and planner-replay metrics (separate from frozen server history). */
+  live: EvalLive.nullable().default(null),
   culprits: z.array(EvalCulprit),
   /** Culprits the server counts as missed; it does not name them. */
   missed: z.int(),
@@ -136,4 +158,5 @@ export type EvalCulprit = z.infer<typeof EvalCulprit>;
 export type EvalScheme = z.infer<typeof EvalScheme>;
 export type EvalDetectedRow = z.infer<typeof EvalDetectedRow>;
 export type EvalScore = z.infer<typeof EvalScore>;
+export type EvalLive = z.infer<typeof EvalLive>;
 export type Evaluation = z.infer<typeof Evaluation>;

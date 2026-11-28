@@ -10,7 +10,7 @@ import { ENTER, EXIT, fade, scrollBehavior } from "../motion.tsx";
 import { PdfViewer } from "../pdf/PdfViewer.tsx";
 import { useWb } from "./data.tsx";
 import { land, launchFlight } from "./flight.ts";
-import { EntryOriginals, OriginalView } from "./original.tsx";
+import { EntryOriginals, OriginalView, SheetFrame, SheetTable } from "./original.tsx";
 import { useWide } from "./ui.tsx";
 
 type DrawerCtx = {
@@ -239,10 +239,21 @@ function KeyRows({ rows }: { rows: WbRows }) {
     marked.length && marked.length < rows.rows.length ? marked.slice(0, KEY_ROWS) : rows.rows.slice(0, KEY_ROWS);
   const shown = all ? rows : { ...rows, rows: key, shown: key.length };
   return (
-    <div className="mt-5">
-      <RowsTable rows={shown} dense fresh={all ? new Set(rows.rows.filter((r) => !key.includes(r))) : undefined} />
+    <div>
+      <SheetTable
+        head={rows.columns.map((c) => c.label)}
+        numeric={rows.columns.map((c) => c.numeric)}
+        rows={shown.rows.map((r) => ({
+          n: rows.rows.indexOf(r) + 1,
+          highlight: r.highlight,
+          cells: r.cells.map((cell, j) => (TX_PATTERN.test(cell) ? <EntryCell key={j} id={cell} /> : cell)),
+        }))}
+      />
       {!all && rows.rows.length > key.length && (
-        <button onClick={() => setAll(true)} className="mt-1 text-[13px] font-medium text-accent hover:underline">
+        <button
+          onClick={() => setAll(true)}
+          className="px-3.5 py-2 text-[13px] font-medium text-accent hover:underline"
+        >
           Show all {rows.total.toLocaleString("en-US")} rows
         </button>
       )}
@@ -251,8 +262,9 @@ function KeyRows({ rows }: { rows: WbRows }) {
 }
 
 /**
- * One thing first, straight to the point: the original itself (or the paper behind an entry), else the shape and the
- * rows that matter, else the passage. Everything else sits folded under "Details".
+ * The source as its original, nothing else: a document as itself (PDF pages, the HTML page, a CSV sheet), a ledger
+ * entry as the documents received for it and its lines, a set of lines (what a red flag hit, a payroll history) as
+ * the sheet they come from, with the lines that matter first. A chart stays where the shape is the point.
  */
 function SourceBody({ id }: { id: string }) {
   const { push } = useDrawer();
@@ -261,10 +273,7 @@ function SourceBody({ id }: { id: string }) {
   if (state.error) return <p className="mt-6 text-[13px] text-ink-2">Could not read this source: {state.error}</p>;
   if (!v) return <p className="mt-6 text-[13px] text-muted">Reading {id.split(":")[0]} records…</p>;
   const pdf = !v.original ? v.passage?.pdf_url : null;
-  const paper = v.originals.length > 0 || Boolean(v.original) || Boolean(pdf);
-  const rowsUp = !paper && Boolean(v.rows);
-  const chartUp = !paper && Boolean(v.chart);
-  const passageUp = !paper && !v.rows && Boolean(v.passage);
+  const sheetName = `${v.title.replace(/^Source · /, "")} · ${v.scope}`;
   return (
     <>
       <p className="mt-1 text-[13px] text-muted">{v.scope}</p>
@@ -279,9 +288,13 @@ function SourceBody({ id }: { id: string }) {
           className="mt-5 h-[62vh] overflow-hidden rounded-lg border border-line"
         />
       )}
-      {chartUp && <Bars chart={v.chart!} />}
-      {rowsUp && <KeyRows rows={v.rows!} />}
-      {passageUp && <PassageBlock passage={v.passage!} folded={false} />}
+      {!v.original && !pdf && v.chart && <Bars chart={v.chart} />}
+      {!v.original && !pdf && v.rows && (
+        <SheetFrame name={v.originals.length ? `Ledger lines · ${v.scope.split(" · ")[0]}` : sheetName}>
+          <KeyRows rows={v.rows} />
+        </SheetFrame>
+      )}
+      {!v.original && !pdf && !v.rows && v.passage && <PassageBlock passage={v.passage} folded={false} />}
       {v.more && (
         <button
           onClick={() => push(v.more!.source_id)}
@@ -290,31 +303,6 @@ function SourceBody({ id }: { id: string }) {
           {v.more.label}
         </button>
       )}
-      <details className="group mt-6 border-t border-line pt-3">
-        <summary className="cursor-pointer list-none text-[13px] font-medium text-muted marker:hidden hover:text-ink">
-          <span className="mr-1 inline-block transition-transform group-open:rotate-90">›</span> Details
-        </summary>
-        {v.chart && !chartUp && <Bars chart={v.chart} />}
-        {v.rows && !rowsUp && (
-          <div className="mt-4">
-            <p className="mb-1 text-[12px] font-medium text-muted">{v.originals.length ? "In the ledger" : "Rows"}</p>
-            <RowsTable rows={v.rows} dense />
-          </div>
-        )}
-        {v.passage && !passageUp && (
-          <div className="mt-4">
-            <p className="mb-1 text-[12px] font-medium text-muted">Text as read</p>
-            <div className="rounded-lg border border-line bg-bg/60 p-4">
-              <Passage text={v.passage.text} highlights={v.passage.highlights} />
-            </div>
-          </div>
-        )}
-        <p className="mt-4 text-[12px] font-medium text-muted">How this was computed</p>
-        <p className="mt-1 text-[13px] text-ink-2">{v.computed.rule}</p>
-        <pre className="num mt-2 overflow-x-auto rounded-md bg-bg p-3 text-[11.5px] leading-relaxed text-ink-2">
-          {v.computed.query}
-        </pre>
-      </details>
     </>
   );
 }

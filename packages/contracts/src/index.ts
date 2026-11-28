@@ -224,7 +224,16 @@ export const PayloadValidation = z.object({
 export const ProofVerdict = z.object({
   person_id: z.string(),
   verdict: z.enum(["proven", "strong", "insufficient"]),
-  checks: z.array(z.object({ id: z.string(), ok: z.boolean(), detail: z.string(), evidence_ids: z.array(z.string()) })),
+  checks: z.array(
+    z.object({
+      id: z.string(),
+      ok: z.boolean(),
+      detail: z.string(),
+      evidence_ids: z.array(z.string()),
+      /** The cited documents the check rests on (opened from the check). */
+      document_ids: z.array(z.string()).default([]),
+    }),
+  ),
   missing: z.array(z.string()),
 });
 /** A human releases a draft below "proven": the reason goes to the audit trail. */

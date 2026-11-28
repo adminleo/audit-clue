@@ -3,7 +3,7 @@
  * the truth: it names the culprits we have found, counts the ones we missed, and marks every accusation right or
  * wrong. Each culprit row says where the app leaves that person, so a miss points at the test or rule to fix.
  */
-import { useCallback, useState } from "react";
+import { useState } from "react";
 import { Link } from "react-router";
 import {
   type EvalCulprit,
@@ -186,10 +186,18 @@ function Section({ title, note, children }: { title: string; note?: string; chil
 
 function Report({ e }: { e: EvaluationData }) {
   const s = e.score;
+  const live = e.live;
   const found = e.culprits.length;
   const falsePositives = e.detected.filter((r) => !r.culprit);
   const wrong = e.accusations.filter((a) => a.correct === false);
   const rankOf = new Map(e.detected.map((r) => [r.person_id, r.rank]));
+  const hasReplay = Boolean(live && live.cached_entries > 0);
+  const replayPerCulprit =
+    live && live.planner_found > 0
+      ? `${(live.planner_units_to_find / live.planner_found).toFixed(1).replace(/\.0$/, "")} per culprit (${n(live.planner_found)} found)`
+      : live && live.cached_entries > 0
+        ? `${n(live.planner_units)} spent over ${n(live.cached_entries)} cached`
+        : undefined;
   return (
     <>
       <dl className="mt-8 grid grid-cols-2 gap-x-8 gap-y-6 border-y border-line py-6 md:grid-cols-4">
@@ -203,16 +211,32 @@ function Report({ e }: { e: EvaluationData }) {
           value={`${n(s.detected_culprits)} of ${n(s.detected)}`}
           detail={`precision ${pct(s.precision)} · ${n(s.top_hits)} in the first ${n(s.culprits)} rows`}
         />
-        <Figure
-          label="Accusations"
-          value={`${n(s.accusations_correct)} right`}
-          detail={`${n(s.accusations_wrong)} wrong · ${n(e.accusations.length)} sent`}
-        />
-        <Figure
-          label="Units metered"
-          value={n(s.units)}
-          detail={found ? `${(s.units / found).toFixed(1).replace(/\.0$/, "")} per culprit found` : undefined}
-        />
+        {live ? (
+          <Figure
+            label="Proof gate (live code)"
+            value={`${n(live.proven_right)} right · ${n(live.proven_wrong)} wrong`}
+            detail={`server history: ${n(s.accusations_correct)} right, ${n(s.accusations_wrong)} wrong (${n(e.accusations.length)} sent)`}
+          />
+        ) : (
+          <Figure
+            label="Accusations"
+            value={`${n(s.accusations_correct)} right`}
+            detail={`${n(s.accusations_wrong)} wrong · ${n(e.accusations.length)} sent`}
+          />
+        )}
+        {hasReplay && live ? (
+          <Figure
+            label="Planner units (live replay)"
+            value={n(live.planner_units_to_find || live.planner_units)}
+            detail={`${replayPerCulprit ? `${replayPerCulprit} · ` : ""}server metered: ${n(s.units)}`}
+          />
+        ) : (
+          <Figure
+            label="Units metered"
+            value={n(s.units)}
+            detail={found ? `${(s.units / found).toFixed(1).replace(/\.0$/, "")} per culprit found` : undefined}
+          />
+        )}
       </dl>
 
       <Section
@@ -369,37 +393,44 @@ function Report({ e }: { e: EvaluationData }) {
 export function Evaluation() {
   const state = useApi("/api/admin/evaluation", EvaluationSchema);
   const [fresh, setFresh] = useState<{ data?: EvaluationData; error?: string; busy: boolean }>({ busy: false });
-  const readAgain = useCallback(() => {
-    setFresh((f) => ({ ...f, busy: true }));
-    api("/api/admin/evaluation?fresh=1", EvaluationSchema).then(
+  function runEvaluation(rescan: boolean) {
+    setFresh((f) => ({ ...f, busy: true, error: undefined }));
+    const url = rescan ? "/api/admin/evaluation?fresh=1&rescan=1" : "/api/admin/evaluation?fresh=1";
+    api(url, EvaluationSchema).then(
       (data) => setFresh({ data, busy: false }),
       (err: Error) => setFresh((f) => ({ ...f, error: err.message, busy: false })),
     );
-  }, []);
+  }
   const e = fresh.data ?? state.data;
+  const error = fresh.error ?? (fresh.data || fresh.busy ? undefined : state.error);
   return (
     <div>
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Evaluation</h1>
           <p className="mt-1 max-w-[70ch] text-[14px] text-muted">
-            The Analyst page against the challenge server's own results
+            Live score of the current code against the challenge server's truth
             {e && (
               <>
                 {" "}
                 for <span className="text-ink-2">{e.team ?? "our team"}</span> on{" "}
-                <span className="text-ink-2">{e.dataset}</span>, read {when(e.fetched_at)}
+                <span className="text-ink-2">{e.dataset}</span>, updated {when(e.fetched_at)}
               </>
             )}
             .
           </p>
         </div>
-        <Btn size="sm" onClick={readAgain} disabled={fresh.busy || !e}>
-          {fresh.busy ? "Reading…" : "Read results again"}
-        </Btn>
+        <div className="flex items-center gap-2">
+          <Btn size="sm" onClick={() => runEvaluation(false)} disabled={fresh.busy || (!e && !state.error)}>
+            {fresh.busy ? "Updating…" : "Refresh"}
+          </Btn>
+          <Btn size="sm" kind="primary" onClick={() => runEvaluation(true)} disabled={fresh.busy || !e}>
+            {fresh.busy ? "Re-scanning…" : "Re-scan & update"}
+          </Btn>
+        </div>
       </div>
-      <ErrorLine error={fresh.error ?? state.error} />
-      {e ? <Report e={e} /> : !state.error && <Working>Scoring the Analyst page against the results…</Working>}
+      <ErrorLine error={error} />
+      {e ? <Report e={e} /> : !error && <Working>Scoring the Analyst page against the results…</Working>}
     </div>
   );
 }

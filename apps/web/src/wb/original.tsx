@@ -4,7 +4,7 @@
  * sweeps in once the sheet has landed. Only files already received or in the records zip are read: nothing here
  * requests a document.
  */
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { type WbOriginal, WbSourceView } from "@audit-clue/contracts";
 import { TabIndicator } from "../motion.tsx";
 import { PdfViewer } from "../pdf/PdfViewer.tsx";
@@ -172,6 +172,54 @@ export function parseCsv(text: string): string[][] {
 
 const SHEET_ROWS = 400;
 
+/** One line of a sheet: its number in the file, its cells, and whether it is a line the claim rests on. */
+export type SheetRow = { n: number; cells: ReactNode[]; highlight?: boolean };
+
+/**
+ * Every sheet looks the same, whether it is a received CSV or lines read from the ledger or the records: numbered
+ * lines, monospace, one line per row (scroll sideways for long ones), the header kept in view.
+ */
+export function SheetTable({ head, rows, numeric = [] }: { head: string[]; rows: SheetRow[]; numeric?: boolean[] }) {
+  return (
+    <div className="max-h-[64vh] overflow-auto">
+      <table className="num w-full border-collapse text-[11.5px] leading-[22px]">
+        <thead className="sticky top-0 z-[1] bg-[#fbfaf7]">
+          <tr>
+            <th className="w-8 border-b border-r border-[#e8e2d6] px-2 text-right font-normal text-faint" />
+            {head.map((h, i) => (
+              <th
+                key={i}
+                className={`whitespace-nowrap border-b border-[#e8e2d6] px-2 font-semibold text-ink-2 ${numeric[i] ? "text-right" : "text-left"}`}
+              >
+                {h}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr
+              key={r.n}
+              data-key-row={r.highlight || undefined}
+              className={r.highlight ? "bg-accent-soft/70" : "odd:bg-[#fdfcf9]"}
+            >
+              <td className="border-r border-[#e8e2d6] px-2 text-right text-faint">{r.n}</td>
+              {r.cells.map((cell, j) => (
+                <td
+                  key={j}
+                  className={`whitespace-nowrap border-b border-[#f0ebe1] px-2 ${numeric[j] ? "text-right" : ""}`}
+                >
+                  {cell}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 function CsvOriginal({ original }: { original: WbOriginal }) {
   const res = useText(original.url);
   const text = res?.text;
@@ -187,44 +235,49 @@ function CsvOriginal({ original }: { original: WbOriginal }) {
   const marked = (cell: string) =>
     original.quotes.some((q) => q && (cell.includes(q) || (cell && q.includes(cell) && cell.length > 3)));
   return (
-    <div className="wb-sheet-paper max-h-[64vh] overflow-auto">
-      <table className="num w-full border-collapse text-[11.5px] leading-[22px]">
-        <thead className="sticky top-0 bg-[#fbfaf7]">
-          <tr>
-            <th className="w-8 border-b border-r border-[#e8e2d6] px-2 text-right font-normal text-faint" />
-            {head?.map((h, i) => (
-              <th
-                key={i}
-                className="whitespace-nowrap border-b border-[#e8e2d6] px-2 text-left font-semibold text-ink-2"
-              >
-                {h}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {body.slice(0, SHEET_ROWS).map((r, i) => (
-            <tr key={i} className="odd:bg-[#fdfcf9]">
-              <td className="border-r border-[#e8e2d6] px-2 text-right text-faint">{i + 1}</td>
-              {r.map((cell, j) => (
-                <td key={j} className="whitespace-nowrap border-b border-[#f0ebe1] px-2">
-                  {marked(cell) ? <mark className="wb-quote">{cell}</mark> : cell}
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
+    <>
+      <SheetTable
+        head={head ?? []}
+        rows={body.slice(0, SHEET_ROWS).map((r, i) => ({
+          n: i + 1,
+          cells: r.map((cell, j) =>
+            marked(cell) ? (
+              <mark key={j} className="wb-quote">
+                {cell}
+              </mark>
+            ) : (
+              cell
+            ),
+          ),
+        }))}
+      />
       {body.length > SHEET_ROWS && (
         <p className="px-3 py-2 text-[12px] text-muted">
           First {SHEET_ROWS} of {body.length} rows. The whole file opens with “Open the file”.
         </p>
       )}
-    </div>
+    </>
   );
 }
 
 // ---- the sheet ---------------------------------------------------------------------------------
+
+/** Lines read from a sheet (the ledger, payroll, a records CSV) on the same paper as an original. */
+export function SheetFrame({ name, children }: { name: string; children: ReactNode }) {
+  return (
+    <figure className="wb-paper mt-5">
+      <figcaption className="flex items-center gap-2 border-b border-[#ece6da] px-3.5 py-2 text-[12px]">
+        <span className="rounded bg-[#f3efe6] px-1.5 py-px text-[10.5px] font-medium uppercase tracking-[0.06em] text-ink-2">
+          Sheet
+        </span>
+        <span className="min-w-0 flex-1 truncate text-ink-2" title={name}>
+          {name}
+        </span>
+      </figcaption>
+      {children}
+    </figure>
+  );
+}
 
 /** One original on paper: a small file tab on top, the file itself below, a link to open it alone. */
 export function OriginalView({ original }: { original: WbOriginal }) {
