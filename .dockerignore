@@ -1,0 +1,13 @@
+.git
+.github
+.claude
+**/node_modules
+**/dist
+.env
+.env.*
+data
+cache
+state
+logs
+design
+*.md
