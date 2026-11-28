@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { loadConfig } from "../config.ts";
 import { type Db, openDb } from "../db.ts";
 import { clusters, neighbourhood, path, sharedNodes } from "./queries.ts";
+import { graphSink } from "../evidence/sink.ts";
 import { addEdges, addressId, buildFromFreeData, type EdgeInput, readGraph } from "./store.ts";
 
 const FIXTURES = join(import.meta.dir, "fixtures", "field-guide");
@@ -186,4 +187,23 @@ test("neighbourhood keeps every document edge and marks the focus", async () => 
   expect(view?.nodes.find((n) => n.focus)?.id).toBe("p-00031");
   for (const r of ["owns", "manages", "onboarded", "requested", "wrote_to"])
     expect(view?.edges.some((e) => e.relation === r)).toBe(true);
+});
+
+test("the evidence reader's edges (single tx_id, no origin) land in the store as document edges", async () => {
+  const sink = graphSink(db);
+  await sink(
+    [
+      {
+        source: "p-00091",
+        target: "supplier-00484",
+        relation: "requested",
+        evidence_id: "ev-x",
+        tx_id: "GJ-2025-0009640",
+      },
+    ],
+    [],
+  );
+  const stored = (await readGraph(db)).edges.find((e) => e.source === "p-00091" && e.relation === "requested");
+  expect(stored?.origin).toBe("document");
+  expect(stored?.tx_ids).toEqual(["GJ-2025-0009640"]);
 });

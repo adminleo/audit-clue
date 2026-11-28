@@ -27,7 +27,7 @@ import { parseFile } from "../evidence/parse/index.ts";
 import { readReceived } from "../evidence/index.ts";
 import type { PbcClient } from "../pbc/client.ts";
 import type { Store } from "../store.ts";
-import { runDetectors } from "../detectors/v0.ts";
+import { ensureDetectorLeads } from "../detectors/run.ts";
 import { analyse, type Analysis } from "./analysis.ts";
 import { type CaseContext, caseCards, caseFile, caseRequestsUsed } from "./cases.ts";
 import { decided, Decisions } from "./decisions.ts";
@@ -132,9 +132,8 @@ export class Workbench {
    * recomputes red flags and cases. Auditor decisions stay as they are.
    */
   async scan(): Promise<{ leads: number; people: number; red_flags: number }> {
-    const leads = await runDetectors(this.cfg.dataset, this.db);
-    mkdirSync(this.cfg.stateDir, { recursive: true });
-    writeFileSync(join(this.cfg.stateDir, "leads.json"), JSON.stringify(leads, null, 2) + "\n");
+    // The team's shared detect entry (every detector, free data only) writes leads.json atomically.
+    const leads = (await ensureDetectorLeads(this.cfg, this.db, true)) ?? [];
     this.analysisP = null;
     const a = await this.analysis();
     return {

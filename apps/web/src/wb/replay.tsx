@@ -1,18 +1,16 @@
 /**
  * How the audit was done, replayed for one person: the books scanned, the red flags tripped, could / did / gain,
  * the innocent explanations ruled out, what was checked and where it stands. Each step carries its evidence (a
- * chip that opens it beside the replay). Plus "Ask about this evidence": a question to Gemini about the evidence
- * that is open, answered with sources. Read-only: nothing here requests documents or records a decision.
+ * chip that opens it beside the replay). Questions go to the Chat tab ("Ask about this in Chat").
+ * Read-only: nothing here requests documents or records a decision.
  */
-import { type FormEvent, type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
+import { Link } from "react-router";
 import { z } from "zod";
 import { WbCaseFile, WbProgress, type WbSourceRef, WbSourceView, WbTest } from "@audit-clue/contracts";
-import { api } from "../api.ts";
-import { useLlmEnabled } from "../components/llm.ts";
 import { useWb } from "./data.tsx";
 import { useDrawer } from "./drawer.tsx";
 import { n, usd } from "./format.ts";
-import { sourceOf } from "./guide.tsx";
 import { Btn, SourceChip, STATE_LABEL, STRENGTH_LABEL, Working } from "./ui.tsx";
 
 const Tests = z.array(WbTest);
@@ -183,94 +181,22 @@ export function AuditReplay({ caseId, onDecide }: { caseId: string; onDecide: ()
   );
 }
 
-const AskSource = z.union([
-  z.object({ tx_id: z.string() }),
-  z.object({ document_id: z.string(), quote: z.string() }),
-  z.object({ zip_path: z.string() }),
-]);
-const Answer = z.object({
-  sentences: z.array(z.object({ text: z.string(), sources: z.array(AskSource) })),
-  dropped: z.int(),
-});
-
-/** "Ask about this evidence": a question about the evidence that is open, answered by Gemini with sources. */
-export function EvidenceAsk({ personId }: { personId: string }) {
-  const llm = useLlmEnabled();
+/**
+ * "Ask about this in Chat": one link, no second chat. It opens the Chat tab on this person with a question about
+ * the evidence that is open already filled in; the auditor edits or sends it there.
+ */
+export function AskInChat({ caseId }: { caseId: string }) {
   const { stack } = useDrawer();
   const id = stack.at(-1) ?? null;
   const view = useWb(id ? `/api/wb/source?id=${encodeURIComponent(id)}` : null, WbSourceView);
   const title = view.data?.source_id === id ? view.data.title.replace(/^Source · /, "") : null;
-  const [q, setQ] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [secs, setSecs] = useState(0);
-  const [answer, setAnswer] = useState<{ q: string; a: z.infer<typeof Answer> } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!busy) return;
-    const t = setInterval(() => setSecs((s) => s + 1), 1000);
-    return () => clearInterval(t);
-  }, [busy]);
-
-  async function ask(e: FormEvent) {
-    e.preventDefault();
-    const question = q.trim();
-    if (!question || busy) return;
-    setBusy(true);
-    setSecs(0);
-    setError(null);
-    try {
-      const a = await api("/api/llm/ask", Answer, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          question: title ? `${question} (About the evidence “${title}”.)` : question,
-          person_id: personId,
-        }),
-      });
-      setAnswer({ q: question, a });
-      setQ("");
-    } catch (err) {
-      setError((err as Error).message);
-    }
-    setBusy(false);
-  }
-
-  if (!llm) return null;
+  const ask = title ? `What does “${title}” tell us, and what is still missing?` : "";
+  const to = `/app/chat?case=${encodeURIComponent(caseId)}${ask ? `&ask=${encodeURIComponent(ask)}` : ""}`;
   return (
-    <div className="border-t border-line bg-bg/60 px-5 py-4">
-      {answer && (
-        <div className="mb-3 max-h-[220px] overflow-y-auto text-[14px] leading-relaxed">
-          <p className="text-[12px] text-muted">You asked: {answer.q}</p>
-          {answer.a.sentences.length ? (
-            answer.a.sentences.map((s, i) => (
-              <p key={i} className="mt-1.5">
-                {s.text}{" "}
-                {s.sources.map((src, j) => (
-                  <SourceChip key={j} source={sourceOf(src)} className="mx-0.5" />
-                ))}
-              </p>
-            ))
-          ) : (
-            <p className="mt-1.5 text-muted">Nothing in our data answers that with a source.</p>
-          )}
-          <p className="mt-1.5 text-[11px] text-faint">Worded by Gemini · only sentences with a source are kept</p>
-        </div>
-      )}
-      {error && <p className="mb-2 text-[13px] text-fraud">{error}</p>}
-      <form onSubmit={ask} className="flex gap-2">
-        <input
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          maxLength={500}
-          aria-label="Ask about this evidence"
-          placeholder={title ? `Ask about “${title}”…` : "Ask about this person's evidence…"}
-          className="min-w-0 flex-1 rounded-lg border border-line-2 bg-panel px-3 py-2 text-[14px] outline-none focus:border-ink-2"
-        />
-        <Btn size="sm" kind="primary" type="submit" disabled={busy || !q.trim()}>
-          {busy ? `${secs} s…` : "Ask"}
-        </Btn>
-      </form>
+    <div className="border-t border-line bg-bg/60 px-5 py-3 text-[14px]">
+      <Link to={to} className="font-medium text-ink underline-offset-4 hover:underline">
+        {title ? `Ask about “${title}” in Chat →` : "Ask about this person in Chat →"}
+      </Link>
     </div>
   );
 }

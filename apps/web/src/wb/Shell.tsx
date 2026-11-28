@@ -19,6 +19,8 @@ const MENU: { to: string; label: string }[] = [
   { to: "/app/rules", label: "How it should work" },
   { to: "/app/requests", label: "Requests" },
   { to: "/app/report", label: "Report and accusations" },
+  { to: "/app/leads", label: "Investigation leads" },
+  { to: "/app/reviews", label: "Evidence reviews" },
   { to: "/app/graph", label: "Evidence graph" },
 ];
 

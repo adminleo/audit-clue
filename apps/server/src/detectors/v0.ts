@@ -5,13 +5,24 @@
  */
 import { Lead } from "@audit-clue/contracts";
 import type { Dataset } from "@audit-clue/contracts";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { loadConfig } from "../config.ts";
 import type { Db } from "../db.ts";
+import { coversEntry, readControls, type Delegation, type EntryControl } from "./controls.ts";
+import { reconciliationLeads } from "./reconciliation.ts";
 
-const EXPENSE_SECOND_APPROVAL = 500; // POL-EXP: second approval from USD 500
 const NEAR_BAND = 0.9; // "just below" = within 10 % under a limit
 
 type Person = { person_id: string; employee_no: string; name: string; title: string };
-type Ctx = { ds: Dataset; db: Db; people: Map<string, Person>; delegations: Map<string, [string, string][]> };
+type Ctx = {
+  ds: Dataset;
+  db: Db;
+  people: Map<string, Person>;
+  delegations: Map<string, Delegation[]>;
+  controls: Awaited<ReturnType<typeof readControls>>;
+  delegationSources: string[];
+};
 
 const PERSON_ID = /\((p-\d+)\)/;
 export const personIdFromLabel = (label: string) => label.match(PERSON_ID)?.[1] ?? null;
@@ -26,29 +37,33 @@ export function peerRate(flagged: Set<string>, population: string[], people: Map
   return peers.filter((p) => flagged.has(p)).length / Math.max(peers.length, 1);
 }
 
-function covered(ctx: Ctx, personId: string, day: string) {
-  return (ctx.delegations.get(personId) ?? []).some(([from, to]) => from <= day && day <= to);
+function covered(ctx: Ctx, personId: string, entry: EntryControl) {
+  return (ctx.delegations.get(personId) ?? []).some((d) => coversEntry(d, entry));
 }
 
-async function context(ds: Dataset, db: Db): Promise<Ctx> {
+async function context(ds: Dataset, db: Db, recordsDir: string): Promise<Ctx> {
   const people = new Map(
     (await db.rows<Person>("SELECT person_id, employee_no, name, title FROM persons")).map((p) => [p.person_id, p]),
   );
-  const delegations = new Map<string, [string, string][]>();
+  const delegations = new Map<string, Delegation[]>();
   if (await db.hasTable("delegations")) {
-    for (const d of await db.rows<{ to: string; valid_from: string; valid_to: string }>(
-      "SELECT `to`, valid_from, valid_to FROM delegations",
-    )) {
+    for (const d of await db.rows<Delegation & { to: string }>("SELECT * FROM delegations")) {
       const to = personIdFromLabel(d.to);
-      if (to) delegations.set(to, [...(delegations.get(to) ?? []), [d.valid_from, d.valid_to]]);
+      if (to) delegations.set(to, [...(delegations.get(to) ?? []), d]);
     }
   }
-  return { ds, db, people, delegations };
+  const delegationSources = ["delegations/all.csv", "policy/POL-DOA.html"].filter((p) =>
+    existsSync(join(recordsDir, p)),
+  );
+  return { ds, db, people, delegations, controls: await readControls(recordsDir), delegationSources };
 }
 
 /** P3: many expense claims just under the second-approval limit. */
 async function expenseNearLimit(ctx: Ctx): Promise<Lead[]> {
-  const lo = EXPENSE_SECOND_APPROVAL * NEAR_BAND;
+  const rule = ctx.controls.expense;
+  if (!rule) return [];
+  const hi = rule.amount;
+  const lo = hi * NEAR_BAND;
   const rows = await ctx.db.rows<{ emp: string; n: string; near: string; repeats: string; sample_tx: string[] }>(
     `WITH c AS (
        SELECT extract(memo, 'employee ([0-9]+)') AS emp, document_number AS doc, sum(toFloat64(debit)) AS amt, any(tx_id) AS tx
@@ -57,7 +72,7 @@ async function expenseNearLimit(ctx: Ctx): Promise<Lead[]> {
        count() - uniqExact(round(amt, 2)) AS repeats,
        arraySlice(groupArrayIf(tx, amt >= {lo:Float64} AND amt < {hi:Float64}), 1, 3) AS sample_tx
      FROM c WHERE emp != '' GROUP BY emp HAVING n >= 10`,
-    { lo, hi: EXPENSE_SECOND_APPROVAL },
+    { lo, hi },
   );
   const byEmp = new Map([...ctx.people.values()].map((p) => [p.employee_no, p.person_id]));
   const stats = new Map(rows.flatMap((r) => (byEmp.has(r.emp) ? [[byEmp.get(r.emp)!, r] as const] : [])));
@@ -71,14 +86,14 @@ async function expenseNearLimit(ctx: Ctx): Promise<Lead[]> {
       dataset: ctx.ds,
       person_id: p,
       pattern_id: "P3",
-      hypothesis: `Expense claims kept just under the ${EXPENSE_SECOND_APPROVAL} second-approval limit.`,
+      hypothesis: `Expense claims cluster just below the ${hi} second-approval limit.`,
       signals: [
         {
           detector_id: "expense_near_limit",
           pattern_id: "P3",
-          summary: `${r.near} of ${r.n} claims between ${lo} and ${EXPENSE_SECOND_APPROVAL}; ${r.repeats} repeated amounts`,
+          summary: `${r.near} of ${r.n} claims between ${lo} and ${hi}; ${r.repeats} repeated amounts`,
           tx_ids: r.sample_tx,
-          zip_paths: ["policy/POL-EXP.html"],
+          zip_paths: [rule.path],
           weight: round(weight),
           base_rate: round(base),
         },
@@ -86,7 +101,7 @@ async function expenseNearLimit(ctx: Ctx): Promise<Lead[]> {
       suspicion_score: round(weight * (1 - base)),
       candidate_tx: r.sample_tx.map((t) => ({
         tx_id: t,
-        reason: "claim just under the limit: receipt vs. claimed amount",
+        reason: "Does the receipt match the claimed total, or does a documented allowance cover the difference?",
         expected_value: 0.6,
       })),
     });
@@ -95,16 +110,18 @@ async function expenseNearLimit(ctx: Ctx): Promise<Lead[]> {
 
 /** Control: entries prepared and approved by the same person, outside any delegation. */
 async function selfApproval(ctx: Ctx): Promise<Lead[]> {
-  const rows = await ctx.db.rows<{ p: string; n: string; selfs: [string, string][] }>(
-    `SELECT preparer_id AS p, uniqExact(tx_id) AS n,
-       groupUniqArrayIf((tx_id, toString(posting_date)), approver_id = preparer_id) AS selfs
-     FROM ledger WHERE preparer_id IS NOT NULL GROUP BY p HAVING n >= 10`,
+  const rows = await ctx.db.rows<{ p: string; n: string; selfs: [string, string, string, string, number][] }>(
+    `WITH entries AS (SELECT preparer_id AS p, tx_id, toString(min(posting_date)) AS day,
+       any(source) AS src, any(memo) AS note, sum(toFloat64(debit)) AS amt, max(approver_id = preparer_id) AS self
+       FROM ledger WHERE preparer_id IS NOT NULL GROUP BY p, tx_id)
+     SELECT p, count() AS n, groupArrayIf((tx_id, day, src, note, amt), self) AS selfs
+     FROM entries GROUP BY p HAVING n >= 10`,
   );
   const stats = new Map<string, { n: number; open: string[]; covered: number }>();
   for (const r of rows) {
     if (!ctx.people.has(r.p)) continue;
     const open = r.selfs
-      .filter(([, day]) => !covered(ctx, r.p, day))
+      .filter(([, day, source, memo, amt]) => !covered(ctx, r.p, { day, source, memo, amt }))
       .map(([t]) => t)
       .sort();
     stats.set(r.p, { n: Number(r.n), open, covered: r.selfs.length - open.length });
@@ -119,22 +136,24 @@ async function selfApproval(ctx: Ctx): Promise<Lead[]> {
       dataset: ctx.ds,
       person_id: p,
       pattern_id: "P13",
-      hypothesis: "Approves their own entries without a delegation that covers them.",
+      hypothesis: "Self-approved entries need verification against the recorded delegation's dates and scope.",
       signals: [
         {
           detector_id: "self_approval",
           pattern_id: "P13",
-          summary: `${s.open.length} of ${s.n} entries self-approved outside any delegation (${s.covered} covered by one)`,
+          summary: `${s.open.length} of ${s.n} entries self-approved without a matching recorded delegation (${s.covered} matched)`,
           tx_ids: s.open.slice(0, 3),
-          zip_paths: ["delegations/all.csv", "policy/POL-DOA.html"],
+          zip_paths: ctx.delegationSources,
           weight: round(weight),
           base_rate: round(base),
         },
       ],
       suspicion_score: round(weight * (1 - base)),
-      candidate_tx: s.open
-        .slice(0, 3)
-        .map((t) => ({ tx_id: t, reason: "self-approved entry: support and delegation", expected_value: 0.4 })),
+      candidate_tx: s.open.slice(0, 3).map((t) => ({
+        tx_id: t,
+        reason: "Who authorized this entry? Compare its approval history with the dated delegation and its scope.",
+        expected_value: 0.4,
+      })),
     });
   });
 }
@@ -147,8 +166,9 @@ async function approvalOverLimit(ctx: Ctx): Promise<Lead[]> {
       (a) => [a.title, /unlimited/i.test(a.approval_limit) ? Infinity : Number(a.approval_limit.replaceAll(",", ""))],
     ),
   );
-  const rows = await ctx.db.rows<{ a: string; tx: string; day: string; amt: number }>(
-    `SELECT approver_id AS a, tx_id AS tx, toString(min(posting_date)) AS day, sum(toFloat64(debit)) AS amt
+  const rows = await ctx.db.rows<EntryControl & { a: string; tx: string }>(
+    `SELECT approver_id AS a, tx_id AS tx, toString(min(posting_date)) AS day, sum(toFloat64(debit)) AS amt,
+       any(source) AS source, any(memo) AS memo
      FROM ledger WHERE approver_id IS NOT NULL GROUP BY a, tx`,
   );
   const over = new Map<string, [number, string][]>();
@@ -158,8 +178,11 @@ async function approvalOverLimit(ctx: Ctx): Promise<Lead[]> {
     if (!person) continue;
     total.set(r.a, (total.get(r.a) ?? 0) + 1);
     const limit = limits.get(person.title);
-    if (limit !== undefined && r.amt > limit && !covered(ctx, r.a, r.day))
-      over.set(r.a, [...(over.get(r.a) ?? []), [r.amt, r.tx]]);
+    if (limit !== undefined && r.amt > limit && !covered(ctx, r.a, r)) {
+      const hits = over.get(r.a);
+      if (hits) hits.push([r.amt, r.tx]);
+      else over.set(r.a, [[r.amt, r.tx]]);
+    }
   }
   const flagged = new Set(over.keys());
   return [...over].map(([p, hits]) => {
@@ -179,7 +202,7 @@ async function approvalOverLimit(ctx: Ctx): Promise<Lead[]> {
           pattern_id: "P6",
           summary: `${hits.length} of ${total.get(p)} approvals above ${limits.get(title)?.toLocaleString("en-US")}`,
           tx_ids: hits.slice(0, 3).map(([, t]) => t),
-          zip_paths: ["authority_matrix/all.csv", "delegations/all.csv"],
+          zip_paths: ["authority_matrix/all.csv", ...ctx.delegationSources],
           weight: round(weight),
           base_rate: round(base),
         },
@@ -187,7 +210,7 @@ async function approvalOverLimit(ctx: Ctx): Promise<Lead[]> {
       suspicion_score: round(weight * (1 - base)),
       candidate_tx: hits.slice(0, 3).map(([a, t]) => ({
         tx_id: t,
-        reason: `approved ${Math.round(a).toLocaleString("en-US")} above the role limit`,
+        reason: `Who authorized the ${a.toLocaleString("en-US")} entry? Check its approval record for a valid second signature or delegation.`,
         expected_value: 0.5,
       })),
     });
@@ -196,8 +219,15 @@ async function approvalOverLimit(ctx: Ctx): Promise<Lead[]> {
 
 export const DETECTORS = [expenseNearLimit, selfApproval, approvalOverLimit];
 
-export async function runDetectors(ds: Dataset, db: Db): Promise<Lead[]> {
-  const ctx = await context(ds, db);
+export async function runDetectors(
+  ds: Dataset,
+  db: Db,
+  recordsDir = join(loadConfig(ds).dataDir, "records"),
+): Promise<Lead[]> {
+  if (!(await db.hasTable("persons"))) return [];
+  const ctx = await context(ds, db, recordsDir);
   const leads = (await Promise.all(DETECTORS.map((d) => d(ctx)))).flat();
+  const employees = new Map([...ctx.people].map(([id, person]) => [person.employee_no, id]));
+  leads.push(...(await reconciliationLeads(ds, db, ctx.controls.closes, employees)));
   return leads.sort((a, b) => b.suspicion_score - a.suspicion_score);
 }

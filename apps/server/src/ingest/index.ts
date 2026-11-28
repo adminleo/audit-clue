@@ -77,6 +77,16 @@ async function download(cfg: Config, rawDir: string, recordsDir: string) {
     ["records", "records.zip"],
   ] as const) {
     if (existsSync(join(rawDir, file))) continue;
+    if (cfg.local) {
+      // A local company may bring a plain ledger.csv or an already unpacked records folder.
+      const plain = join(rawDir, "ledger.csv");
+      if (kind === "ledger" && existsSync(plain)) {
+        await Bun.write(join(rawDir, file), Bun.gzipSync(readFileSync(plain)));
+        continue;
+      }
+      if (kind === "records" && existsSync(recordsDir)) continue;
+      throw new Error(`${cfg.dataset}: put ${file} into ${rawDir} (local datasets are never downloaded)`);
+    }
     const res = await fetch(`${cfg.baseUrl}/api/${cfg.dataset}/downloads/${kind}`);
     if (!res.ok) throw new Error(`free download ${cfg.dataset}/${kind} failed: HTTP ${res.status}`);
     await Bun.write(join(rawDir, file), res);

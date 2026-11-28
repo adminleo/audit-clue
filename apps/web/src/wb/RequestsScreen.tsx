@@ -287,7 +287,11 @@ function RequestsList() {
         <div>
           <h1 className="text-[22px] font-semibold tracking-[-0.02em]">Requests</h1>
           <p className="mt-1 max-w-[640px] text-[14px] text-muted">
-            Documents to ask the company for, ranked by how many cases each answer would settle.
+            Documents to ask the company for, ranked by how many cases each answer would settle.{" "}
+            <Link className="underline" to="/app/planner">
+              Plan a request by ledger entry
+            </Link>
+            .
           </p>
         </div>
         {d && (

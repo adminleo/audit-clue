@@ -185,6 +185,9 @@ export function ChatScreen() {
   const fromCase = params.get("case");
   if (fromCase && list.length && started !== fromCase) {
     setStarted(fromCase);
+    // From the evidence panel ("Ask about this in Chat"): the question is filled in, the auditor sends it.
+    const ask = params.get("ask");
+    if (ask) setText(ask.slice(0, 500));
     setCurrent(fromCase);
     add({ kind: "case", caseId: fromCase });
   }

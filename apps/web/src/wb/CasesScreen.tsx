@@ -2,6 +2,7 @@
  * Cases: an overview of every case (↑ ↓, Enter), and one page per case with breadcrumbs, back, previous and next,
  * the case file and its evidence docked next to it (← → move between cases, Backspace goes back).
  */
+import { RelatedReviews } from "../pages/ExpenseReviews.tsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { z } from "zod";
@@ -21,7 +22,7 @@ import { api } from "../api.ts";
 import { useDecide, useWb, useWbCtx } from "./data.tsx";
 import { DrawerContent, useDrawer } from "./drawer.tsx";
 import { caseEvidencePack, download, StoryView } from "./guide.tsx";
-import { AuditReplay, EvidenceAsk } from "./replay.tsx";
+import { AskInChat, AuditReplay } from "./replay.tsx";
 import { ScanButton } from "./scan.tsx";
 import { n, usd } from "./format.ts";
 import {
@@ -581,6 +582,7 @@ function CaseFileView({ caseId, story, onStory }: { caseId: string; story: boole
             {!c.decided && <span className="text-faint"> · placed by the AI</span>}
           </p>
           <FoundBy ids={file.tests} />
+          <RelatedReviews personId={c.person_id} />
         </div>
         <div className="flex shrink-0 flex-col items-start gap-2 sm:items-end">
           <div className="flex gap-1.5">
@@ -669,7 +671,6 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
   const i = list.findIndex((c) => c.case_id === caseId);
   const prev = i > 0 ? list[i - 1] : undefined;
   const next = i >= 0 ? list[i + 1] : undefined;
-  const personId = list[i]?.person_id;
   const name = list[i]?.name ?? "Case";
 
   useEffect(() => {
@@ -750,9 +751,9 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
                 setTimeout(() => fileRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
               }}
             />
-            {!wide && personId && (
+            {!wide && (
               <div className="mt-6 overflow-hidden rounded-xl border border-line">
-                <EvidenceAsk personId={personId} />
+                <AskInChat caseId={caseId} />
               </div>
             )}
             <details
@@ -773,7 +774,7 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
             <div className="min-h-0 flex-1">
               <DrawerContent docked />
             </div>
-            {personId && <EvidenceAsk personId={personId} />}
+            <AskInChat caseId={caseId} />
           </aside>
         )}
       </div>

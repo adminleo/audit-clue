@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildEvidence } from "../evidence/build.ts";
 import { readBundle } from "../evidence/index.ts";
+import { ALL_COMPONENTS_OFF, ALL_COMPONENTS_ON, createSwitchableInvestigator } from "./ablation.ts";
 import { DEFAULT_PROFILES, generateSyntheticCompany } from "./generator.ts";
 import { evaluatePracticeReplay, evaluateSynthetic, PracticeCacheOracle } from "./oracle.ts";
 import { baselineV0Investigator, parsePolicyExpenseLimit } from "./runner.ts";
@@ -243,5 +244,54 @@ test("PracticeCacheOracle measures cache coverage & evidence/request and withhol
     expect(verified.entryPrecision).toBe(1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("PracticeCacheOracle keeps documents inside the cache document directory", () => {
+  const root = mkdtempSync(join(tmpdir(), "practice-cache-boundary-"));
+  try {
+    const cache = join(root, "cache");
+    const docs = join(cache, "docs");
+    const other = join(root, "other-company");
+    const tx = "GJ-2025-0000101";
+    mkdirSync(join(cache, "tx"), { recursive: true });
+    mkdirSync(docs);
+    mkdirSync(other);
+    writeFileSync(join(other, "receipt.csv"), "foreign company");
+    symlinkSync(other, join(docs, "wrong-company"), process.platform === "win32" ? "junction" : "dir");
+    writeFileSync(join(docs, "cached__receipt.csv"), "own company");
+    writeFileSync(
+      join(cache, "tx", tx + ".json"),
+      JSON.stringify({
+        documents: [
+          { document_id: "wrong-company", filename: "receipt.csv" },
+          { document_id: "cached", filename: "receipt.csv" },
+        ],
+      }),
+    );
+    const result = new PracticeCacheOracle(cache).request(tx, "verify document scope");
+    expect(result.docs.map((doc) => doc.document_id)).toEqual(["cached"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("switchable 5-component stack improves synthetic culprit recall dramatically over all-off baseline with zero decoy false positives", async () => {
+  const wOff = generateSyntheticCompany(DEFAULT_PROFILES[0]!);
+  const wOn = generateSyntheticCompany(DEFAULT_PROFILES[0]!);
+  try {
+    const offRes = await createSwitchableInvestigator("off", ALL_COMPONENTS_OFF).run(wOff.freeRecords, wOff.oracle, 20);
+    const offEval = evaluateSynthetic(wOff.profile, wOff.answerKey, offRes, wOff.oracle);
+
+    const onRes = await createSwitchableInvestigator("on", ALL_COMPONENTS_ON).run(wOn.freeRecords, wOn.oracle, 20);
+    const onEval = evaluateSynthetic(wOn.profile, wOn.answerKey, onRes, wOn.oracle);
+
+    expect(onEval.culpritsFound).toBeGreaterThan(offEval.culpritsFound);
+    expect(onEval.culpritsFound).toBeGreaterThanOrEqual(6);
+    expect(onEval.collusionCulpritsFound).toBeGreaterThanOrEqual(2);
+    expect(onEval.decoyAccusations).toBe(0);
+  } finally {
+    wOff.oracle.cleanup();
+    wOn.oracle.cleanup();
   }
 });

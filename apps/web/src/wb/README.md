@@ -10,7 +10,7 @@ Header:  [logo] Anron Manufacturing · FY2025   Detected | Chat   Jump to… ⌘
 Detected ► /app/cases                only the people the evidence points at (2+ warning signs, proof or your call); others behind a link
    └──► /app/cases/{case_id}         ← Cases / Name · 2 of 22   ‹ Previous  Next ›   Discuss in Chat
                                      case file (Found by …, Tell me the story, Evidence pack ↓) | evidence docked
-   └──► /app/cases/{case_id}         How the audit was done (animated replay) · evidence beside it · Ask about this evidence
+   └──► /app/cases/{case_id}         How the audit was done (animated replay) · evidence beside it · "Ask about it in Chat →"
 Red flags (menu) ► /app/tests        "How we found them": tests + every detector; Scan again; Add a red flag; Investigate → Chat
 Chat ──► /app/chat[?case=…|?flag=…]  full-screen guide: who is flagged and why, one case or one red flag at a time
 Menu ──► intake · rules · requests · report (accusations) · graph · account · admin · log out

@@ -1,0 +1,75 @@
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { parseHtml } from "../evidence/parse/html.ts";
+import { parsePdf } from "../evidence/parse/pdf.ts";
+
+export type Delegation = { valid_from: string; valid_to: string; scope: string; approval_limit?: string };
+export type EntryControl = { day: string; source: string; memo: string; amt: number };
+export type Close = { day: string; path: string };
+
+export function expenseThreshold(policy: string): number | null {
+  const value = policy.match(
+    /\bsecond\s+approval\s+(?:from|at|threshold(?:\s+of)?)\s*[:|]?\s*(?:[A-Z]{3}|[$€£])?\s*([\d,]+(?:\.\d{1,2})?)/i,
+  );
+  const amount = Number(value?.[1]?.replaceAll(",", ""));
+  return Number.isFinite(amount) && amount > 0 ? amount : null;
+}
+
+function files(root: string, dir: string): string[] {
+  return existsSync(join(root, dir))
+    ? readdirSync(join(root, dir))
+        .sort()
+        .map((f) => dir + "/" + f)
+    : [];
+}
+
+export async function readControls(recordsDir: string) {
+  const expensePolicies: { amount: number; path: string }[] = [];
+  for (const path of files(recordsDir, "policy").filter((p) => p.endsWith(".html"))) {
+    const text = parseHtml(readFileSync(join(recordsDir, path), "utf8")).text;
+    if (!/expense|travel/i.test(text)) continue;
+    const amount = expenseThreshold(text);
+    if (amount !== null) expensePolicies.push({ amount, path });
+  }
+  if (!expensePolicies.length) {
+    const pdfs = [
+      ...files(recordsDir, "policy").filter((p) => /\.pdf$/i.test(p)),
+      ...files(recordsDir, "company").filter((p) => /policy.*(?:exp|travel).*\.pdf$/i.test(p)),
+    ];
+    for (const path of pdfs) {
+      try {
+        const { text } = await parsePdf(readFileSync(join(recordsDir, path)));
+        if (!/expense|travel/i.test(text)) continue;
+        const amount = expenseThreshold(text);
+        if (amount !== null) expensePolicies.push({ amount, path });
+      } catch {
+        console.warn(`detectors: expense policy text unavailable in ${path}`);
+      }
+    }
+  }
+  // A financial-year trial balance supplies the reporting year. A dated period end takes precedence.
+  const closes: Close[] = [];
+  for (const path of files(recordsDir, "trial_balance").filter((p) => /\/\d{4}\.csv$/.test(p))) {
+    const header = readFileSync(join(recordsDir, path), "utf8").split(/\r?\n\s*\r?\n/, 1)[0] ?? "";
+    const year = header.match(/financial year\s+(\d{4})/i)?.[1];
+    const end = header.match(/^(?:financial year end|period end|closing date),\s*(\d{4}-\d{2}-\d{2})/im)?.[1];
+    if (end || year) closes.push({ day: end ?? year + "-12-31", path });
+  }
+  return { expense: new Set(expensePolicies.map((p) => p.amount)).size === 1 ? expensePolicies[0]! : null, closes };
+}
+
+/** Check the granted action as well as the dates. Unknown scopes require auditor review. */
+export function coversEntry(d: Delegation, entry: EntryControl): boolean {
+  if (!d.scope || entry.day < d.valid_from || entry.day > d.valid_to) return false;
+  const scope = d.scope.toLowerCase().trim();
+  const cap = d.approval_limit || scope.match(/\b(?:up to|limit(?: of)?)\s+(?:[a-z]{3}\s+|[$€£])?([\d,.]+)/)?.[1];
+  if (cap && !/unlimited/i.test(cap) && !(entry.amt <= Number(cap.replaceAll(",", "")))) return false;
+  const action = scope.replace(/\s+(?:up to|limit(?: of)?)\s+.*$/, "");
+  if (/^(all|all transactions|unrestricted)$/.test(action)) return true;
+  const journal = /^(general|general journal|manual journal)$/i.test(entry.source);
+  if (action === "standing journal approval" || action === "journal approval") return journal;
+  if (/^period[- ]end close$/.test(action)) {
+    return journal && /\b(close|accrual|reclass|reversal|amorti[sz]ation|depreciation)\b/i.test(entry.memo);
+  }
+  return action === entry.source.toLowerCase() || action === entry.source.toLowerCase() + " approval";
+}

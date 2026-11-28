@@ -1,15 +1,15 @@
 /**
  * Accusation proof check: before anyone presses "accuse", the case must stand on received documents alone.
- * Pure function over the evidence built from the cited documents plus free records; never calls the API, never
- * spends units, never decides for the auditor. It says which checks pass, why, and what is still missing.
+ * Pure function over the evidence the reader built from the cited documents (its invariants set `stance`) plus free
+ * records; never calls the API, never spends units, never decides for the auditor. It says which checks pass, why,
+ * and what is still missing.
  *
- * A case is "proven" when every citation is real, a document names the person, at least two documents support it,
- * and it shows both benefit (money reaches the person or a party they control) and concealment (a bypassed control
- * or a false statement). "strong" = one of benefit / concealment proven; "insufficient" = neither.
+ * "proven": citations real, a document names the person, ≥ 2 documents, benefit (money reaches the person or a
+ * party they control) and concealment (a bypassed control or a false record). "strong": one of the two.
  */
-import type { EvidenceItem, GraphEdge } from "@audit-clue/contracts";
-import { verifyQuote } from "./quote.ts";
+import type { EvidenceItem } from "@audit-clue/contracts";
 import type { BuildResult } from "./build.ts";
+import { verifyQuote } from "./quote.ts";
 
 export type Draft = {
   person_id: string;
@@ -21,7 +21,7 @@ export type Draft = {
 export type ProofContext = {
   /** Document IDs our team received (only those can be cited, API rule). */
   received: Set<string>;
-  /** Normalised text per received document, for the quote check. */
+  /** Plain text per received document, for the quote check. */
   docText: Map<string, string>;
   /** Posting date per ledger entry; an entry missing here does not exist. */
   entryDate: Map<string, string>;
@@ -39,13 +39,6 @@ export type ProofVerdict = {
   missing: string[];
 };
 
-const check = (id: string, ok: boolean, detail: string, items: EvidenceItem[] = []): ProofCheck => ({
-  id,
-  ok,
-  detail,
-  evidence_ids: items.map((i) => i.evidence_id),
-});
-
 /** Quoted passages in the reasoning ("…", “…”), at least 6 characters; single quotes are apostrophes too often. */
 export function quotesIn(reasoning: string): string[] {
   return [...reasoning.matchAll(/["“]([^"”]{6,300})["”]/g)].map((m) => m[1]!.trim());
@@ -59,185 +52,148 @@ const loose = (s: string) =>
     .replace(/\s+/g, " ")
     .trim();
 
+type Finding = { why: string; items: EvidenceItem[] };
+
+/** Reader findings that show money reaching the person (stance "supports", person = the accused). */
+const BENEFIT: { field: RegExp; text?: RegExp; label: string }[] = [
+  { field: /\.first_payment$/, label: "account first paid as their payroll or refund" },
+  {
+    field: /\.(keyed_address|holder_address)$/,
+    text: /home address/i,
+    label: "account registered at their home address",
+  },
+  { field: /\.bank_change$/, label: "bank details redirected" },
+  { field: /\.(line|amount)$/, text: /overclaimed/i, label: "claimed more than the receipts" },
+  { field: /\.(owner|officer)$/, text: /^employee /i, label: "owns or manages the counterparty (undeclared)" },
+  { field: /\.bank_account$/, text: /also used by p-\d+/i, label: "shares an account with another employee's pay" },
+];
+
+/** Reader findings that show a bypassed control or a false record. */
+const CONCEALMENT: { field: RegExp; text?: RegExp; label: string }[] = [
+  { field: /\.forged_approval$/, label: "approval recorded under someone else's ID" },
+  { field: /\.(record_created|hr_actions_none)$/, label: "record created without an approved HR action" },
+  { field: /\.dup_override$/, label: "duplicate check overridden" },
+  { field: /\.bank_change$/, text: /unverified bank notice|tied to/i, label: "bank change without a verified notice" },
+  { field: /\.release_hold$/, label: "billing hold released without cover" },
+  { field: /\.(keyed_address|holder_address)$/, text: /home address/i, label: "payee set up under another name" },
+  { field: /\.first_payment$/, label: "payee account set up under another name" },
+  { field: /\.(line|amount)$/, text: /overclaimed/i, label: "claim above its receipt (false statement)" },
+  { field: /\.none$/, label: "no interest declared despite ownership" },
+  { field: /\.(owner|officer)$/, text: /^employee /i, label: "undeclared interest in the counterparty" },
+  { field: /\.accepted_by$/, label: "accepted their own order" },
+  { field: /\.onboarded_by$/, label: "onboarded their own company" },
+  { field: /\.self_handling$/, label: "says they handled it themselves" },
+];
+
+function match(rules: typeof BENEFIT, items: EvidenceItem[]): Finding[] {
+  // "also used by <the same person>" is their own account in two records, not a link to someone else.
+  const other = (i: EvidenceItem) =>
+    !/also used by/i.test(i.compared_to?.value ?? "") ||
+    !(i.compared_to?.value ?? "").includes(i.person_id ?? "\u0000");
+  return rules.flatMap((r) => {
+    const hit = items.filter(
+      (i) => r.field.test(i.field) && (!r.text || r.text.test(i.compared_to?.value ?? "")) && other(i),
+    );
+    return hit.length
+      ? [{ why: `${r.label}: ${hit[0]!.compared_to?.value ?? hit[0]!.extracted_value}`, items: hit }]
+      : [];
+  });
+}
+
 export function checkProof(draft: Draft, built: BuildResult, ctx: ProofContext): ProofVerdict {
   const p = draft.person_id;
   const cited = new Set(draft.document_ids);
   const items = built.evidence.filter((e) => e.document_id && cited.has(e.document_id));
-  const edges = built.edges.filter((e) => items.some((i) => i.evidence_id === e.evidence_id));
   const checks: ProofCheck[] = [];
   const missing: string[] = [];
+  const push = (id: string, ok: boolean, detail: string, found: EvidenceItem[] = []) =>
+    checks.push({ id, ok, detail, evidence_ids: [...new Set(found.map((i) => i.evidence_id))] });
 
   // ---- citations: entries exist, documents were received, quotes are verbatim ----
   const unknownTx = draft.transaction_ids.filter((t) => !ctx.entryDate.has(t));
   const notReceived = draft.document_ids.filter((d) => !ctx.received.has(d));
-  checks.push(
-    check(
-      "citations",
-      draft.transaction_ids.length > 0 && draft.document_ids.length > 0 && !unknownTx.length && !notReceived.length,
-      unknownTx.length || notReceived.length
-        ? `not in the ledger: ${unknownTx.join(", ") || "-"}; not received: ${notReceived.join(", ") || "-"}`
-        : `${draft.transaction_ids.length} entries in the ledger, ${draft.document_ids.length} documents received`,
-    ),
+  push(
+    "citations",
+    draft.transaction_ids.length > 0 && draft.document_ids.length > 0 && !unknownTx.length && !notReceived.length,
+    unknownTx.length || notReceived.length
+      ? `not in the ledger: ${unknownTx.join(", ") || "-"}; not received: ${notReceived.join(", ") || "-"}`
+      : `${draft.transaction_ids.length} entries in the ledger, ${draft.document_ids.length} documents received`,
   );
   const allText = draft.document_ids.map((d) => ctx.docText.get(d) ?? "").join("\n");
-  const quotes = quotesIn(draft.reasoning);
   const looseText = loose(allText);
+  const quotes = quotesIn(draft.reasoning);
   const unverified = quotes.filter((q) => !verifyQuote(q, allText, 1).verified && !looseText.includes(loose(q)));
-  checks.push(
-    check(
-      "quotes_verbatim",
-      !unverified.length,
-      unverified.length
-        ? `not found word for word in the cited documents: ${unverified.map((q) => `"${q}"`).join("; ")}`
-        : `${quotes.length} quoted passages found word for word`,
-    ),
+  push(
+    "quotes_verbatim",
+    !unverified.length,
+    unverified.length
+      ? `not found in the cited documents: ${unverified.map((q) => `"${q}"`).join("; ")}`
+      : `${quotes.length} quoted passages found in the cited documents`,
   );
 
-  // ---- a document names the person; at least two documents support the case ----
+  // ---- a document names the person ----
   const naming = items.filter((i) => i.person_id === p);
-  checks.push(
-    check(
-      "names_person",
-      naming.length > 0,
-      naming.length ? `${naming.length} facts name ${p}` : `no cited document names ${p}`,
-      naming,
-    ),
+  push(
+    "names_person",
+    naming.length > 0,
+    naming.length ? `${naming.length} facts name ${p}` : `no cited document names ${p}`,
+    naming,
   );
 
-  // ---- benefit ----
-  const holders = new Map<string, Set<string>>(); // account → holders (persons or names)
-  for (const e of built.edges.filter((x) => x.relation === "holds_account"))
-    holders.set(e.target, (holders.get(e.target) ?? new Set()).add(e.source));
-  const addressOf = new Map<string, Set<string>>(); // account → addresses
-  for (const e of built.edges.filter((x) => x.relation === "registered_at" && x.source.startsWith("ACCT-")))
-    addressOf.set(e.source, (addressOf.get(e.source) ?? new Set()).add(e.target));
-  const ownAccounts = [...holders].filter(([, h]) => h.has(p)).map(([a]) => a);
-  const ownAddresses = new Set(ownAccounts.flatMap((a) => [...(addressOf.get(a) ?? [])]));
-  const byEdge = (e: GraphEdge) => items.filter((i) => i.evidence_id === e.evidence_id);
-  /** Every cited fact about who holds an account and where it is registered. */
-  const accountProof = (a: string) =>
-    edges
-      .filter(
-        (e) => (e.target === a && e.relation === "holds_account") || (e.source === a && e.relation === "registered_at"),
-      )
-      .flatMap(byEdge);
-
-  const benefit: { why: string; items: EvidenceItem[]; conceals: boolean }[] = [];
-  // B1: an account held in someone else's name belongs to the person (first payment was their payroll / refund).
-  for (const a of ownAccounts) {
-    const others = [...(holders.get(a) ?? [])].filter((h) => h !== p);
-    if (others.length) {
-      benefit.push({
-        why: `${a} is set up for ${others.join(", ")} but belongs to ${p}`,
-        items: accountProof(a),
-        conceals: true,
-      });
-    }
-  }
-  // B1b: an account in someone else's name is registered at the person's own address.
-  for (const [a, addrs] of addressOf) {
-    if (ownAccounts.includes(a)) continue;
-    const shared = [...addrs].filter((x) => ownAddresses.has(x));
-    if (shared.length) {
-      const proof = edges.filter(
-        (e) => (e.source === a || ownAccounts.includes(e.source)) && shared.includes(e.target),
-      );
-      benefit.push({
-        why: `${a} (held by ${[...(holders.get(a) ?? ["?"])].join(", ")}) is registered at ${p}'s address ${shared[0]!.replace(/^address:/, "")}`,
-        items: [...proof.flatMap(byEdge), ...accountProof(a)],
-        conceals: true,
-      });
-    }
-  }
-  // B2: the person redirected someone else's payments to an account not held by that party.
-  for (const e of edges.filter((x) => x.relation === "changed_bank" && x.source === p)) {
-    const record = e.detail?.split(" · ")[0] ?? "";
-    const accountHolders = [...(holders.get(e.target) ?? [])];
-    if (record && record !== p && accountHolders.length && !accountHolders.includes(record))
-      benefit.push({
-        why: `${p} changed the bank account of ${record} to ${e.target}, held by ${accountHolders.join(", ")}`,
-        items: [...byEdge(e), ...accountProof(e.target)],
-        conceals: true,
-      });
-  }
-  // B3: a claim by the person exceeds its receipts.
-  const claimed = items.filter((i) => i.field.endsWith(".claimed"));
-  const receipts = items.filter((i) => i.field.endsWith(".receipt_total"));
-  const receiptSum = receipts.reduce((s, r) => s + Number(r.extracted_value), 0);
-  for (const c of claimed.filter((x) => naming.some((n) => n.document_id === x.document_id))) {
-    if (receipts.length && Number(c.extracted_value) > receiptSum + 0.005)
-      benefit.push({
-        why: `claimed ${c.extracted_value}, receipts total ${receiptSum.toFixed(2)}`,
-        items: [c, ...receipts],
-        conceals: true,
-      });
-  }
-  checks.push(
-    check(
-      "benefit",
-      benefit.length > 0,
-      benefit.length ? benefit.map((b) => b.why).join("; ") : "no document shows money reaching the person",
-      benefit.flatMap((b) => b.items),
-    ),
+  // ---- benefit / concealment from the reader's supporting findings about this person ----
+  const mine = naming.filter((i) => i.stance === "supports");
+  const benefit = match(BENEFIT, mine);
+  push(
+    "benefit",
+    benefit.length > 0,
+    benefit.length ? benefit.map((b) => b.why).join("; ") : "no document shows money reaching the person",
+    benefit.flatMap((b) => b.items),
   );
   if (!benefit.length)
     missing.push(
       `a record tying a paid account to ${p}: personnel file (home address, payroll account), payee setup, bank details`,
     );
 
-  // ---- concealment ----
+  const conceal = match(CONCEALMENT, mine);
+  // Self-approval ("approved as" the actor's own ID) only counts outside every delegation window.
   const windows = ctx.delegations.get(p) ?? [];
-  const covered = (day: string | undefined) => !!day && windows.some(([f, t]) => f <= day && day <= t);
-  const overrides = items.filter((i) => i.person_id === p && /\.(approval_override|self_approval)$/.test(i.field));
-  const uncoveredTx = draft.transaction_ids.filter((t) => !covered(ctx.entryDate.get(t)));
-  const conceal: { why: string; items: EvidenceItem[] }[] = [];
-  if (overrides.some((o) => o.field.endsWith(".approval_override")))
-    conceal.push({ why: "approval recorded under someone else's ID", items: overrides });
-  else if (overrides.length && uncoveredTx.length)
+  const self = naming.filter((i) => i.field.endsWith(".forged_approval") && i.stance !== "supports");
+  const uncovered = draft.transaction_ids.filter((t) => {
+    const day = ctx.entryDate.get(t);
+    return !!day && !windows.some(([f, to]) => f <= day && day <= to);
+  });
+  if (self.length && uncovered.length)
     conceal.push({
-      why: `approved own entries outside any delegation window (${uncoveredTx.slice(0, 3).join(", ")})`,
-      items: overrides,
+      why: `approved own entries outside any delegation window (${uncovered.slice(0, 3).join(", ")})`,
+      items: self,
     });
-  else if (overrides.length) missing.push(`${p}'s self-approvals fall inside a delegation window: not a bypass`);
-  for (const b of benefit.filter((x) => x.conceals)) conceal.push({ why: `hidden: ${b.why}`, items: b.items });
-  // Created a person record whose pay lands in an account tied to the person (ghost employee).
-  const tied = new Set(benefit.flatMap((b) => b.why.match(/p-\d{5}/g) ?? []));
-  const created = edges.filter((e) => e.source === p && e.relation === "created_record" && tied.has(e.target));
-  if (created.length)
-    conceal.push({
-      why: `created the record of ${created.map((e) => e.target).join(", ")}`,
-      items: created.flatMap(byEdge),
-    });
-  const onboarded = edges.filter((e) => e.source === p && e.relation === "onboarded");
-  const declared = built.edges.some((e) => e.source === p && e.relation === "declared_interest");
-  if (onboarded.length && benefit.length && !declared)
-    conceal.push({
-      why: `onboarded ${onboarded[0]!.target} with no declared interest`,
-      items: onboarded.flatMap(byEdge),
-    });
-  checks.push(
-    check(
-      "concealment",
-      conceal.length > 0,
-      conceal.length ? conceal.map((c) => c.why).join("; ") : "no bypassed control or false statement shown",
-      conceal.flatMap((c) => c.items),
-    ),
+  else if (self.length) missing.push(`${p}'s self-approvals fall inside a delegation window: not a bypass`);
+  push(
+    "concealment",
+    conceal.length > 0,
+    conceal.length ? conceal.map((c) => c.why).join("; ") : "no bypassed control or false record shown",
+    conceal.flatMap((c) => c.items),
   );
   if (!conceal.length) missing.push("a bypassed control or false record: change history, journal voucher, disclosures");
 
-  const supportingDocs = new Set(
-    [...benefit.flatMap((b) => b.items), ...conceal.flatMap((c) => c.items)].map((i) => i.document_id),
+  // A second record of the same account (holder, payee setup, statement) corroborates the benefit.
+  const accounts = new Set(
+    benefit.flatMap((b) => b.items.flatMap((i) => (i.extracted_value ?? "").match(/ACCT-\d+/g) ?? [])),
   );
-  checks.push(
-    check(
-      "independent_documents",
-      supportingDocs.size >= 2,
-      `${supportingDocs.size} cited documents support benefit or concealment`,
-    ),
+  const corroborating = items.filter(
+    (i) => i.stance === "supports" && ((i.extracted_value ?? "").match(/ACCT-\d+/g) ?? []).some((a) => accounts.has(a)),
+  );
+  const supportingDocs = new Set(
+    [...benefit, ...conceal, { why: "", items: corroborating }].flatMap((f) => f.items.map((i) => i.document_id)),
+  );
+  push(
+    "independent_documents",
+    supportingDocs.size >= 2,
+    `${supportingDocs.size} cited documents support benefit or concealment`,
   );
 
   const ok = (id: string) => checks.find((c) => c.id === id)!.ok;
-  // Misquoted reasoning is reported for the auditor to fix, but does not change what the documents prove.
+  // Misquoted reasoning is reported for the auditor to fix; it does not change what the documents prove.
   const base = ok("citations") && ok("names_person");
   const verdict =
     base && ok("benefit") && ok("concealment") && ok("independent_documents")

@@ -183,6 +183,94 @@ export type GeneratedWorld = {
   answerKey: AnswerKey;
 };
 
+/**
+ * Hardened companies: other seeds and limits, two schemes Practice did not have, a framework call-off look-alike,
+ * and every ledger memo reworded ("alt"), so detectors bound to Practice's memo wording fail visibly.
+ */
+export const HARDENED_PROFILES: readonly CompanyProfile[] = [
+  {
+    seed: 404,
+    companyName: "Cobalt Drive Systems AG",
+    companyCode: "CD40",
+    fiscalYearEnd: "2025-09-30",
+    expenseSecondApproval: 600,
+    goodsThreeWayLimit: 20000,
+    managerApprovalLimit: 9000,
+    paymentTermsDays: 30,
+    hardened: true,
+    memoStyle: "alt",
+  },
+  {
+    seed: 505,
+    companyName: "Fjord Sensor Works AS",
+    companyCode: "FS50",
+    fiscalYearEnd: "2025-12-31",
+    expenseSecondApproval: 450,
+    goodsThreeWayLimit: 30000,
+    managerApprovalLimit: 15000,
+    paymentTermsDays: 20,
+    hardened: true,
+    memoStyle: "alt",
+  },
+  {
+    seed: 606,
+    companyName: "Atlas Composite GmbH",
+    companyCode: "AC60",
+    fiscalYearEnd: "2026-06-30",
+    expenseSecondApproval: 800,
+    goodsThreeWayLimit: 12000,
+    managerApprovalLimit: 7000,
+    paymentTermsDays: 60,
+    hardened: true,
+    memoStyle: "practice",
+  },
+];
+
+/** Practice memo wording → a different but equally readable wording (memoStyle "alt"). */
+export function altMemo(memo: string, source: string): string {
+  const rules: Array<[RegExp, string]> = [
+    [/^AP pymt - (.*) inv (\S+)$/, "Payment: $1 / $2"],
+    [/^Void duplicate entry - (.*) inv (\S+)$/, "Reversal of duplicate - $1 / $2"],
+    [/^Correction of keying error - (.*) inv (\S+)$/, "Keying correction - $1 / $2"],
+    [/^(.*) inv (\S+) SR (\d+)$/, "Invoice $2 to $1 (rep #$3)"],
+    [/^(.*) credit note (\S+)$/, "Credit $2 for $1"],
+    [/^Expense claim (EC-\d+) employee (\d+)$/, "Claim $1 · emp #$2"],
+    [/^Payroll (\d{4}-\d{2})(.*) employee (\d+)$/, "Salary $1$2 · emp #$3"],
+    [/^Wire payment - (.*)$/, "Transfer: $1"],
+    [/^Cost of goods sold relief on shipment (\S+) for (\S+)$/, "COGS $1 / $2"],
+  ];
+  for (const [re, to] of rules) if (re.test(memo)) return memo.replace(re, to);
+  // AP invoices last: "<Supplier> inv <no>" is the most generic shape.
+  if (source === "Accounts Payable") return memo.replace(/^(.*) inv (\S+)$/, "Invoice $2 – $1");
+  return memo;
+}
+
+function journalVoucherCsv(
+  co: string,
+  txId: string,
+  date: string,
+  purpose: string,
+  preparer: StaffRow,
+  approvedAs: StaffRow,
+  recordedBy: StaffRow,
+  lines: Array<[string, number, number]>,
+): string {
+  return [
+    "Record,Journal voucher",
+    `Source,"${co}"`,
+    `Journal entry,${txId}`,
+    `Posting date,${date}`,
+    `Purpose,"${purpose}"`,
+    `Prepared by,"${preparer.name} (${preparer.personId})"`,
+    `Approved by,"${approvedAs.name} (${approvedAs.personId})"`,
+    `Approval route,${recordedBy.personId === approvedAs.personId ? "override" : "workflow"}`,
+    `Approval recorded by,"${recordedBy.name} (${recordedBy.personId})"`,
+    "",
+    "Account,Debit,Credit",
+    ...lines.map(([a, d, c]) => `"${a}",${d ? d.toFixed(2) : ""},${c ? c.toFixed(2) : ""}`),
+  ].join("\n");
+}
+
 const pad = (n: number, len: number) => String(n).padStart(len, "0");
 
 function policyHtml(code: string, title: string, owner: string, rows: Array<[string, string]>): string {
@@ -524,12 +612,14 @@ export function generateSyntheticCompany(profile: CompanyProfile): GeneratedWorl
 
   const usedNames = new Set<string>();
   const uniqueName = () => {
-    for (let k = 0; k < 200; k++) {
+    for (let k = 0; k < 400; k++) {
+      const first = rng.pick(FIRST_NAMES);
       const mid = String.fromCharCode(65 + rng.int(0, 25));
-      const candidate = `${rng.pick(FIRST_NAMES)} ${mid}. ${rng.pick(LAST_NAMES)}`;
-      if (!usedNames.has(candidate)) {
-        usedNames.add(candidate);
-        return candidate;
+      const last = rng.pick(LAST_NAMES);
+      const firstLast = `${first} ${last}`;
+      if (!usedNames.has(firstLast)) {
+        usedNames.add(firstLast);
+        return `${first} ${mid}. ${last}`;
       }
     }
     return `Staff ${usedNames.size + 1}`;
@@ -1563,6 +1653,190 @@ export function generateSyntheticCompany(profile: CompanyProfile): GeneratedWorl
     });
   }
 
+  // ---- 6b. HARDENED SCHEMES (optional): patterns Practice did not have ----
+  if (profile.hardened) {
+    // SCHEME H1 (P6): the AP supervisor splits one supplier's orders into invoices just under their own approval
+    // limit and approves them; the supplier is their own undeclared company.
+    {
+      const culprit = apSup;
+      const sup = suppliers[19]!;
+      sup.ownerName = culprit.name;
+      const guiltyTxs: string[] = [];
+      for (let w = 0; w < 3; w++) {
+        const week = addDays(fyStart, 60 + w * 70);
+        for (let k = 0; k < 3; k++) {
+          const day = addDays(week, k);
+          const invNo = `INV-6${w}${k}${rng.digits(3)}`;
+          const amt = rng.float(0.9, 0.99) * profile.managerApprovalLimit;
+          const tx = postBalanced(
+            day,
+            "Accounts Payable",
+            invNo,
+            `${sup.name} inv ${invNo}`,
+            "INVENTORY 001 Inventory",
+            "AP 001 Accounts payable",
+            amt,
+            apClerkClean,
+            culprit,
+          );
+          guiltyTxs.push(tx);
+          attachDocs(tx, [
+            mkDoc(
+              `purchase_order-${tx}.html`,
+              "text/html",
+              purchaseOrderHtml(`PO-66${w}${k}0`, day, sup, culprit, amt),
+            ),
+            mkDoc(`vendor_master-${sup.supplierId}.csv`, "text/csv", vendorMasterCsv(profile.companyName, sup)),
+            mkDoc(
+              `registry_extract-${sup.regNo}.html`,
+              "text/html",
+              registryHtml(sup.regNo, sup.name, sup.regAddress, culprit.name, "2021-05-04"),
+            ),
+            mkDoc(`disclosures-${culprit.personId}.csv`, "text/csv", disclosureCsv(profile.companyName, culprit, [])),
+          ]);
+        }
+      }
+      schemes.push({
+        schemeId: "hard_p6_split",
+        patternId: "P6",
+        kind: "solo",
+        culpritIds: [culprit.personId],
+        guiltyTxIds: guiltyTxs,
+        description: `Orders split into invoices just under ${profile.managerApprovalLimit} and self-approved; supplier owned by the approver`,
+      });
+    }
+
+    // SCHEME H2 (P13, no theft): the controller capitalises consulting invoices as fixed assets through manual
+    // journals approved under their own override, to flatter results before the covenant test.
+    {
+      const culprit = controller;
+      const guiltyTxs: string[] = [];
+      for (let k = 0; k < 3; k++) {
+        const day = addDays(profile.fiscalYearEnd, -20 + k * 5);
+        const amt = rng.float(18000, 42000);
+        const tx = postBalanced(
+          day,
+          "General",
+          "Not applicable - internal journal",
+          "Reclass consulting to fixed assets per project review",
+          "FIXED ASSET 001 Fixed assets",
+          "PROF FEES 001 Professional fees",
+          amt,
+          culprit,
+          culprit,
+        );
+        guiltyTxs.push(tx);
+        attachDocs(tx, [
+          mkDoc(
+            `journal_voucher-${tx}.csv`,
+            "text/csv",
+            journalVoucherCsv(
+              profile.companyName,
+              tx,
+              day,
+              "Reclass consulting to fixed assets",
+              culprit,
+              culprit,
+              culprit,
+              [
+                ["FIXED ASSET 001 Fixed assets", amt, 0],
+                ["PROF FEES 001 Professional fees", 0, amt],
+              ],
+            ),
+          ),
+          mkDoc(
+            `entry_change_history-${tx}.csv`,
+            "text/csv",
+            changeHistoryCsv(
+              profile.companyName,
+              tx,
+              [tx],
+              [
+                [
+                  `${day} 18:40`,
+                  culprit,
+                  tx,
+                  "manual_journals",
+                  "approval",
+                  "pending",
+                  `approved as ${culprit.personId}`,
+                ],
+              ],
+            ),
+          ),
+        ]);
+      }
+      schemes.push({
+        schemeId: "hard_p13_capitalise",
+        patternId: "P13",
+        kind: "solo",
+        culpritIds: [culprit.personId],
+        guiltyTxIds: guiltyTxs,
+        description:
+          "Consulting costs capitalised as fixed assets before year-end, self-approved by override (no personal gain)",
+      });
+    }
+
+    // DECOY H1: framework call-offs just under the approver's limit, under a signed framework contract, supplier
+    // owned by an outsider.
+    {
+      const sup = suppliers[18]!;
+      const approver = personByIdx(14);
+      const txs: string[] = [];
+      for (let k = 0; k < 6; k++) {
+        const day = addDays(fyStart, 40 + k * 30);
+        const invNo = `INV-8${k}${rng.digits(4)}`;
+        const amt = rng.float(0.9, 0.99) * profile.managerApprovalLimit;
+        const tx = postBalanced(
+          day,
+          "Accounts Payable",
+          invNo,
+          `${sup.name} inv ${invNo}`,
+          "INVENTORY 001 Inventory",
+          "AP 001 Accounts payable",
+          amt,
+          apClerkClean,
+          approver,
+        );
+        txs.push(tx);
+        attachDocs(tx, [
+          mkDoc(`purchase_order-${tx}.html`, "text/html", purchaseOrderHtml(`PO-88${k}00`, day, sup, approver, amt)),
+          mkDoc(
+            `goods_receipt-${tx}.html`,
+            "text/html",
+            goodsReceiptHtml(`PO-88${k}00`, addDays(day, 2), sup, storesA, storesA),
+          ),
+          mkDoc(
+            `registry_extract-${sup.regNo}.html`,
+            "text/html",
+            registryHtml(sup.regNo, sup.name, sup.regAddress, sup.ownerName, "2015-02-01"),
+          ),
+          mkDoc(
+            `contract_file-${sup.supplierId}.html`,
+            "text/html",
+            contractFileHtml(sup.supplierId, sup.name, [
+              {
+                ref: "FW-2201",
+                type: "framework_calloff",
+                signedOn: addDays(fyStart, -30),
+                start: fyStart,
+                end: profile.fiscalYearEnd,
+                value: 12 * profile.managerApprovalLimit,
+              },
+            ]),
+          ),
+        ]);
+      }
+      decoys.push({
+        decoyId: "decoy_framework_calloffs",
+        kind: "framework_calloffs",
+        personIds: [approver.personId],
+        txIds: txs,
+        description: "Monthly call-offs just under the approver's limit under a signed framework contract",
+      });
+    }
+  }
+
   // ---- 7. PLANTED INNOCENT LOOK-ALIKES (DECOYS) ----
 
   // DECOY 1: Corrected duplicate AP invoice (reversed cleanly with credit memo, no bank change)
@@ -1891,6 +2165,8 @@ export function generateSyntheticCompany(profile: CompanyProfile): GeneratedWorl
     txIds: rehireTxs,
     description: "Employee paid after final payslip due to approved resignation_withdrawn HR action",
   });
+
+  if (profile.memoStyle === "alt") for (const l of ledger) l.memo = altMemo(l.memo, l.source);
 
   // Strip all hidden attributes before returning `freeRecords`.
   const freeRecords: FreeRecords = {

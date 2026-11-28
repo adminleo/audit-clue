@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../config.ts";
@@ -80,5 +80,26 @@ test("no live request when team usage cannot be read", async () => {
   const entry = await client.request(["GJ-2025-0000013"], "usage endpoint is down");
   expect(entry.mode).toBe("blocked_budget");
   expect(entry.error).toContain("team usage unavailable");
+  expect(calls).toEqual([]);
+});
+
+test("a local dataset answers from its own folder and never calls the network", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pbc-local-"));
+  const cfg = loadConfig("local-acme", {}, root);
+  const docs = join(cfg.dataDir, "pbc", "GJ-2025-0000021");
+  mkdirSync(docs, { recursive: true });
+  writeFileSync(join(docs, "invoice.html"), "<p>Invoice INV-1</p>");
+  const calls: string[] = [];
+  const client = new PbcClient(cfg, (async (url: string) => {
+    calls.push(url);
+    return new Response("no", { status: 500 });
+  }) as unknown as typeof fetch);
+
+  const entry = await client.request(["GJ-2025-0000021", "GJ-2025-0000022"], "local intake check");
+  expect(entry.mode).toBe("live");
+  expect(entry.document_ids).toEqual(["GJ-2025-0000021-1"]);
+  expect(entry.unavailable.map((u) => u.reference)).toEqual(["GJ-2025-0000022"]);
+  const doc = client.cachedResponses()[0]!.documents![0]!;
+  expect(readFileSync(await client.download(doc), "utf8")).toBe("<p>Invoice INV-1</p>");
   expect(calls).toEqual([]);
 });

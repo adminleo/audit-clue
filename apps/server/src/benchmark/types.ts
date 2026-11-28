@@ -17,6 +17,13 @@ export type CompanyProfile = {
   managerApprovalLimit: number;
   /** Default supplier payment terms in days (e.g. 15, 30, 45). */
   paymentTermsDays: number;
+  /**
+   * Hardened variant (optional): plants schemes Practice did not have (split purchases under the approver's own
+   * limit, window dressing without personal gain) plus a framework call-off look-alike.
+   */
+  hardened?: boolean;
+  /** "alt" rewrites every ledger memo into a different wording, so format-bound detectors fail visibly. */
+  memoStyle?: "practice" | "alt";
 };
 
 export type LedgerLine = {
@@ -136,7 +143,8 @@ export type DecoyKind =
   | "valid_delegation"
   | "clean_expense"
   | "active_advance_billing"
-  | "approved_rehire";
+  | "approved_rehire"
+  | "framework_calloffs";
 
 export type PlantedDecoy = {
   decoyId: string;

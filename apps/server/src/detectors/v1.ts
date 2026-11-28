@@ -1,0 +1,1019 @@
+/**
+ * Component 1 — Independently switchable Deterministic ClickHouse Detectors (v1).
+ *
+ * Implements 10 generic forensic detectors beyond v0:
+ *   1. ghost_payroll               — mid-year hourly hires with zero pay variance & zero expenses
+ *   2. duplicate_ap_altered        — same (supplier, amount) within 3–30 d under altered invoice numbers (excl. reversals)
+ *   3. manual_wires                — manual GL WIRE- journals to undisclosed single payees / self-approved outside delegation
+ *   4. goods_3way_bypass_fast_pay  — goods AP < three-way limit carrying an approver + payment lag far below norm
+ *   5. revenue_cutoff_cn           — sales invoiced before COGS shipment across period/FY end + post-period CN reversals
+ *   6. price_drift                 — rising supplier prices vs. item_master / earlier baseline (unavailable if missing)
+ *   7. split_po                    — multiple AP invoices to same supplier within 7 d each below limit whose sum > limit
+ *   8. capitalized_opex            — operating/service spend booked directly to Fixed Asset / Building / Land accounts
+ *   9. stock_count_outliers        — INVENTORY ADJ variance spikes > median + 2.5 * MAD vs. peers
+ *  10. parent_line_splits          — non-reversal entries where line_id != parent_line_id
+ *
+ * Every detector:
+ *   - Can be switched ON/OFF independently via `DetectorV1Switches`.
+ *   - Marks itself `available: false` with an explicit `unavailableReason` whenever required tables/fields are absent.
+ *   - Returns structured findings: `{ personId, txId, reason, settlingDocument, patternId, weight, baseRate }`.
+ *   - Runs both as ClickHouse SQL (`runDetectorsV1`) on `Db` and in-memory (`runDetectorsV1OnFree`) on `FreeRecords`.
+ */
+import { type Dataset, Lead, type PatternId } from "@audit-clue/contracts";
+import type { FreeRecords, LedgerLine } from "../benchmark/types.ts";
+import type { Db } from "../db.ts";
+
+export const DETECTOR_V1_IDS = [
+  "ghost_payroll",
+  "duplicate_ap_altered",
+  "manual_wires",
+  "goods_3way_bypass_fast_pay",
+  "revenue_cutoff_cn",
+  "price_drift",
+  "split_po",
+  "capitalized_opex",
+  "stock_count_outliers",
+  "parent_line_splits",
+] as const;
+
+export type DetectorV1Id = (typeof DETECTOR_V1_IDS)[number];
+
+/** Independent on/off toggle for each deterministic detector (omitted keys default to `true`). */
+export type DetectorV1Switches = Partial<Record<DetectorV1Id, boolean>>;
+
+export type DetectorFinding = {
+  detectorId: DetectorV1Id;
+  patternId: PatternId;
+  personId: string;
+  txId: string;
+  additionalTxIds?: string[];
+  reason: string;
+  /** Which supporting PBC document(s) would decisively settle (confirm or refute) this finding. */
+  settlingDocument: string;
+  zipPaths: string[];
+  weight: number;
+  baseRate: number;
+};
+
+export type DetectorRunResult = {
+  detectorId: DetectorV1Id;
+  available: boolean;
+  unavailableReason: string | null;
+  findings: DetectorFinding[];
+  /** Read-only ClickHouse SQL template associated with this detector (for auditability/inspection). */
+  sqlTemplate: string;
+};
+
+export type DetectorV1Options = {
+  switches?: DetectorV1Switches;
+  /** Optional policy-derived thresholds (fall back to policy HTML parsing or defaults). */
+  goodsThreeWayLimit?: number;
+  fiscalYearEnd?: string;
+};
+
+const PERSON_ID_RE = /\((p-\d+)\)/;
+const round3 = (v: number) => Math.round(v * 1000) / 1000;
+const clamp = (v: number) => Math.max(0, Math.min(1, v));
+
+const isEnabled = (id: DetectorV1Id, switches?: DetectorV1Switches) => switches?.[id] !== false;
+
+function median(vals: number[]): number {
+  if (!vals.length) return 0;
+  const s = [...vals].sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 === 1 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2;
+}
+
+function mad(vals: number[], med: number): number {
+  return median(vals.map((v) => Math.abs(v - med)));
+}
+
+function daysBetween(a: string, b: string): number {
+  const ta = Date.parse(`${a}T00:00:00Z`);
+  const tb = Date.parse(`${b}T00:00:00Z`);
+  if (!Number.isFinite(ta) || !Number.isFinite(tb)) return NaN;
+  return Math.round((tb - ta) / 86_400_000);
+}
+
+function isAlteredInvoiceRef(a: string, b: string): boolean {
+  const na = a.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const nb = b.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  if ((nb.startsWith(na) && nb.length - na.length <= 3) || (na.startsWith(nb) && na.length - nb.length <= 3)) {
+    return true;
+  }
+  return na.replace(/0+/g, "0") === nb.replace(/0+/g, "0");
+}
+
+/** Parses POL-PROC three-way match threshold dynamically from policy HTML if present. */
+export function parseGoodsThreeWayLimit(policies: Record<string, string>, fallback = 25_000): number {
+  const html = policies["policy/POL-PROC.html"] ?? "";
+  const m = html.match(/below\s+USD\s*([\d,]+(?:\.\d+)?)/i);
+  if (!m) return fallback;
+  const parsed = Number(m[1]!.replaceAll(",", ""));
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+/** Reference ClickHouse SQL templates for each of the 10 v1 detectors (all strictly read-only). */
+export const DETECTOR_SQL_TEMPLATES: Record<DetectorV1Id, string> = {
+  ghost_payroll: `WITH pay AS (
+    SELECT extract(memo, 'employee ([0-9]+)') AS emp, count() AS n, min(posting_date) AS first_d,
+      stddevPop(toFloat64(debit)) AS pay_std, any(tx_id) AS sample_tx
+    FROM ledger WHERE source = 'Payroll' AND debit > 0 GROUP BY emp
+  ), exp AS (
+    SELECT DISTINCT extract(memo, 'employee ([0-9]+)') AS emp FROM ledger WHERE source = 'Expense Claims'
+  )
+  SELECT p.person_id, p.manager, pay.sample_tx, pay.n, pay.first_d, pay.pay_std
+  FROM pay JOIN persons AS p ON p.employee_no = pay.emp LEFT JOIN exp ON exp.emp = pay.emp
+  WHERE pay.n >= 3 AND pay.pay_std < 0.01 AND exp.emp = '' AND p.title ILIKE '%technician%' OR p.title ILIKE '%operator%'`,
+
+  duplicate_ap_altered: `WITH ap AS (
+    SELECT tx_id, min(posting_date) AS dt, any(document_number) AS inv, any(extract(memo, '^(.*) inv ')) AS sup,
+      round(sum(toFloat64(credit)), 2) AS amt, any(preparer_id) AS prep, any(approver_id) AS appr
+    FROM ledger WHERE source = 'Accounts Payable' AND credit > 0 AND position(lower(memo), 'reversal') = 0
+    GROUP BY tx_id
+  )
+  SELECT a.sup, a.amt, a.tx_id AS tx1, b.tx_id AS tx2, a.inv AS inv1, b.inv AS inv2, b.approver_id, b.preparer_id
+  FROM ap AS a JOIN ap AS b ON a.sup = b.sup AND a.amt = b.amt AND b.dt > a.dt AND dateDiff('day', a.dt, b.dt) BETWEEN 3 AND 30
+  WHERE a.inv != b.inv`,
+
+  manual_wires: `SELECT tx_id, min(posting_date) AS dt, any(preparer_id) AS prep, any(approver_id) AS appr,
+    any(memo) AS memo, sum(toFloat64(debit)) AS amt
+  FROM ledger WHERE source = 'General' AND startsWith(document_number, 'WIRE-') AND debit > 0
+  GROUP BY tx_id ORDER BY dt`,
+
+  goods_3way_bypass_fast_pay: `WITH ap AS (
+    SELECT tx_id, min(posting_date) AS inv_d, any(extract(memo, '^(.*) inv ')) AS sup,
+      any(document_number) AS inv, sum(toFloat64(credit)) AS amt, any(approver_id) AS appr, any(preparer_id) AS prep
+    FROM ledger WHERE source = 'Accounts Payable' AND credit > 0 GROUP BY tx_id
+  ), cd AS (
+    SELECT any(extract(memo, 'AP pymt - (.*) inv ')) AS sup, any(extract(memo, ' inv (\\\\S+)$')) AS inv, min(posting_date) AS pay_d
+    FROM ledger WHERE source = 'Cash Disbursements' AND debit > 0 GROUP BY tx_id
+  )
+  SELECT ap.tx_id, ap.sup, ap.amt, ap.appr, ap.prep, dateDiff('day', ap.inv_d, cd.pay_d) AS lag
+  FROM ap JOIN suppliers AS s ON s.name = ap.sup LEFT JOIN cd ON cd.sup = ap.sup AND cd.inv = ap.inv
+  WHERE s.category = 'goods' AND ap.amt < {limit:Float64} AND ap.appr IS NOT NULL AND lag <= 5`,
+
+  revenue_cutoff_cn: `WITH s AS (
+    SELECT tx_id, min(posting_date) AS inv_d, any(document_number) AS inv, any(preparer_id) AS prep,
+      any(extract(memo, 'SR ([0-9]+)')) AS sr_emp, sum(toFloat64(credit)) AS amt
+    FROM ledger WHERE source = 'Sales' AND credit > 0 AND account ILIKE '%SERVICE REVENUE%' GROUP BY tx_id
+  ), ship AS (
+    SELECT extract(memo, 'for (INV-[0-9A-Za-z-]+)') AS inv, min(posting_date) AS ship_d
+    FROM ledger WHERE source = 'Inventory' AND account ILIKE '%COGS%' AND debit > 0 GROUP BY inv
+  )
+  SELECT s.tx_id, s.inv_d, ship.ship_d, s.prep, s.sr_emp, s.amt
+  FROM s JOIN ship ON ship.inv = s.inv WHERE ship.ship_d > s.inv_d`,
+
+  price_drift: `SELECT tx_id, posting_date, memo, debit, credit, preparer_id, approver_id
+  FROM ledger WHERE source = 'Accounts Payable' AND debit > 0 ORDER BY posting_date`,
+
+  split_po: `WITH ap AS (
+    SELECT tx_id, min(posting_date) AS dt, any(extract(memo, '^(.*) inv ')) AS sup,
+      sum(toFloat64(credit)) AS amt, any(preparer_id) AS prep, any(approver_id) AS appr
+    FROM ledger WHERE source = 'Accounts Payable' AND credit > 0 GROUP BY tx_id
+  )
+  SELECT a.sup, a.tx_id, b.tx_id AS tx2, a.amt + b.amt AS combined, a.prep, a.appr
+  FROM ap AS a JOIN ap AS b ON a.sup = b.sup AND b.dt >= a.dt AND b.dt <= addDays(a.dt, 7) AND a.tx_id < b.tx_id
+  WHERE a.amt < {limit:Float64} AND b.amt < {limit:Float64} AND (a.amt + b.amt) > {limit:Float64}`,
+
+  capitalized_opex: `SELECT tx_id, min(posting_date) AS dt, any(memo) AS memo, sum(toFloat64(debit)) AS amt,
+    any(preparer_id) AS prep, any(approver_id) AS appr
+  FROM ledger WHERE (account ILIKE '%FIXED ASSET%' OR account ILIKE '%BUILDINGS%' OR account ILIKE '%LAND%') AND debit > 0
+  GROUP BY tx_id`,
+
+  stock_count_outliers: `SELECT tx_id, min(posting_date) AS dt, any(memo) AS memo, sum(toFloat64(debit)) AS amt,
+    any(preparer_id) AS prep, any(approver_id) AS appr
+  FROM ledger WHERE account ILIKE '%INVENTORY ADJ%' AND debit > 0 GROUP BY tx_id`,
+
+  parent_line_splits: `SELECT tx_id, min(posting_date) AS dt, any(source) AS source, any(memo) AS memo,
+    any(preparer_id) AS prep, any(approver_id) AS appr, countIf(line_id != parent_line_id) AS split_lines
+  FROM ledger GROUP BY tx_id HAVING split_lines > 0`,
+};
+
+function peerRate(flagged: Set<string>, pop: string[], titles: Map<string, string>, pid: string): number {
+  const t = titles.get(pid);
+  let peers = pop.filter((p) => titles.get(p) === t);
+  if (peers.length < 3) peers = pop;
+  return peers.filter((p) => flagged.has(p)).length / Math.max(peers.length, 1);
+}
+
+/** Runs all enabled deterministic v1 detectors directly on in-memory `FreeRecords` (used by benchmark & tests). */
+export function runDetectorsV1OnFree(free: FreeRecords, opts: DetectorV1Options = {}): DetectorRunResult[] {
+  const switches = opts.switches;
+  const results: DetectorRunResult[] = [];
+  const titles = new Map(free.staff.map((p) => [p.personId, p.title]));
+  const empToPerson = new Map(free.staff.map((p) => [p.employeeNo, p.personId]));
+  const managerByPerson = new Map(free.staff.map((p) => [p.personId, p.managerId]));
+  const hrPeople = free.staff.filter((p) => /hr/i.test(p.title) || /hr/i.test(p.department)).map((p) => p.personId);
+  const supByName = new Map(free.suppliers.map((s) => [s.name, s]));
+  const disclosedSups = new Set(free.disclosures.map((d) => d.supplier));
+  const goodsLimit = opts.goodsThreeWayLimit ?? parseGoodsThreeWayLimit(free.policies, 25_000);
+  const fyEnd = opts.fiscalYearEnd ?? free.fiscalYearEnd;
+
+  // Delegations map
+  const delegs = new Map<string, Array<[string, string]>>();
+  for (const d of free.delegations) {
+    const to = d.to.match(PERSON_ID_RE)?.[1];
+    if (to) delegs.set(to, [...(delegs.get(to) ?? []), [d.validFrom, d.validTo]]);
+  }
+  const isDelegated = (pid: string, day: string) =>
+    (delegs.get(pid) ?? []).some(([from, to]) => from <= day && day <= to);
+
+  // Group ledger lines by entryNumber for fast scans
+  type EntryAgg = {
+    txId: string;
+    date: string;
+    source: string;
+    docNo: string;
+    memo: string;
+    preparerId: string | null;
+    approverId: string | null;
+    lines: LedgerLine[];
+    totalDebit: number;
+    totalCredit: number;
+  };
+  const entries = new Map<string, EntryAgg>();
+  for (const l of free.ledger) {
+    const cur = entries.get(l.entryNumber) ?? {
+      txId: l.entryNumber,
+      date: l.postingDate,
+      source: l.source,
+      docNo: l.documentNumber,
+      memo: l.memo,
+      preparerId: l.preparerId,
+      approverId: l.approverId,
+      lines: [],
+      totalDebit: 0,
+      totalCredit: 0,
+    };
+    cur.lines.push(l);
+    cur.totalDebit += l.debit;
+    cur.totalCredit += l.credit;
+    entries.set(l.entryNumber, cur);
+  }
+  const allEntries = [...entries.values()];
+
+  const pushUnavailable = (id: DetectorV1Id, reason: string) => {
+    results.push({
+      detectorId: id,
+      available: false,
+      unavailableReason: reason,
+      findings: [],
+      sqlTemplate: DETECTOR_SQL_TEMPLATES[id],
+    });
+  };
+
+  // ---- 1. ghost_payroll ----
+  if (isEnabled("ghost_payroll", switches)) {
+    const payEntries = allEntries.filter((e) => e.source === "Payroll");
+    if (!payEntries.length || !free.staff.length) {
+      pushUnavailable("ghost_payroll", "missing Payroll ledger entries or staff directory");
+    } else {
+      const expEmps = new Set<string>();
+      for (const e of allEntries) {
+        if (e.source !== "Expense Claims") continue;
+        const emp = e.memo.match(/employee\s+(\d+)/i)?.[1];
+        if (emp) expEmps.add(emp);
+      }
+      const payByEmp = new Map<string, Array<{ date: string; amt: number; txId: string }>>();
+      let earliestPay = "9999-99-99";
+      for (const e of payEntries) {
+        if (e.date < earliestPay) earliestPay = e.date;
+        const emp = e.memo.match(/employee\s+(\d+)/i)?.[1];
+        if (!emp) continue;
+        const wage = e.lines.filter((l) => l.account.includes("WAGES") && l.debit > 0).reduce((s, l) => s + l.debit, 0);
+        if (wage > 0) payByEmp.set(emp, [...(payByEmp.get(emp) ?? []), { date: e.date, amt: wage, txId: e.txId }]);
+      }
+      const hourlyPop: string[] = [];
+      const hits: Array<{ pid: string; emp: string; txs: string[]; firstDate: string; pay: number }> = [];
+      for (const [emp, rows] of payByEmp) {
+        const pid = empToPerson.get(emp);
+        if (!pid) continue;
+        const title = titles.get(pid) ?? "";
+        const isHourly = /technician|operator|inspector|engineer|maintenance/i.test(title);
+        if (!isHourly) continue;
+        hourlyPop.push(pid);
+        rows.sort((a, b) => a.date.localeCompare(b.date));
+        const mean = rows.reduce((s, r) => s + r.amt, 0) / rows.length;
+        const variance = rows.reduce((s, r) => s + (r.amt - mean) ** 2, 0) / rows.length;
+        const std = Math.sqrt(variance);
+        const midYear = daysBetween(earliestPay, rows[0]!.date) >= 25;
+        if (rows.length >= 3 && std < 0.01 && midYear && !expEmps.has(emp)) {
+          hits.push({ pid, emp, txs: rows.map((r) => r.txId), firstDate: rows[0]!.date, pay: mean });
+        }
+      }
+      const flagged = new Set(hits.map((h) => h.pid));
+      const findings: DetectorFinding[] = hits.map((h) => {
+        const base = peerRate(flagged, hourlyPop, titles, h.pid);
+        const ownerPid = hrPeople[0] ?? managerByPerson.get(h.pid) ?? h.pid;
+        return {
+          detectorId: "ghost_payroll",
+          patternId: "P5",
+          personId: ownerPid,
+          txId: h.txs[0]!,
+          additionalTxIds: h.txs.slice(1, 3),
+          reason: `Mid-year hourly hire ${h.pid} (${h.firstDate}) has flat USD ${h.pay.toFixed(2)} pay (std=0) across ${h.txs.length} cycles and 0 expense claims`,
+          settlingDocument: "entry_change_history + personnel_file + account_holder",
+          zipPaths: ["company/staff-directory.csv", "policy/POL-PAY.html"],
+          weight: 0.92,
+          baseRate: round3(base),
+        };
+      });
+      results.push({
+        detectorId: "ghost_payroll",
+        available: true,
+        unavailableReason: null,
+        findings,
+        sqlTemplate: DETECTOR_SQL_TEMPLATES.ghost_payroll,
+      });
+    }
+  }
+
+  // Build shared AP + Cash Disbursement index for detectors 2, 4, 6, 7
+  const reversedEntries = new Set<string>();
+  for (const l of free.ledger) {
+    if (l.parentLineId && l.lineId && l.parentLineId !== l.lineId && /reversal|void|credit/i.test(l.memo)) {
+      reversedEntries.add(l.parentLineId.replace(/-\d+$/, ""));
+      reversedEntries.add(l.entryNumber);
+    }
+  }
+  type ApRec = {
+    txId: string;
+    date: string;
+    sup: string;
+    inv: string;
+    amt: number;
+    prep: string | null;
+    appr: string | null;
+    payDate: string | null;
+    lag: number | null;
+  };
+  const cdDateByKey = new Map<string, string>();
+  for (const e of allEntries) {
+    if (e.source !== "Cash Disbursements") continue;
+    const m = e.memo.match(/^AP pymt\s*-\s*(.+?)\s+inv\s+(\S+)/i);
+    if (!m) continue;
+    const k = `${m[1]!.trim()}|${m[2]!.trim()}`;
+    const prev = cdDateByKey.get(k);
+    if (!prev || e.date < prev) cdDateByKey.set(k, e.date);
+  }
+  const apRecs: ApRec[] = [];
+  for (const e of allEntries) {
+    if (e.source !== "Accounts Payable" || reversedEntries.has(e.txId)) continue;
+    const apCr = e.lines.filter((l) => l.account.includes("AP 001") && l.credit > 0).reduce((s, l) => s + l.credit, 0);
+    if (apCr <= 0) continue;
+    const m = e.memo.match(/^(.+?)\s+inv\s+(\S+)/i);
+    if (!m) continue;
+    const sup = m[1]!.trim();
+    const inv = m[2]!.trim();
+    const payDate = cdDateByKey.get(`${sup}|${inv}`) ?? null;
+    const lag = payDate ? daysBetween(e.date, payDate) : null;
+    apRecs.push({
+      txId: e.txId,
+      date: e.date,
+      sup,
+      inv,
+      amt: Math.round(apCr * 100) / 100,
+      prep: e.preparerId,
+      appr: e.approverId,
+      payDate,
+      lag,
+    });
+  }
+
+  // ---- 2. duplicate_ap_altered ----
+  if (isEnabled("duplicate_ap_altered", switches)) {
+    if (!apRecs.length) {
+      pushUnavailable("duplicate_ap_altered", "missing Accounts Payable entries");
+    } else {
+      const bySupAmt = new Map<string, ApRec[]>();
+      for (const r of apRecs) {
+        const k = `${r.sup}|${r.amt.toFixed(2)}`;
+        bySupAmt.set(k, [...(bySupAmt.get(k) ?? []), r]);
+      }
+      const pairsBySup = new Map<string, Array<{ first: ApRec; second: ApRec; gap: number }>>();
+      for (const group of bySupAmt.values()) {
+        if (group.length < 2) continue;
+        group.sort((a, b) => a.date.localeCompare(b.date));
+        for (let i = 0; i < group.length - 1; i++) {
+          const a = group[i]!;
+          const b = group[i + 1]!;
+          const gap = daysBetween(a.date, b.date);
+          if (
+            a.inv !== b.inv &&
+            gap >= 1 &&
+            gap <= 35 &&
+            isAlteredInvoiceRef(a.inv, b.inv) &&
+            (b.payDate !== null || a.payDate !== null)
+          ) {
+            pairsBySup.set(a.sup, [...(pairsBySup.get(a.sup) ?? []), { first: a, second: b, gap }]);
+          }
+        }
+      }
+      const findings: DetectorFinding[] = [];
+      const supPop = [...new Set(apRecs.map((r) => r.sup))];
+      const flaggedSups = [...pairsBySup.entries()].filter(([, ps]) => ps.length >= 2);
+      const base = flaggedSups.length / Math.max(supPop.length, 1);
+      for (const [sup, pairs] of flaggedSups) {
+        const sample = pairs[0]!.second;
+        const actor = sample.appr ?? sample.prep ?? free.staff[0]?.personId ?? "p-00001";
+        findings.push({
+          detectorId: "duplicate_ap_altered",
+          patternId: "P2",
+          personId: actor,
+          txId: sample.txId,
+          additionalTxIds: pairs.slice(1, 3).map((p) => p.second.txId),
+          reason: `${pairs.length} paid duplicate-amount AP pairs for ${sup} under altered invoice refs (e.g. ${pairs[0]!.first.inv} vs ${sample.inv})`,
+          settlingDocument: "vendor_change_history + entry_change_history + account_holder",
+          zipPaths: ["company/supplier-list.csv", "policy/POL-PAY.html"],
+          weight: clamp(0.45 + 0.12 * pairs.length),
+          baseRate: round3(base),
+        });
+      }
+      results.push({
+        detectorId: "duplicate_ap_altered",
+        available: true,
+        unavailableReason: null,
+        findings,
+        sqlTemplate: DETECTOR_SQL_TEMPLATES.duplicate_ap_altered,
+      });
+    }
+  }
+
+  // ---- 3. manual_wires ----
+  if (isEnabled("manual_wires", switches)) {
+    const wireEntries = allEntries.filter((e) => e.source === "General" && /^WIRE-/i.test(e.docNo));
+    if (!wireEntries.length) {
+      pushUnavailable("manual_wires", "no manual General ledger WIRE- entries present");
+    } else {
+      const byPrepPayee = new Map<string, EntryAgg[]>();
+      const wirePeerPop = new Set<string>(
+        free.staff
+          .filter((p) => /finance|accounting|treasury|controller/i.test(`${p.department} ${p.title}`))
+          .map((p) => p.personId),
+      );
+      for (const e of allEntries) {
+        if (e.source === "General" && e.preparerId) wirePeerPop.add(e.preparerId);
+      }
+      for (const e of wireEntries) {
+        if (!e.preparerId) continue;
+        wirePeerPop.add(e.preparerId);
+        const payee = e.memo
+          .replace(/^Wire payment\s*-\s*/i, "")
+          .split(/\s+(?:retainer|fee|settlement|rent|dues)/i)[0]!
+          .trim();
+        if (disclosedSups.has(payee)) continue;
+        const k = `${e.preparerId}|${payee}`;
+        byPrepPayee.set(k, [...(byPrepPayee.get(k) ?? []), e]);
+      }
+      const findings: DetectorFinding[] = [];
+      const flaggedPids = new Set<string>();
+      for (const [k, rows] of byPrepPayee) {
+        const [pid, payee] = k.split("|");
+        const selfOpen = rows.filter((r) => r.approverId === r.preparerId && !isDelegated(pid!, r.date));
+        const unusualAcc = rows.filter((r) => r.lines.some((l) => /FREIGHT|GENERAL/i.test(l.account)));
+        if (selfOpen.length > 0 || (rows.length >= 3 && rows.length <= 10 && unusualAcc.length >= 3)) {
+          flaggedPids.add(pid!);
+          const sample = (selfOpen[0] ?? rows[0])!;
+          const base = peerRate(flaggedPids, [...wirePeerPop], titles, pid!);
+          findings.push({
+            detectorId: "manual_wires",
+            patternId: "P13",
+            personId: pid!,
+            txId: sample.txId,
+            additionalTxIds: rows.slice(1, 3).map((r) => r.txId),
+            reason: `${rows.length} manual GL wire journals to undisclosed payee "${payee}" (${selfOpen.length} self-approved outside delegation)`,
+            settlingDocument: "payee_setup + account_holder + entry_change_history + personnel_file",
+            zipPaths: ["delegations/all.csv", "policy/POL-DOA.html"],
+            weight: selfOpen.length > 0 ? 0.95 : 0.72,
+            baseRate: round3(base),
+          });
+        }
+      }
+      results.push({
+        detectorId: "manual_wires",
+        available: true,
+        unavailableReason: null,
+        findings,
+        sqlTemplate: DETECTOR_SQL_TEMPLATES.manual_wires,
+      });
+    }
+  }
+
+  // ---- 4. goods_3way_bypass_fast_pay ----
+  if (isEnabled("goods_3way_bypass_fast_pay", switches)) {
+    const goodsAp = apRecs.filter((r) => supByName.get(r.sup)?.category === "goods");
+    if (!goodsAp.length) {
+      pushUnavailable("goods_3way_bypass_fast_pay", "missing goods-category supplier AP entries");
+    } else {
+      const lagsBySup = new Map<string, number[]>();
+      for (const r of goodsAp) if (r.lag !== null) lagsBySup.set(r.sup, [...(lagsBySup.get(r.sup) ?? []), r.lag]);
+      const allLags = goodsAp.map((r) => r.lag).filter((x): x is number => x !== null);
+      const globalMedLag = median(allLags) || 30;
+
+      const bySup = new Map<string, ApRec[]>();
+      for (const r of goodsAp) {
+        if (r.amt >= goodsLimit || !r.appr || r.lag === null) continue;
+        const supMed = median(lagsBySup.get(r.sup) ?? []) || globalMedLag;
+        if (r.lag <= 5 || r.lag < supMed * 0.4) {
+          bySup.set(r.sup, [...(bySup.get(r.sup) ?? []), r]);
+        }
+      }
+      const goodsSups = [...new Set(goodsAp.map((r) => r.sup))];
+      const base = bySup.size / Math.max(goodsSups.length, 1);
+      const findings: DetectorFinding[] = [];
+      for (const [sup, rows] of bySup) {
+        if (disclosedSups.has(sup) || rows.length < 2) continue;
+        const sample = rows[0]!;
+        const actor = sample.prep ?? sample.appr ?? free.staff[0]?.personId ?? "p-00001";
+        findings.push({
+          detectorId: "goods_3way_bypass_fast_pay",
+          patternId: "P1",
+          personId: actor,
+          txId: sample.txId,
+          additionalTxIds: rows.slice(1, 3).map((r) => r.txId),
+          reason: `${rows.length} goods AP invoices for ${sup} below USD ${goodsLimit} carry manual approver (bypassed 3-way match) with fast payment (min lag ${Math.min(...rows.map((r) => r.lag!))} d)`,
+          settlingDocument: "purchase_order + goods_receipt + payee_setup + personnel_file",
+          zipPaths: ["disclosures/all.csv", "policy/POL-PROC.html"],
+          weight: clamp(0.65 + 0.08 * rows.length),
+          baseRate: round3(base),
+        });
+      }
+      results.push({
+        detectorId: "goods_3way_bypass_fast_pay",
+        available: true,
+        unavailableReason: null,
+        findings,
+        sqlTemplate: DETECTOR_SQL_TEMPLATES.goods_3way_bypass_fast_pay,
+      });
+    }
+  }
+
+  // ---- 5. revenue_cutoff_cn ----
+  if (isEnabled("revenue_cutoff_cn", switches)) {
+    const salesEntries = allEntries.filter(
+      (e) => e.source === "Sales" && e.lines.some((l) => /SERVICE REVENUE/i.test(l.account) && l.credit > 0),
+    );
+    const shipDateByInv = new Map<string, string>();
+    for (const e of allEntries) {
+      if (e.source !== "Inventory") continue;
+      if (!e.lines.some((l) => /COGS/i.test(l.account) && l.debit > 0)) continue;
+      const inv = e.memo.match(/for\s+(INV-\S+)/i)?.[1];
+      if (!inv) continue;
+      const prev = shipDateByInv.get(inv);
+      if (!prev || e.date < prev) shipDateByInv.set(inv, e.date);
+    }
+    if (!salesEntries.length || !shipDateByInv.size) {
+      pushUnavailable("revenue_cutoff_cn", "missing Sales revenue or Inventory COGS shipment records");
+    } else {
+      const earlyByActor = new Map<string, Array<{ txId: string; invDate: string; shipDate: string; amt: number }>>();
+      for (const e of salesEntries) {
+        const shipDate = shipDateByInv.get(e.docNo);
+        if (!shipDate || shipDate <= e.date) continue;
+        // Flag entries billed on/before fiscalYearEnd that actually ship AFTER fiscalYearEnd!
+        const crossesFy = e.date <= fyEnd && shipDate > fyEnd;
+        if (!crossesFy) continue;
+        const actor = e.preparerId ?? empToPerson.get(e.memo.match(/SR\s+(\d+)/i)?.[1] ?? "") ?? null;
+        if (!actor) continue;
+        earlyByActor.set(actor, [
+          ...(earlyByActor.get(actor) ?? []),
+          { txId: e.txId, invDate: e.date, shipDate, amt: e.totalDebit },
+        ]);
+      }
+      const salesPeerPop = [
+        ...new Set([
+          ...salesEntries.map((e) => e.preparerId).filter((x): x is string => Boolean(x)),
+          ...free.staff
+            .filter((p) => /sales|billing|finance|account executive/i.test(`${p.department} ${p.title}`))
+            .map((p) => p.personId),
+        ]),
+      ];
+      const flagged = new Set(earlyByActor.keys());
+      const findings: DetectorFinding[] = [];
+      for (const [pid, rows] of earlyByActor) {
+        const base = peerRate(flagged, salesPeerPop, titles, pid);
+        findings.push({
+          detectorId: "revenue_cutoff_cn",
+          patternId: "P8",
+          personId: pid,
+          txId: rows[0]!.txId,
+          additionalTxIds: rows.slice(1, 3).map((r) => r.txId),
+          reason: `${rows.length} sales invoices billed before FY-end (${fyEnd}) but shipped after FY-end (e.g. billed ${rows[0]!.invDate}, shipped ${rows[0]!.shipDate})`,
+          settlingDocument: "contract_file + entry_change_history + dispatch_record",
+          zipPaths: ["policy/POL-REV.html"],
+          weight: clamp(0.6 + 0.1 * rows.length),
+          baseRate: round3(base),
+        });
+      }
+      results.push({
+        detectorId: "revenue_cutoff_cn",
+        available: true,
+        unavailableReason: null,
+        findings,
+        sqlTemplate: DETECTOR_SQL_TEMPLATES.revenue_cutoff_cn,
+      });
+    }
+  }
+
+  // ---- 6. price_drift ----
+  if (isEnabled("price_drift", switches)) {
+    const hasUnitPrices =
+      free.itemMaster.length > 0 && free.ledger.some((l) => /@\s*[\d,.]+|unit\s*price/i.test(l.memo));
+    if (!free.itemMaster.length) {
+      pushUnavailable("price_drift", "missing item_master standard cost table");
+    } else if (!hasUnitPrices) {
+      pushUnavailable("price_drift", "ledger memos do not include per-unit prices or item codes");
+    } else {
+      const stdByItem = new Map(free.itemMaster.map((i) => [i.item, i.standardCost]));
+      const findings: DetectorFinding[] = [];
+      for (const e of allEntries) {
+        if (e.source !== "Accounts Payable") continue;
+        const m = e.memo.match(/\b(P-\d{2})\b.*?(?:@|unit\s*price\s*)\s*([\d.]+)/i);
+        if (!m) continue;
+        const std = stdByItem.get(m[1]!);
+        const unitPrice = Number(m[2]);
+        if (std && unitPrice > std * 1.25 && (e.approverId || e.preparerId)) {
+          findings.push({
+            detectorId: "price_drift",
+            patternId: "P7",
+            personId: e.approverId ?? e.preparerId!,
+            txId: e.txId,
+            reason: `Unit price ${unitPrice.toFixed(2)} for ${m[1]} exceeds item_master standard cost ${std.toFixed(2)} by ${(((unitPrice - std) / std) * 100).toFixed(0)}%`,
+            settlingDocument: "supplier_invoice + purchase_order + supplier_contract_file",
+            zipPaths: ["item_master/list.csv", "policy/POL-PROC.html"],
+            weight: 0.75,
+            baseRate: 0.05,
+          });
+        }
+      }
+      results.push({
+        detectorId: "price_drift",
+        available: true,
+        unavailableReason: null,
+        findings,
+        sqlTemplate: DETECTOR_SQL_TEMPLATES.price_drift,
+      });
+    }
+  }
+
+  // ---- 7. split_po ----
+  if (isEnabled("split_po", switches)) {
+    const limitByTitle = new Map<string, number>();
+    for (const a of free.authority) {
+      if (/unlimited/i.test(a.approvalLimit)) continue;
+      const num = Number(a.approvalLimit.replaceAll(",", ""));
+      if (Number.isFinite(num) && num > 0) limitByTitle.set(a.title, num);
+    }
+    if (!apRecs.length || !limitByTitle.size) {
+      pushUnavailable("split_po", "missing Accounts Payable entries or numeric authority limits");
+    } else {
+      const bySup = new Map<string, ApRec[]>();
+      for (const r of apRecs) bySup.set(r.sup, [...(bySup.get(r.sup) ?? []), r]);
+      const findings: DetectorFinding[] = [];
+      const flaggedSups = new Set<string>();
+      for (const [sup, rows] of bySup) {
+        rows.sort((a, b) => a.date.localeCompare(b.date));
+        for (let i = 0; i < rows.length; i++) {
+          const a = rows[i]!;
+          if (!a.appr) continue;
+          const approverTitle = titles.get(a.appr);
+          const limit = approverTitle ? limitByTitle.get(approverTitle) : undefined;
+          if (!limit || a.amt < limit * 0.55 || a.amt >= limit) continue;
+          const cluster = [a];
+          let sum = a.amt;
+          for (let j = i + 1; j < rows.length; j++) {
+            const b = rows[j]!;
+            if (daysBetween(a.date, b.date) > 7) break;
+            if (b.appr === a.appr && b.amt >= limit * 0.55 && b.amt < limit && b.inv !== a.inv) {
+              cluster.push(b);
+              sum += b.amt;
+            }
+          }
+          if (cluster.length >= 2 && sum > limit && !flaggedSups.has(sup)) {
+            flaggedSups.add(sup);
+            findings.push({
+              detectorId: "split_po",
+              patternId: "P6",
+              personId: a.appr,
+              txId: cluster[cluster.length - 1]!.txId,
+              additionalTxIds: cluster.slice(0, -1).map((c) => c.txId),
+              reason: `${cluster.length} AP invoices to ${sup} within 7 days approved by ${a.appr} each below role limit USD ${limit} sum to USD ${sum.toFixed(2)}`,
+              settlingDocument: "purchase_order + goods_receipt + approval_record",
+              zipPaths: ["authority_matrix/all.csv", "policy/POL-PROC.html"],
+              weight: 0.65,
+              baseRate: round3(flaggedSups.size / Math.max(bySup.size, 1)),
+            });
+            break;
+          }
+        }
+      }
+      results.push({
+        detectorId: "split_po",
+        available: true,
+        unavailableReason: null,
+        findings,
+        sqlTemplate: DETECTOR_SQL_TEMPLATES.split_po,
+      });
+    }
+  }
+
+  // ---- 8. capitalized_opex ----
+  if (isEnabled("capitalized_opex", switches)) {
+    const capEntries = allEntries.filter((e) =>
+      e.lines.some((l) => /FIXED ASSET|BUILDINGS|LAND/i.test(l.account) && l.debit > 0),
+    );
+    if (!capEntries.length) {
+      pushUnavailable("capitalized_opex", "no Fixed Asset / Buildings / Land debit entries in ledger");
+    } else {
+      const findings: DetectorFinding[] = [];
+      for (const e of capEntries) {
+        const supName = e.memo.match(/^(.+?)\s+inv\s+/i)?.[1]?.trim();
+        const isServiceSup = supName ? supByName.get(supName)?.category === "services" : false;
+        const looksOpex = /repair|maintenance|cleaning|consulting|retainer|supplies|travel|subscription/i.test(e.memo);
+        if ((isServiceSup || looksOpex) && (e.preparerId || e.approverId)) {
+          findings.push({
+            detectorId: "capitalized_opex",
+            patternId: "P11",
+            personId: e.preparerId ?? e.approverId!,
+            txId: e.txId,
+            reason: `Operating/service spend ("${e.memo}") capitalized to fixed-asset account (USD ${e.totalDebit.toFixed(2)})`,
+            settlingDocument: "supplier_invoice + approval_record + board_resolution",
+            zipPaths: ["policy/POL-DOA.html"],
+            weight: 0.78,
+            baseRate: round3(1 / Math.max(capEntries.length, 1)),
+          });
+        }
+      }
+      results.push({
+        detectorId: "capitalized_opex",
+        available: true,
+        unavailableReason: null,
+        findings,
+        sqlTemplate: DETECTOR_SQL_TEMPLATES.capitalized_opex,
+      });
+    }
+  }
+
+  // ---- 9. stock_count_outliers ----
+  if (isEnabled("stock_count_outliers", switches)) {
+    const adjEntries = allEntries.filter((e) =>
+      e.lines.some((l) => /INVENTORY ADJ|stock count/i.test(l.account) && l.debit > 0),
+    );
+    if (adjEntries.length < 3) {
+      pushUnavailable("stock_count_outliers", "fewer than 3 INVENTORY ADJ stock-count entries in ledger");
+    } else {
+      const amts = adjEntries.map((e) => e.totalDebit);
+      const med = median(amts);
+      const m = mad(amts, med) || med * 0.25 || 1;
+      const findings: DetectorFinding[] = [];
+      for (const e of adjEntries) {
+        const z = (e.totalDebit - med) / (1.4826 * m);
+        if (z >= 2.5 && (e.preparerId || e.approverId)) {
+          findings.push({
+            detectorId: "stock_count_outliers",
+            patternId: "P10",
+            personId: e.preparerId ?? e.approverId!,
+            txId: e.txId,
+            reason: `Stock count write-off USD ${e.totalDebit.toFixed(2)} is ${z.toFixed(1)} robust SDs above peer median USD ${med.toFixed(2)}`,
+            settlingDocument: "stock_count_sheet + approval_record + entry_correspondence",
+            zipPaths: ["policy/POL-PROC.html"],
+            weight: clamp(0.5 + 0.1 * z),
+            baseRate: round3(1 / adjEntries.length),
+          });
+        }
+      }
+      results.push({
+        detectorId: "stock_count_outliers",
+        available: true,
+        unavailableReason: null,
+        findings,
+        sqlTemplate: DETECTOR_SQL_TEMPLATES.stock_count_outliers,
+      });
+    }
+  }
+
+  // ---- 10. parent_line_splits ----
+  if (isEnabled("parent_line_splits", switches)) {
+    const splitEntries = allEntries.filter((e) =>
+      e.lines.some((l) => l.lineId && l.parentLineId && l.lineId !== l.parentLineId),
+    );
+    if (!splitEntries.length) {
+      pushUnavailable("parent_line_splits", "no ledger rows with line_id != parent_line_id");
+    } else {
+      const nonReversals = splitEntries.filter((e) => !/reversal|void|credit note/i.test(e.memo));
+      const findings: DetectorFinding[] = [];
+      for (const e of nonReversals) {
+        const actor = e.preparerId ?? e.approverId;
+        if (!actor) continue;
+        findings.push({
+          detectorId: "parent_line_splits",
+          patternId: "P6",
+          personId: actor,
+          txId: e.txId,
+          reason: `Non-reversal split entry (${e.lines.length} lines referencing external parent_line_id)`,
+          settlingDocument: "entry_change_history + approval_record",
+          zipPaths: ["policy/POL-DOA.html"],
+          weight: 0.7,
+          baseRate: round3(nonReversals.length / Math.max(allEntries.length, 1)),
+        });
+      }
+      results.push({
+        detectorId: "parent_line_splits",
+        available: true,
+        unavailableReason: null,
+        findings,
+        sqlTemplate: DETECTOR_SQL_TEMPLATES.parent_line_splits,
+      });
+    }
+  }
+
+  return results;
+}
+
+/**
+ * ClickHouse (`chDB`) entrypoint: reads required tables via read-only SQL and executes all enabled
+ * deterministic v1 detectors, marking any detector unavailable when required tables/columns/rows are missing.
+ */
+export async function runDetectorsV1(
+  ds: Dataset,
+  db: Db,
+  opts: DetectorV1Options = {},
+): Promise<{
+  results: DetectorRunResult[];
+  leads: Lead[];
+}> {
+  const hasLedger = await db.hasTable("ledger");
+  if (!hasLedger) {
+    const unavailable: DetectorRunResult[] = DETECTOR_V1_IDS.filter((id) => isEnabled(id, opts.switches)).map((id) => ({
+      detectorId: id,
+      available: false,
+      unavailableReason: "ledger table not ingested",
+      findings: [],
+      sqlTemplate: DETECTOR_SQL_TEMPLATES[id],
+    }));
+    return { results: unavailable, leads: [] };
+  }
+
+  const ledgerRows = await db.rows<{
+    tx_id: string;
+    line: number;
+    line_id: string;
+    parent_line_id: string;
+    posting_date: string;
+    source: string;
+    document_number: string;
+    memo: string;
+    account: string;
+    debit: string | null;
+    credit: string | null;
+    preparer: string;
+    approver: string;
+    preparer_id: string | null;
+    approver_id: string | null;
+  }>(
+    `SELECT tx_id, line, line_id, parent_line_id, toString(posting_date) AS posting_date,
+      toString(source) AS source, document_number, memo, toString(account) AS account,
+      toString(ifNull(debit, 0)) AS debit, toString(ifNull(credit, 0)) AS credit,
+      preparer, approver, preparer_id, approver_id FROM ledger`,
+  );
+
+  const staff = (await db.hasTable("persons"))
+    ? await db.rows<{
+        person_id: string;
+        employee_no: string;
+        name: string;
+        title: string;
+        department: string;
+        site: string;
+        manager: string;
+      }>("SELECT person_id, employee_no, name, title, department, site, manager FROM persons")
+    : [];
+  const suppliers = (await db.hasTable("suppliers"))
+    ? await db.rows<{ supplier_id: string; name: string; category: string; city: string }>(
+        "SELECT supplier_id, name, category, city FROM suppliers",
+      )
+    : [];
+  const authority = (await db.hasTable("authority"))
+    ? await db.rows<{ role: string; title: string; approval_limit: string; scope: string }>(
+        "SELECT role, title, approval_limit, scope FROM authority",
+      )
+    : [];
+  const delegations = (await db.hasTable("delegations"))
+    ? await db.rows<{ from: string; to: string; valid_from: string; valid_to: string; scope: string }>(
+        "SELECT `from`, `to`, valid_from, valid_to, scope FROM delegations",
+      )
+    : [];
+  const disclosures = (await db.hasTable("disclosures"))
+    ? await db.rows<{ filed_on: string; employee: string; supplier: string; supplier_id: string; nature: string }>(
+        "SELECT filed_on, employee, supplier, supplier_id, nature FROM disclosures",
+      )
+    : [];
+
+  const minYear = ledgerRows.length
+    ? ledgerRows.reduce((m, r) => (r.posting_date.slice(0, 4) < m ? r.posting_date.slice(0, 4) : m), "9999")
+    : "2025";
+
+  const free: FreeRecords = {
+    companyName: ds,
+    fiscalYearEnd: opts.fiscalYearEnd ?? `${minYear}-12-31`,
+    ledger: ledgerRows.map((r) => ({
+      entryNumber: r.tx_id,
+      line: Number(r.line),
+      lineId: r.line_id,
+      parentLineId: r.parent_line_id,
+      postingDate: r.posting_date,
+      source: r.source,
+      documentNumber: r.document_number,
+      memo: r.memo,
+      account: r.account,
+      debit: Number(r.debit ?? 0) || 0,
+      credit: Number(r.credit ?? 0) || 0,
+      preparer: r.preparer,
+      approver: r.approver || null,
+      preparerId: r.preparer_id || null,
+      approverId: r.approver_id || null,
+    })),
+    staff: staff.map((p) => ({
+      personId: p.person_id,
+      employeeNo: p.employee_no,
+      name: p.name,
+      title: p.title,
+      department: p.department,
+      site: p.site,
+      managerId: p.manager || null,
+    })),
+    suppliers: suppliers.map((s) => ({
+      supplierId: s.supplier_id,
+      name: s.name,
+      category: s.category === "services" ? "services" : "goods",
+      city: s.city,
+    })),
+    customers: [],
+    authority: authority.map((a) => ({
+      role: a.role,
+      title: a.title,
+      approvalLimit: a.approval_limit,
+      scope: a.scope,
+    })),
+    accessRights: [],
+    delegations: delegations.map((d) => ({
+      from: d.from,
+      to: d.to,
+      validFrom: d.valid_from,
+      validTo: d.valid_to,
+      scope: d.scope,
+    })),
+    disclosures: disclosures.map((d) => ({
+      filedOn: d.filed_on,
+      employee: d.employee,
+      supplier: d.supplier,
+      supplierId: d.supplier_id,
+      nature: d.nature,
+    })),
+    itemMaster: [],
+    policies: {},
+  };
+
+  const results = runDetectorsV1OnFree(free, opts);
+  return { results, leads: findingsToLeads(ds, results) };
+}
+
+/** Converts structured v1 detector findings into contract-valid `Lead` objects. */
+export function findingsToLeads(ds: Dataset, results: DetectorRunResult[]): Lead[] {
+  const leads: Lead[] = [];
+  for (const r of results) {
+    if (!r.available) continue;
+    for (const f of r.findings) {
+      const txList = [f.txId, ...(f.additionalTxIds ?? [])].slice(0, 3);
+      leads.push(
+        Lead.parse({
+          lead_id: `v1-${f.detectorId}-${f.personId}-${f.txId}`,
+          dataset: ds,
+          person_id: f.personId,
+          pattern_id: f.patternId,
+          hypothesis: f.reason,
+          signals: [
+            {
+              detector_id: f.detectorId,
+              pattern_id: f.patternId,
+              summary: `${f.reason} [settling doc: ${f.settlingDocument}]`,
+              tx_ids: txList,
+              zip_paths: f.zipPaths,
+              weight: round3(clamp(f.weight)),
+              base_rate: round3(clamp(f.baseRate)),
+            },
+          ],
+          suspicion_score: round3(clamp(f.weight * (1 - f.baseRate))),
+          candidate_tx: txList.map((txId) => ({
+            tx_id: txId,
+            reason: `${f.reason} (settle via ${f.settlingDocument})`,
+            expected_value: round3(clamp(f.weight)),
+          })),
+        }),
+      );
+    }
+  }
+  return leads.sort((a, b) => b.suspicion_score - a.suspicion_score);
+}
