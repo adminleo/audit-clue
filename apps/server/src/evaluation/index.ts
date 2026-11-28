@@ -1,14 +1,17 @@
 /**
- * Admin → Evaluation: the Detected page scored against the challenge server's results for our team
- * (`GET /api/{dataset}/team`, no units). The server names the culprits we have found and counts the ones we missed;
- * this module says where the app leaves each of them, and how good the Detected page is as a list.
+ * Admin → Evaluation: the current code scored against the challenge server's results for our team
+ * (`GET /api/{dataset}/team`, no units). The server names the culprits we have found and counts the ones we missed.
+ * Two views: where the code puts each culprit from free data alone (the same on every machine), and where this
+ * machine's Analyst page leaves them (its received documents and auditor decisions included).
  */
 import { z } from "zod";
 import {
+  countedFlags,
   criterionOf,
   detectedCases,
   type EvidenceItem,
   type EvalAccusation,
+  type EvalFreeData,
   type EvalCulprit,
   type EvalDetectedRow,
   type EvalLive,
@@ -257,6 +260,53 @@ export function openSchemes(leads: readonly Lead[]): EvalScheme[] {
   });
 }
 
+/**
+ * Where the current code puts each culprit from free data alone: every red flag counts as open, whatever the auditor
+ * dismissed, and no document names anyone. People are placed by independent warning signs, then by all their open
+ * criteria; a tie takes the last of its shared places, so a culprit level with innocents is never ranked ahead of them.
+ */
+export function freeDataRanking(
+  tests: readonly WbTest[],
+  leads: readonly Lead[],
+  culprits: readonly Pick<EvalCulprit, "name" | "person_id" | "what">[],
+): EvalFreeData {
+  const flags = flagsByPerson(tests.map((t) => ({ ...t, status: "open" as const })));
+  const people = [...flags].map(([id, f]) => ({
+    id,
+    signs: countedFlags(f),
+    all: f.length,
+    tags: f.map((x) => x.tag),
+  }));
+  const flagged = people.filter((p) => p.signs > 0);
+  const placeOf = (p: (typeof people)[number]) =>
+    p.signs > 0 ? flagged.filter((o) => o.signs > p.signs || (o.signs === p.signs && o.all >= p.all)).length : null;
+  const byId = new Map(people.map((p) => [p.id, p]));
+  const ids = new Set(culprits.flatMap((c) => (c.person_id ? [c.person_id] : [])));
+  // Scheme leads come from free data; a document may have named someone on them since, which is ignored here.
+  const schemes = [...new Set(leads.flatMap((l) => (l.subject ? [l.subject.label] : [])))];
+  const rows = culprits.map((c) => {
+    const p = c.person_id ? byId.get(c.person_id) : undefined;
+    const what = c.what?.toLowerCase() ?? "";
+    return {
+      name: c.name,
+      person_id: c.person_id,
+      rank: p ? placeOf(p) : null,
+      signs: p?.signs ?? 0,
+      flags: p?.tags ?? [],
+      scheme: (what && schemes.find((s) => what.includes(s.toLowerCase()))) || null,
+    };
+  });
+  const listed = flagged.filter((p) => p.signs >= 2);
+  return {
+    flagged: flagged.length,
+    flagged_culprits: flagged.filter((p) => ids.has(p.id)).length,
+    listed: listed.length,
+    listed_culprits: listed.filter((p) => ids.has(p.id)).length,
+    top_hits: rows.filter((r) => r.rank !== null && r.rank <= rows.length).length,
+    culprits: rows,
+  };
+}
+
 export function evaluate(input: EvalInput): Evaluation {
   const { team, people, cards, tests, explained } = input;
 
@@ -377,6 +427,7 @@ export function evaluate(input: EvalInput): Evaluation {
       accusations_wrong: accusations.filter((a) => a.correct === false).length,
       units,
     },
+    free_data: freeDataRanking(tests, input.leads ?? [], culprits),
     live,
     culprits,
     missed,

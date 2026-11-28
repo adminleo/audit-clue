@@ -14,7 +14,12 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { DEFAULT_PROFILES, generateSyntheticCompany, HARDENED_PROFILES } from "../benchmark/generator.ts";
+import {
+  DEFAULT_PROFILES,
+  generateSyntheticCompany,
+  HARDENED_PROFILES,
+  HOLDOUT_PROFILES,
+} from "../benchmark/generator.ts";
 import { Lead } from "@audit-clue/contracts";
 import {
   detectPipelineProven,
@@ -34,50 +39,6 @@ import { replayGolden } from "../evidence/golden.ts";
 import { readReceived } from "../evidence/index.ts";
 import { PbcClient } from "../pbc/client.ts";
 import { confinedPath, inside } from "../safe-path.ts";
-
-/**
- * Holdout companies: fixed seeds that no detector, rule or threshold was ever tuned on. Only measure on them;
- * if a change is made because a holdout number moved, the holdout is spent and needs new seeds.
- */
-export const HOLDOUT_PROFILES: readonly CompanyProfile[] = [
-  {
-    seed: 7101,
-    companyName: "Kestrel Pumps BV",
-    companyCode: "KP71",
-    fiscalYearEnd: "2025-12-31",
-    expenseSecondApproval: 550,
-    goodsThreeWayLimit: 22000,
-    managerApprovalLimit: 11000,
-    paymentTermsDays: 30,
-    hardened: true,
-    memoStyle: "alt",
-    processorTrap: true,
-  },
-  {
-    seed: 7202,
-    companyName: "Larchmont Valve Co",
-    companyCode: "LV72",
-    fiscalYearEnd: "2025-09-30",
-    expenseSecondApproval: 400,
-    goodsThreeWayLimit: 35000,
-    managerApprovalLimit: 8000,
-    paymentTermsDays: 45,
-    memoStyle: "practice",
-    processorTrap: true,
-  },
-  {
-    seed: 7303,
-    companyName: "Orbis Gearworks Oy",
-    companyCode: "OG73",
-    fiscalYearEnd: "2026-03-31",
-    expenseSecondApproval: 700,
-    goodsThreeWayLimit: 18000,
-    managerApprovalLimit: 13000,
-    paymentTermsDays: 15,
-    hardened: true,
-    memoStyle: "alt",
-  },
-];
 
 const BUDGET = 25;
 

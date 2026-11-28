@@ -120,6 +120,39 @@ export const EvalLive = z.object({
   cached_entries: z.int(),
 });
 
+/** Where the current code puts one culprit from free data alone. */
+export const EvalFreeRank = z.object({
+  name: z.string(),
+  person_id: z.string().nullable(),
+  /** Place by warning signs; a tie takes the last of its shared places. null without an independent warning sign. */
+  rank: z.int().nullable(),
+  /** Independent warning signs: counted criteria only. */
+  signs: z.int(),
+  /** Every open criterion on them by tag, context included. */
+  flags: z.array(z.string()),
+  /**
+   * The supplier, payee or employee record a free-data scheme lead found, where the server's account of what they
+   * did names it: the scheme is found, and who acted needs a document.
+   */
+  scheme: z.string().nullable(),
+});
+
+/**
+ * The current code on free data alone, the same on every machine: no received document and no auditor decision
+ * (dismissed tests count as open). Listed = two or more independent warning signs, the Analyst page's rule before
+ * any document or decision.
+ */
+export const EvalFreeData = z.object({
+  /** People with at least one independent warning sign. */
+  flagged: z.int(),
+  flagged_culprits: z.int(),
+  listed: z.int(),
+  listed_culprits: z.int(),
+  /** Culprits placed within the first `culprits.length` places. */
+  top_hits: z.int(),
+  culprits: z.array(EvalFreeRank),
+});
+
 export const Evaluation = z.object({
   /** Latest completed synthetic runs on this server. Older reports did not include this field. */
   synthetic: z.array(SyntheticEvaluationSummary).optional(),
@@ -129,6 +162,8 @@ export const Evaluation = z.object({
   released: z.boolean(),
   fetched_at: z.iso.datetime({ offset: true }),
   score: EvalScore,
+  /** The current code on free data alone; null in runs recorded before it existed. */
+  free_data: EvalFreeData.nullable().default(null),
   /** Live current-code proof-gate and planner-replay metrics (separate from frozen server history). */
   live: EvalLive.nullable().default(null),
   culprits: z.array(EvalCulprit),
@@ -162,4 +197,6 @@ export type EvalScheme = z.infer<typeof EvalScheme>;
 export type EvalDetectedRow = z.infer<typeof EvalDetectedRow>;
 export type EvalScore = z.infer<typeof EvalScore>;
 export type EvalLive = z.infer<typeof EvalLive>;
+export type EvalFreeRank = z.infer<typeof EvalFreeRank>;
+export type EvalFreeData = z.infer<typeof EvalFreeData>;
 export type Evaluation = z.infer<typeof Evaluation>;

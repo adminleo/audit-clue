@@ -59,10 +59,17 @@ test("Practice compares unique detected people against the named checker referen
   expect(pending).toContain("2 of 3");
 });
 
-test("Admin links a completed synthetic score to its dataset and displays the run time", () => {
+test("Admin links a published synthetic score to its dataset, never a holdout, and displays the run time", () => {
   const evaluated = "2026-01-12T10:15:30.000Z";
   const score = {
-    dataset: { id: "sample", company_name: "Sample Company", seed: 17, fiscal_year_end: "2025-12-31", hardened: false },
+    dataset: {
+      id: "sample",
+      company_name: "Sample Company",
+      seed: 17,
+      fiscal_year_end: "2025-12-31",
+      hardened: false,
+      holdout: false,
+    },
     evaluated_at: evaluated,
     metrics: {
       planted: 2,
@@ -76,12 +83,15 @@ test("Admin links a completed synthetic score to its dataset and displays the ru
       simulated_units: 3,
     },
   };
+  const holdout = { ...score, dataset: { ...score.dataset, id: "held", company_name: "Held Company", holdout: true } };
   const page = renderToStaticMarkup(
     <MemoryRouter>
-      <SyntheticScores scores={[score]} />
+      <SyntheticScores scores={[score, holdout]} />
     </MemoryRouter>,
   );
   expect(page).toContain('href="/app/cases?example=sample"');
+  expect(page).not.toContain("example=held");
+  expect(page).toContain("Never-tuned holdouts: 1 of 2 culprits proven, 0 incorrect, over 1 company.");
   expect(page).toContain("1 of 2");
   expect(page).toContain(evaluated);
   const empty = renderToStaticMarkup(<SyntheticScores scores={[]} />);

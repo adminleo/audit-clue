@@ -1,13 +1,23 @@
-/** Offline evaluations of the benchmark's six published synthetic companies. */
+/**
+ * Offline evaluations of the benchmark's six published synthetic companies, plus the never-tuned holdouts. Holdouts
+ * are scored for Admin → Evaluation only: they are never listed or opened as a company, so nobody tunes on them.
+ */
 import type { SyntheticDataset, SyntheticEvaluation, SyntheticEvaluationSummary } from "@audit-clue/contracts";
 import type { RouteValue } from "../api/app.ts";
-import { DEFAULT_PROFILES, generateSyntheticCompany, HARDENED_PROFILES, type GeneratedWorld } from "./generator.ts";
+import {
+  DEFAULT_PROFILES,
+  generateSyntheticCompany,
+  HARDENED_PROFILES,
+  HOLDOUT_PROFILES,
+  type GeneratedWorld,
+} from "./generator.ts";
 import { detectPipelineProven } from "./investigator-v1.ts";
 import { evaluateSynthetic } from "./oracle.ts";
 import type { CompanyProfile, InvestigatorResult } from "./types.ts";
 
 const budget = 25;
 const profiles = [...DEFAULT_PROFILES, ...HARDENED_PROFILES];
+const scored = [...profiles, ...HOLDOUT_PROFILES];
 
 function describe(profile: CompanyProfile): SyntheticDataset {
   return {
@@ -16,6 +26,7 @@ function describe(profile: CompanyProfile): SyntheticDataset {
     seed: profile.seed,
     fiscal_year_end: profile.fiscalYearEnd,
     hardened: profile.hardened === true,
+    holdout: HOLDOUT_PROFILES.includes(profile),
   };
 }
 
@@ -114,7 +125,7 @@ export function createSyntheticRuns(evaluateProfile = evaluate) {
   }
 
   function summaries(): SyntheticEvaluationSummary[] {
-    return profiles.flatMap((profile) => {
+    return scored.flatMap((profile) => {
       const result = completed.get(profile);
       return result ? [{ dataset: result.dataset, evaluated_at: result.evaluated_at, metrics: result.metrics }] : [];
     });
@@ -122,7 +133,7 @@ export function createSyntheticRuns(evaluateProfile = evaluate) {
 
   function rescoreAll() {
     if (!batch) {
-      batch = Promise.allSettled(profiles.map((profile) => report(profile, true)))
+      batch = Promise.allSettled(scored.map((profile) => report(profile, true)))
         .then((results) => {
           for (const result of results) {
             if (result.status === "rejected") throw result.reason;

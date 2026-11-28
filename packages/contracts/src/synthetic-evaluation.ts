@@ -6,6 +6,8 @@ export const SyntheticDataset = z.object({
   seed: z.int(),
   fiscal_year_end: z.string(),
   hardened: z.boolean(),
+  /** A never-tuned holdout company: scored, never published for browsing. */
+  holdout: z.boolean().default(false),
 });
 export type SyntheticDataset = z.infer<typeof SyntheticDataset>;
 

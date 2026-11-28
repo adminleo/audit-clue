@@ -229,6 +229,51 @@ export const HARDENED_PROFILES: readonly CompanyProfile[] = [
   },
 ];
 
+/**
+ * Holdout companies: fixed seeds that no detector, rule or threshold was ever tuned on. Only measure on them, and
+ * never publish them as browsable companies; if a change is made because a holdout number moved, the holdout is
+ * spent and needs new seeds.
+ */
+export const HOLDOUT_PROFILES: readonly CompanyProfile[] = [
+  {
+    seed: 7101,
+    companyName: "Kestrel Pumps BV",
+    companyCode: "KP71",
+    fiscalYearEnd: "2025-12-31",
+    expenseSecondApproval: 550,
+    goodsThreeWayLimit: 22000,
+    managerApprovalLimit: 11000,
+    paymentTermsDays: 30,
+    hardened: true,
+    memoStyle: "alt",
+    processorTrap: true,
+  },
+  {
+    seed: 7202,
+    companyName: "Larchmont Valve Co",
+    companyCode: "LV72",
+    fiscalYearEnd: "2025-09-30",
+    expenseSecondApproval: 400,
+    goodsThreeWayLimit: 35000,
+    managerApprovalLimit: 8000,
+    paymentTermsDays: 45,
+    memoStyle: "practice",
+    processorTrap: true,
+  },
+  {
+    seed: 7303,
+    companyName: "Orbis Gearworks Oy",
+    companyCode: "OG73",
+    fiscalYearEnd: "2026-03-31",
+    expenseSecondApproval: 700,
+    goodsThreeWayLimit: 18000,
+    managerApprovalLimit: 13000,
+    paymentTermsDays: 15,
+    hardened: true,
+    memoStyle: "alt",
+  },
+];
+
 /** Practice memo wording → a different but equally readable wording (memoStyle "alt"). */
 export function altMemo(memo: string, source: string): string {
   const rules: Array<[RegExp, string]> = [

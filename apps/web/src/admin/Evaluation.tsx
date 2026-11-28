@@ -1,13 +1,16 @@
 /**
- * Admin → Evaluation: the Analyst page scored against the challenge server's results for our team. The server is
+ * Admin → Evaluation: the current code scored against the challenge server's results for our team. The server is
  * the truth: it names the culprits we have found, counts the ones we missed, and marks every accusation right or
- * wrong. Each culprit row says where the app leaves that person, so a miss points at the test or rule to fix.
+ * wrong. The code's own figures (free data, synthetic companies) come first and are the same on every machine; this
+ * machine's Analyst page, with its received documents and auditor decisions, follows.
  */
 import { useState } from "react";
 import { Link } from "react-router";
 import {
   type EvalCulprit,
   type EvalDetectedRow,
+  type EvalFreeData,
+  type EvalFreeRank,
   type EvalStatus,
   type SyntheticEvaluationSummary,
   Evaluation as EvaluationSchema,
@@ -15,7 +18,7 @@ import {
 } from "@audit-clue/contracts";
 import { api, useApi } from "../api.ts";
 import { n, when } from "../wb/format.ts";
-import { PracticeScoreTable } from "../wb/PracticeScoreTable.tsx";
+import { PracticeScoreTable, ScoreTable } from "../wb/PracticeScoreTable.tsx";
 import { ExplanationTag } from "../wb/tags.tsx";
 import { Btn, Dots, ErrorLine, Tick, Working } from "../wb/ui.tsx";
 
@@ -111,7 +114,20 @@ function DetectedStrip({ e }: { e: EvaluationData }) {
   );
 }
 
-function CulpritRow({ c }: { c: EvalCulprit }) {
+/** Where the current code puts them from free data alone: the same on every machine. */
+function FreeDataCell({ r }: { r?: EvalFreeRank }) {
+  if (!r) return <span className="text-[13px] text-faint">—</span>;
+  if (r.rank !== null)
+    return (
+      <span className={`flex items-center gap-2 ${r.signs >= 2 ? "text-ink" : "text-open"}`}>
+        {r.signs >= 2 && <Tick />}#{r.rank} · {n(r.signs)} warning {r.signs === 1 ? "sign: not listed" : "signs"}
+      </span>
+    );
+  if (r.scheme) return <span className="text-open">Scheme found ({r.scheme}); who acted needs a document</span>;
+  return <span className="text-open">Nothing in free data points at them</span>;
+}
+
+function CulpritRow({ c, free }: { c: EvalCulprit; free?: EvalFreeRank }) {
   const hit = c.status === "detected";
   const to = c.case_id ? `/app/cases/${c.case_id}` : c.person_id ? `/app/person/${c.person_id}` : null;
   return (
@@ -126,6 +142,9 @@ function CulpritRow({ c }: { c: EvalCulprit }) {
         )}
         {c.title && <span className="block text-[13px] text-muted">{c.title}</span>}
         {c.what && <span className="mt-1 block max-w-[52ch] text-[13px] text-ink-2">{c.what}</span>}
+      </td>
+      <td className="py-3 pr-4">
+        <FreeDataCell r={free} />
       </td>
       <td className="py-3 pr-4">
         <span className={`flex items-center gap-2 ${hit ? "text-ink" : "text-open"}`}>
@@ -187,16 +206,63 @@ function Section({ title, note, children }: { title: string; note?: string; chil
   );
 }
 
-export function PracticeScores({ e }: { e: Pick<EvaluationData, "culprits" | "detected" | "released" | "missed"> }) {
+/** The current code on free data alone, against the checker's named culprits: the same figures on every machine. */
+export function FreeDataScores({ f, total }: { f: EvalFreeData; total: number }) {
+  const schemes = f.culprits.filter((c) => c.signs === 0 && c.scheme);
+  const unseen = f.culprits.filter((c) => c.signs === 0 && !c.scheme);
+  return (
+    <section className="mt-8" aria-labelledby="admin-free-data">
+      <h2 id="admin-free-data" className="text-[22px] font-semibold tracking-[-0.02em]">
+        What the current code finds
+      </h2>
+      <p className="mt-1 max-w-[70ch] text-sm text-muted">
+        From free data alone, against the {n(total)} {total === 1 ? "person" : "people"} the checker confirmed. No
+        received document and no auditor decision counts, so every machine shows the same figures. Listed means two or
+        more independent warning signs, the Analyst page's rule before any document.
+      </p>
+      <ScoreTable
+        label="Current code on free data"
+        total={total}
+        stages={[
+          { stage: "Listed: two or more warning signs", counts: { matched: f.listed_culprits, reported: f.listed } },
+          { stage: "Flagged: one warning sign or more", counts: { matched: f.flagged_culprits, reported: f.flagged } },
+        ]}
+      />
+      <ul className="space-y-1 text-sm text-ink-2">
+        <li>
+          {n(f.top_hits)} of {n(total)} rank in the first {n(total)} places, ties counted against them.
+        </li>
+        {schemes.length > 0 && (
+          <li>Scheme found, who acted needs a document: {schemes.map((c) => `${c.name} (${c.scheme})`).join(", ")}.</li>
+        )}
+        {unseen.length > 0 && (
+          <li className="text-open">Nothing in free data points at {unseen.map((c) => c.name).join(", ")}.</li>
+        )}
+      </ul>
+    </section>
+  );
+}
+
+export function PracticeScores({
+  e,
+}: {
+  e: Pick<EvaluationData, "culprits" | "detected" | "released" | "missed"> & Partial<Pick<EvaluationData, "live">>;
+}) {
   const confirmed = new Set(e.culprits.map((c) => c.person_id ?? `name:${c.name.trim().toLowerCase()}`));
   const detected = new Set(e.detected.map((r) => r.person_id));
   const matched = [...detected].filter((id) => confirmed.has(id)).length;
   const challengeTotal = confirmed.size + e.missed;
+  const entries = e.live?.cached_entries ?? 0;
   return (
-    <section className="mt-8" aria-labelledby="admin-practice-evaluation">
+    <section className="mt-12" aria-labelledby="admin-practice-evaluation">
       <h2 id="admin-practice-evaluation" className="text-[22px] font-semibold tracking-[-0.02em]">
-        Practice evaluation
+        This machine's Analyst page
       </h2>
+      <p className="mt-1 max-w-[70ch] text-sm text-muted">
+        What an auditor sees here: free data plus the documents received on this machine ({n(entries)}{" "}
+        {entries === 1 ? "entry" : "entries"}) and the auditor's decisions. Another machine with other documents shows
+        other figures.
+      </p>
       {confirmed.size > 0 ? (
         <PracticeScoreTable total={confirmed.size} detection={{ matched, reported: detected.size }} />
       ) : (
@@ -223,6 +289,7 @@ function Report({ e }: { e: EvaluationData }) {
   const falsePositives = e.detected.filter((r) => !r.culprit);
   const wrong = e.accusations.filter((a) => a.correct === false);
   const rankOf = new Map(e.detected.map((r) => [r.person_id, r.rank]));
+  const freeOf = new Map(e.free_data?.culprits.map((r) => [r.name, r]));
   const hasReplay = Boolean(live && live.cached_entries > 0);
   const replayPerCulprit =
     live && live.planner_found > 0
@@ -232,6 +299,8 @@ function Report({ e }: { e: EvaluationData }) {
         : undefined;
   return (
     <>
+      {e.free_data && found > 0 && <FreeDataScores f={e.free_data} total={found} />}
+      <SyntheticScores scores={e.synthetic ?? []} />
       {practice && <PracticeScores e={e} />}
       <dl
         className={`mt-8 grid grid-cols-2 gap-x-8 gap-y-6 border-y border-line py-6 ${practice ? "" : "md:grid-cols-4"}`}
@@ -283,8 +352,6 @@ function Report({ e }: { e: EvaluationData }) {
         )}
       </dl>
 
-      <SyntheticScores scores={e.synthetic ?? []} />
-
       <Section
         title="The Analyst page, row by row"
         note="Each square is one person on the Analyst page, in the order an auditor sees them. Open one to see the case."
@@ -296,30 +363,32 @@ function Report({ e }: { e: EvaluationData }) {
         title="Culprits"
         note={
           e.released
-            ? "Named by the challenge server. Where the app leaves each one, and the red flags still open on them."
+            ? "Named by the challenge server. Where the current code puts each one from free data, where this machine's Analyst page leaves them, and the red flags still open on them."
             : "Results are not released yet: these are the culprits our right accusations named."
         }
       >
         {found ? (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[860px] table-fixed text-[14px]">
+            <table className="w-full min-w-[1040px] table-fixed text-[14px]">
               <colgroup>
-                <col className="w-[38%]" />
-                <col className="w-[24%]" />
-                <col className="w-[22%]" />
-                <col className="w-[16%]" />
+                <col className="w-[32%]" />
+                <col className="w-[18%]" />
+                <col className="w-[18%]" />
+                <col className="w-[18%]" />
+                <col className="w-[14%]" />
               </colgroup>
               <thead>
                 <tr>
                   <th className={th}>Person</th>
-                  <th className={th}>In the app</th>
+                  <th className={th}>From free data</th>
+                  <th className={th}>On this machine</th>
                   <th className={th}>Open red flags</th>
                   <th className={th}>Accusation</th>
                 </tr>
               </thead>
               <tbody>
                 {e.culprits.map((c) => (
-                  <CulpritRow key={c.name} c={c} />
+                  <CulpritRow key={c.name} c={c} free={freeOf.get(c.name)} />
                 ))}
               </tbody>
             </table>
@@ -441,15 +510,24 @@ function Report({ e }: { e: EvaluationData }) {
 }
 
 export function SyntheticScores({ scores }: { scores: readonly SyntheticEvaluationSummary[] }) {
+  const holdouts = scores.filter((s) => s.dataset.holdout);
+  const sum = (k: "proven" | "planted" | "false_positives") => holdouts.reduce((t, s) => t + s.metrics[k], 0);
   return (
     <Section
       title="Synthetic evaluations"
-      note="Re-scan & update reruns the current investigation and all six synthetic companies. Open a company to see its findings."
+      note="Generated companies with planted schemes. The six published ones were used while building the detectors; the holdouts never were, so they are the fair test. Re-scan & update reruns all of them."
     >
       {scores.length === 0 ? (
         <p className="text-sm text-muted">No synthetic companies have been scored on this server yet.</p>
       ) : (
         <div className="overflow-x-auto">
+          {holdouts.length > 0 && (
+            <p className="mb-3 text-sm text-ink-2">
+              Never-tuned holdouts: {n(sum("proven"))} of {n(sum("planted"))} culprits proven,{" "}
+              {n(sum("false_positives"))} incorrect, over {n(holdouts.length)}{" "}
+              {holdouts.length === 1 ? "company" : "companies"}.
+            </p>
+          )}
           <table aria-label="Synthetic evaluation results" className="w-full text-left text-sm">
             <thead>
               <tr>
@@ -464,12 +542,18 @@ export function SyntheticScores({ scores }: { scores: readonly SyntheticEvaluati
               {scores.map(({ dataset, metrics, evaluated_at }) => (
                 <tr key={dataset.id} className="border-t border-line">
                   <th scope="row" className="py-2.5 pr-4 font-medium">
-                    <Link
-                      className="text-accent hover:underline"
-                      to={`/app/cases?example=${encodeURIComponent(dataset.id)}`}
-                    >
-                      {dataset.company_name}
-                    </Link>
+                    {dataset.holdout ? (
+                      <>
+                        {dataset.company_name} <span className="font-normal text-muted">· holdout</span>
+                      </>
+                    ) : (
+                      <Link
+                        className="text-accent hover:underline"
+                        to={`/app/cases?example=${encodeURIComponent(dataset.id)}`}
+                      >
+                        {dataset.company_name}
+                      </Link>
+                    )}
                   </th>
                   <td className="py-2.5 pr-4 tabular-nums">
                     {n(metrics.proven)} of {n(metrics.planted)}

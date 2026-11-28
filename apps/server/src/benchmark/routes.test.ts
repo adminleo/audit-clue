@@ -15,6 +15,8 @@ test("catalog and report use canonical seeds and include the entire synthetic st
   expect(list.map((d) => d.id)).toEqual(["hr10", "ba20", "mt30", "cd40", "fs50", "ac60"]);
   expect((await getReport("unlisted")).status).toBe(404);
   expect((await getReport("unlisted", "POST")).status).toBe(404);
+  // Holdouts are scored for Admin → Evaluation only, never opened as a company.
+  expect((await getReport("kp71")).status).toBe(404);
   const report = SyntheticEvaluation.parse(await (await getReport("hr10")).json());
   expect(report.evaluated_at).toBeDefined();
   expect(report.dataset).toEqual(list[0]!);
@@ -63,20 +65,31 @@ test("overlapping company and bulk reruns share work, and cached reads retain a 
   expect(runs.rescoreAll()).toBe(batch);
   expect(runs.report(first, true)).toBe(selected);
   const summaries = await batch;
-  expect(summaries.map((item) => item.dataset.id)).toEqual(["hr10", "ba20", "mt30", "cd40", "fs50", "ac60"]);
+  // The six published companies, then the three never-tuned holdouts.
+  expect(summaries.map((item) => item.dataset.id)).toEqual([
+    "hr10",
+    "ba20",
+    "mt30",
+    "cd40",
+    "fs50",
+    "ac60",
+    "kp71",
+    "lv72",
+    "og73",
+  ]);
   expect(Object.keys(summaries[0]!).sort()).toEqual(["dataset", "evaluated_at", "metrics"]);
-  expect(attempts).toBe(6);
+  expect(attempts).toBe(9);
   expect(peak).toBe(1);
 
   fail = true;
   const error = await runs.rescoreAll().catch((err: Error) => err.message);
   expect(error).toBe("test evaluator failed");
-  expect(attempts).toBe(12);
+  expect(attempts).toBe(18);
   expect(await runs.report(first)).toBe(await selected);
   fail = false;
   const retry = await runs.report(first, true);
   expect(retry.evaluated_at).not.toBe((await selected).evaluated_at);
-  expect(attempts).toBe(13);
+  expect(attempts).toBe(19);
 });
 
 test("only an authorized Admin rescan starts the suite, even when the Practice source is unavailable", async () => {

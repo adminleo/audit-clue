@@ -29,6 +29,7 @@ const evaluation = (dataset: string): Omit<Evaluation, "run"> => ({
     accusations_wrong: 0,
     units: 4,
   },
+  free_data: null,
   live: null,
   culprits: [
     {
