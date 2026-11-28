@@ -13,7 +13,7 @@ const Clusters = z.array(z.object({ person_ids: z.array(z.string()), graph: Grap
 
 const nodeLink = (n: GraphNode) =>
   n.type === "person" ? (
-    <Link to={`/app/person/${n.id}`}>{n.label}</Link>
+    <Link to={`/app/rules/people/${n.id}`}>{n.label}</Link>
   ) : (
     <span>
       {n.label} <span className="num text-[12px] text-muted">{n.id === n.label ? "" : n.id}</span>
