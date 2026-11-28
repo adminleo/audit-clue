@@ -10,6 +10,7 @@ import { z } from "zod";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import { type LoginResponse, type Role, Role as RoleSchema, type StepUpStatus } from "@audit-clue/contracts";
 import { type CallbackOutcome, outcome, VerifyCallback, verifySignedCallback } from "./callback.ts";
+import { ACCOUNT_LIMIT, IP_LIMIT, SlidingWindow, VERIFY_START_LIMIT } from "./limits.ts";
 import { Passkeys, relyingPartyFromEnv } from "./passkey.ts";
 import { AuthStore, type ChallengeRow, checkPassword, publicUser, SESSION_TTL_MS, STEP_UP_TTL_MS } from "./store.ts";
 import { type Verifier, verifierFromEnv } from "./verify.ts";
@@ -43,6 +44,8 @@ const ActiveBody = z.object({ active: z.boolean() });
 const APPROVER_ROLES: readonly Role[] = ["admin", "auditor"];
 
 type Req = Request & { cookies?: Map<string, string> | { get(name: string): string | null | undefined } };
+/** Bun passes the server as second argument to route handlers; tests may leave it out. */
+type Srv = { requestIP(req: Request): { address: string } | null } | undefined;
 type Params<K extends string> = Req & { params: Record<K, string> };
 
 function cookie(req: Req): string | null {
@@ -60,6 +63,10 @@ export type AuthHooks = {
 export function createAuth(store: AuthStore, env: Record<string, string | undefined> = Bun.env, hooks: AuthHooks = {}) {
   const secure = (env.AUDIT_CLUE_ENV ?? "local") !== "local";
   const passkeyLogin2fa = env.AUTH_PASSKEY_2FA === "on";
+  const trustProxy = env.AUTH_TRUST_PROXY === "on";
+  const perIp = new SlidingWindow(IP_LIMIT.limit, IP_LIMIT.windowMs);
+  const failedLogins = new SlidingWindow(ACCOUNT_LIMIT.limit, ACCOUNT_LIMIT.windowMs);
+  const verifyStarts = new SlidingWindow(VERIFY_START_LIMIT.limit, VERIFY_START_LIMIT.windowMs);
   const passkeys = new Passkeys(store, relyingPartyFromEnv(env));
   let verifier: Verifier | null = null;
   const getVerifier = () => (verifier ??= verifierFromEnv(env));
@@ -74,6 +81,26 @@ export function createAuth(store: AuthStore, env: Record<string, string | undefi
     return user;
   }
 
+  /** Client IP: the socket, or behind our Caddy (AUTH_TRUST_PROXY=on) the last X-Forwarded-For hop it appended. */
+  function clientIp(req: Req, server: Srv): string {
+    if (trustProxy) {
+      const hops = (req.headers.get("x-forwarded-for") ?? "")
+        .split(",")
+        .map((h) => h.trim())
+        .filter(Boolean);
+      if (hops.length) return hops.at(-1)!;
+    }
+    return server?.requestIP(req)?.address ?? "unknown";
+  }
+
+  /** Per-IP limit on the unauthenticated auth endpoints. */
+  function limitIp(req: Req, server: Srv, route: string) {
+    const ip = clientIp(req, server);
+    if (perIp.hit(ip)) return ip;
+    store.log(null, null, "rate_limited", `${route} ip=${ip}`);
+    throw new AuthError(429, "too many requests, wait a minute");
+  }
+
   /** Starts a Verify request (the whole fallback chain) and stores the challenge. */
   async function startChallenge(
     user: { user_id: string; email: string; phone: string },
@@ -81,6 +108,11 @@ export function createAuth(store: AuthStore, env: Record<string, string | undefi
     draftId: string | null = null,
   ): Promise<LoginResponse> {
     const v = getVerifier();
+    // Every Verify request costs money and reaches a phone: capped per user, checked before Vonage is called.
+    if (!verifyStarts.hit(user.user_id)) {
+      store.log(user.user_id, user.email, "2fa_limited", purpose);
+      throw new AuthError(429, "too many confirmations requested, try again later");
+    }
     let verifyId: string;
     try {
       verifyId = await v.start(user.phone);
@@ -134,12 +166,21 @@ export function createAuth(store: AuthStore, env: Record<string, string | undefi
 
   const routes = {
     "/api/auth/login": {
-      POST: async (req: Req) => {
+      POST: async (req: Req, server?: Srv) => {
+        limitIp(req, server, "login");
         const body = LoginBody.parse(await req.json());
+        const email = body.email.trim().toLowerCase();
+        // Locked after ACCOUNT_LIMIT failures: same answer as a wrong password, even for the right one.
+        if (failedLogins.blocked(email)) {
+          store.log(null, email, "login_failed", "locked");
+          throw new AuthError(401, "email or password is wrong");
+        }
         const user = store.userByEmail(body.email);
         // Same answer for unknown user, wrong password and disabled account.
         if (!user || !user.active || !checkPassword(body.password, user.pw_hash)) {
           store.log(user?.user_id ?? null, body.email, "login_failed", "password");
+          failedLogins.hit(email);
+          if (failedLogins.blocked(email)) store.log(user?.user_id ?? null, email, "login_locked", "15 min");
           throw new AuthError(401, "email or password is wrong");
         }
         // A registered passkey replaces the password as first factor.
@@ -153,7 +194,8 @@ export function createAuth(store: AuthStore, env: Record<string, string | undefi
 
     /** Typed code from the SMS/voice step (or WhatsApp code channel). */
     "/api/auth/verify": {
-      POST: async (req: Req) => {
+      POST: async (req: Req, server?: Srv) => {
+        limitIp(req, server, "verify");
         const body = VerifyBody.parse(await req.json());
         const ch = store.useChallenge(body.challenge_id);
         if (!ch) throw new AuthError(401, "code expired or too many attempts, start again");
@@ -257,11 +299,15 @@ export function createAuth(store: AuthStore, env: Record<string, string | undefi
     },
 
     "/api/auth/passkey/login/options": {
-      POST: async () => Response.json(await passkeys.loginOptions()),
+      POST: async (req: Req, server?: Srv) => {
+        limitIp(req, server, "passkey options");
+        return Response.json(await passkeys.loginOptions());
+      },
     },
 
     "/api/auth/passkey/login": {
-      POST: async (req: Req) => {
+      POST: async (req: Req, server?: Srv) => {
+        limitIp(req, server, "passkey login");
         const body = WebauthnBody.parse(await req.json());
         let userId: string;
         try {
