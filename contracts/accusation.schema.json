@@ -1,242 +1,177 @@
 {
-  "$defs": {
-    "AccusationResponse": {
-      "properties": {
-        "accusation_id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Accusation Id"
-        },
-        "correct": {
-          "anyOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Correct"
-        },
-        "raw": {
-          "additionalProperties": true,
-          "default": {},
-          "title": "Raw",
-          "type": "object"
-        }
-      },
-      "title": "AccusationResponse",
-      "type": "object"
-    },
-    "Approval": {
-      "properties": {
-        "phrase": {
-          "title": "Phrase",
-          "type": "string"
-        },
-        "approved_by": {
-          "title": "Approved By",
-          "type": "string"
-        },
-        "approved_at": {
-          "format": "date-time",
-          "title": "Approved At",
-          "type": "string"
-        },
-        "second_factor": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SecondFactor"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        }
-      },
-      "required": [
-        "phrase",
-        "approved_by"
-      ],
-      "title": "Approval",
-      "type": "object"
-    },
-    "NeighbourCleared": {
-      "properties": {
-        "person_id": {
-          "title": "Person Id",
-          "type": "string"
-        },
-        "reason": {
-          "title": "Reason",
-          "type": "string"
-        }
-      },
-      "required": [
-        "person_id",
-        "reason"
-      ],
-      "title": "NeighbourCleared",
-      "type": "object"
-    },
-    "SecondFactor": {
-      "properties": {
-        "provider": {
-          "const": "vonage_verify",
-          "default": "vonage_verify",
-          "title": "Provider",
-          "type": "string"
-        },
-        "request_id": {
-          "title": "Request Id",
-          "type": "string"
-        },
-        "verified_at": {
-          "anyOf": [
-            {
-              "format": "date-time",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Verified At"
-        }
-      },
-      "required": [
-        "request_id"
-      ],
-      "title": "SecondFactor",
-      "type": "object"
-    }
-  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
   "properties": {
     "draft_id": {
-      "title": "Draft Id",
       "type": "string"
     },
     "dataset": {
-      "enum": [
-        "practice",
-        "final"
-      ],
-      "title": "Dataset",
-      "type": "string"
+      "type": "string",
+      "enum": ["practice", "final"]
     },
     "lead_id": {
-      "title": "Lead Id",
       "type": "string"
     },
     "name": {
-      "title": "Name",
       "type": "string"
     },
     "employee_id": {
-      "title": "Employee Id",
       "type": "string"
     },
     "person_id": {
-      "title": "Person Id",
       "type": "string"
     },
     "transaction_ids": {
+      "minItems": 1,
+      "maxItems": 100,
+      "type": "array",
       "items": {
         "type": "string"
-      },
-      "maxItems": 100,
-      "minItems": 1,
-      "title": "Transaction Ids",
-      "type": "array"
+      }
     },
     "document_ids": {
+      "minItems": 1,
+      "maxItems": 20,
+      "type": "array",
       "items": {
         "type": "string"
-      },
-      "maxItems": 20,
-      "minItems": 1,
-      "title": "Document Ids",
-      "type": "array"
+      }
     },
     "zip_paths": {
       "default": [],
+      "type": "array",
       "items": {
         "type": "string"
-      },
-      "title": "Zip Paths",
-      "type": "array"
+      }
     },
     "evidence_ids": {
       "default": [],
+      "type": "array",
       "items": {
         "type": "string"
-      },
-      "title": "Evidence Ids",
-      "type": "array"
+      }
     },
     "neighbours_cleared": {
       "default": [],
+      "type": "array",
       "items": {
-        "$ref": "#/$defs/NeighbourCleared"
-      },
-      "title": "Neighbours Cleared",
-      "type": "array"
+        "type": "object",
+        "properties": {
+          "person_id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": ["person_id", "reason"]
+      }
     },
     "reasoning": {
-      "maxLength": 4000,
+      "type": "string",
       "minLength": 50,
-      "title": "Reasoning",
-      "type": "string"
+      "maxLength": 4000
     },
     "status": {
       "default": "draft",
-      "enum": [
-        "draft",
-        "ready",
-        "approved",
-        "sent",
-        "rejected",
-        "withdrawn"
-      ],
-      "title": "Status",
-      "type": "string"
+      "type": "string",
+      "enum": ["draft", "ready", "approved", "sent", "rejected", "withdrawn"]
     },
     "approval": {
+      "default": null,
       "anyOf": [
         {
-          "$ref": "#/$defs/Approval"
+          "type": "object",
+          "properties": {
+            "phrase": {
+              "type": "string"
+            },
+            "approved_by": {
+              "type": "string"
+            },
+            "approved_at": {
+              "default": "2026-11-28T13:31:18.535Z",
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            },
+            "second_factor": {
+              "default": null,
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "provider": {
+                      "default": "vonage_verify",
+                      "type": "string",
+                      "const": "vonage_verify"
+                    },
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "verified_at": {
+                      "default": null,
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": ["request_id"]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": ["phrase", "approved_by"]
         },
         {
           "type": "null"
         }
-      ],
-      "default": null
+      ]
     },
     "response": {
+      "default": null,
       "anyOf": [
         {
-          "$ref": "#/$defs/AccusationResponse"
+          "type": "object",
+          "properties": {
+            "accusation_id": {
+              "default": null,
+              "type": ["string", "null"]
+            },
+            "correct": {
+              "default": null,
+              "type": ["boolean", "null"]
+            },
+            "raw": {
+              "default": {},
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          }
         },
         {
           "type": "null"
         }
-      ],
-      "default": null
+      ]
     },
     "created_at": {
+      "default": "2026-11-28T13:31:18.535Z",
+      "type": "string",
       "format": "date-time",
-      "title": "Created At",
-      "type": "string"
+      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
     }
   },
   "required": [
@@ -249,8 +184,5 @@
     "transaction_ids",
     "document_ids",
     "reasoning"
-  ],
-  "title": "AccusationDraft",
-  "type": "object",
-  "$schema": "https://json-schema.org/draft/2020-12/schema"
+  ]
 }

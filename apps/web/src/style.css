@@ -1,0 +1,116 @@
+:root {
+  font-family: system-ui, sans-serif;
+  color: #1d1d1f;
+  background: #fafafa;
+}
+body {
+  margin: 0;
+}
+header {
+  display: flex;
+  gap: 2rem;
+  align-items: center;
+  padding: 0.75rem 1.5rem;
+  background: #fff;
+  border-bottom: 1px solid #ddd;
+}
+nav {
+  display: flex;
+  gap: 1rem;
+}
+nav a {
+  color: #555;
+  text-decoration: none;
+}
+nav a.active {
+  color: #000;
+  font-weight: 600;
+}
+.meta {
+  margin-left: auto;
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  font-size: 0.9rem;
+}
+.badge {
+  padding: 0.1rem 0.5rem;
+  border-radius: 4px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: #fff;
+}
+.badge.practice {
+  background: #888;
+}
+.badge.final {
+  background: #c62828;
+}
+.badge.dry {
+  background: #f9a825;
+  color: #000;
+}
+main {
+  padding: 1.5rem;
+}
+table {
+  border-collapse: collapse;
+  width: 100%;
+  background: #fff;
+  font-size: 0.9rem;
+}
+th,
+td {
+  text-align: left;
+  padding: 0.4rem 0.6rem;
+  border-bottom: 1px solid #eee;
+  vertical-align: top;
+}
+th {
+  background: #f3f3f3;
+}
+.muted {
+  color: #888;
+}
+.error {
+  color: #c62828;
+}
+.supports {
+  color: #2e7d32;
+}
+.refutes {
+  color: #c62828;
+}
+.neutral {
+  color: #777;
+}
+.bar {
+  display: inline-block;
+  height: 0.6rem;
+  background: #1565c0;
+  border-radius: 2px;
+}
+.split {
+  display: grid;
+  grid-template-columns: 3fr 2fr;
+  gap: 1.5rem;
+}
+.viewer {
+  width: 100%;
+  height: 75vh;
+  border: 1px solid #ddd;
+  background: #fff;
+}
+form.row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  margin: 0.5rem 0;
+}
+input[type="text"] {
+  padding: 0.3rem;
+  min-width: 18rem;
+}
+section {
+  margin-bottom: 2rem;
+}

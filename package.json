@@ -1,0 +1,30 @@
+{
+  "name": "audit-clue",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "type": "module",
+  "scripts": {
+    "dev": "vp run -r --parallel dev",
+    "build": "vp run --filter @audit-clue/web build",
+    "start": "vp run --filter @audit-clue/server start",
+    "ingest": "vp run --filter @audit-clue/server ingest",
+    "schemas": "vp run --filter @audit-clue/contracts schemas",
+    "test": "bun test",
+    "check": "vp check"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2",
+    "vite-plus": "^1.8.0"
+  },
+  "overrides": {
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001",
+    "vitest": "5.1.1"
+  },
+  "trustedDependencies": [
+    "chdb"
+  ]
+}

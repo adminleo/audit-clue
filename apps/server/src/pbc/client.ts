@@ -1,0 +1,212 @@
+/**
+ * The only way to call /pbc. Caches every response per transaction ID, never repeats an ID,
+ * logs every attempt with a reason, enforces a per-dataset unit budget and supports dry-run.
+ *
+ * Units are counted from our own log of live requests (one per tx_id), which mirrors the
+ * server's transaction_units for everything sent through this client. Requests run one at a
+ * time (≤1 per second, SCOPE §3), so budget and repeat checks never race.
+ */
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import type { z } from "zod";
+import { PbcLogEntry, type Unavailable } from "@audit-clue/contracts";
+import type { Config } from "../config.ts";
+
+export const MAX_IDS_PER_REQUEST = 3; // "Three IDs always fit" (SCOPE F13)
+const MIN_REQUEST_GAP_MS = 1000;
+
+export type PbcDocument = {
+  document_id: string;
+  filename: string;
+  content_type: string;
+  bytes?: number;
+  sha256?: string;
+  download_path: string;
+};
+
+export type PbcResponse = {
+  request_id?: string;
+  documents?: PbcDocument[];
+  unavailable?: Unavailable[];
+  metered?: { transaction_units?: number };
+  _requested_ids?: string[];
+};
+
+export class PbcClient {
+  readonly pbcDir: string;
+  readonly docDir: string;
+  readonly logPath: string;
+  private queue: Promise<unknown> = Promise.resolve();
+  private lastSentAt = 0;
+
+  constructor(
+    readonly cfg: Config,
+    private readonly http: typeof fetch = fetch,
+  ) {
+    this.pbcDir = join(cfg.cacheDir, "pbc");
+    this.docDir = join(cfg.cacheDir, "docs");
+    this.logPath = join(cfg.logDir, "pbc.jsonl");
+    for (const dir of [this.pbcDir, this.docDir, cfg.logDir]) mkdirSync(dir, { recursive: true });
+  }
+
+  // ---- state ---------------------------------------------------------------
+  log(): PbcLogEntry[] {
+    if (!existsSync(this.logPath)) return [];
+    return readFileSync(this.logPath, "utf8")
+      .split("\n")
+      .filter((line) => line.trim())
+      .map((line) => PbcLogEntry.parse(JSON.parse(line)));
+  }
+
+  unitsUsed(): number {
+    return this.log()
+      .filter((e) => e.mode === "live")
+      .reduce((sum, e) => sum + e.units_charged, 0);
+  }
+
+  requestedIds(): Set<string> {
+    return new Set(this.log().flatMap((e) => (e.mode === "live" ? e.tx_ids : [])));
+  }
+
+  cached(txId: string): PbcResponse | null {
+    const path = join(this.pbcDir, `${txId}.json`);
+    return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : null;
+  }
+
+  cachedResponses(): PbcResponse[] {
+    return readdirSync(this.pbcDir)
+      .filter((f) => f.endsWith(".json"))
+      .map((f) => JSON.parse(readFileSync(join(this.pbcDir, f), "utf8")));
+  }
+
+  receivedDocumentIds(): Set<string> {
+    return new Set(this.cachedResponses().flatMap((r) => (r.documents ?? []).map((d) => d.document_id)));
+  }
+
+  private append(entry: z.input<typeof PbcLogEntry>): PbcLogEntry {
+    const parsed = PbcLogEntry.parse(entry);
+    appendFileSync(this.logPath, JSON.stringify(parsed) + "\n");
+    return parsed;
+  }
+
+  private headers(): Record<string, string> {
+    if (!this.cfg.token) throw new Error("AUDIT_CLUE_TOKEN missing in .env");
+    return { Authorization: `Bearer ${this.cfg.token}` };
+  }
+
+  // ---- request -------------------------------------------------------------
+  /** Request documents for txIds. Cached IDs are served from disk and cost nothing. */
+  request(txIds: string[], reason: string, leadId: string | null = null): Promise<PbcLogEntry> {
+    if (!reason || reason.trim().length < 10) {
+      return Promise.reject(new Error("every request needs a written reason (>= 10 chars)"));
+    }
+    const ids = [...new Set(txIds)];
+    if (ids.length > MAX_IDS_PER_REQUEST) {
+      return Promise.reject(new Error(`at most ${MAX_IDS_PER_REQUEST} IDs per request`));
+    }
+    const run = this.queue.then(() => this.send(ids, reason, leadId));
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async send(ids: string[], reason: string, leadId: string | null): Promise<PbcLogEntry> {
+    const used = this.unitsUsed();
+    const key = `ac-${new Bun.CryptoHasher("sha256")
+      .update(`${this.cfg.dataset}|${[...ids].sort().join(",")}`)
+      .digest("hex")
+      .slice(0, 40)}`;
+    const budget = { limit: this.cfg.budget, used_before: used, used_after: used };
+    const base = { dataset: this.cfg.dataset, tx_ids: ids, reason, lead_id: leadId, idempotency_key: key, budget };
+
+    const requested = this.requestedIds();
+    const cached = ids.filter((t) => this.cached(t) !== null);
+    const repeat = ids.filter((t) => requested.has(t) && !cached.includes(t));
+    if (cached.length && cached.length === ids.length) {
+      const docs = cached.flatMap((t) => (this.cached(t)?.documents ?? []).map((d) => d.document_id));
+      return this.append({ ...base, mode: "cache_hit", document_ids: [...new Set(docs)] });
+    }
+    if (cached.length || repeat.length) {
+      const already = [...new Set([...cached, ...repeat])].sort();
+      return this.append({
+        ...base,
+        mode: "blocked_repeat",
+        error: `already requested: ${already.join(", ")}; request only new IDs`,
+      });
+    }
+    if (used + ids.length > this.cfg.budget) {
+      return this.append({
+        ...base,
+        mode: "blocked_budget",
+        error: `budget ${this.cfg.budget} would be exceeded (${used} used)`,
+      });
+    }
+    if (this.cfg.dryRun) return this.append({ ...base, mode: "dry_run" });
+
+    const url = `${this.cfg.baseUrl}/api/${this.cfg.dataset}/pbc`;
+    const init = {
+      method: "POST",
+      headers: { ...this.headers(), "Content-Type": "application/json", "Idempotency-Key": key },
+      body: JSON.stringify({ transaction_ids: ids }),
+    };
+    let res: Response | undefined;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await Bun.sleep(Math.max(0, this.lastSentAt + MIN_REQUEST_GAP_MS - Date.now()));
+      this.lastSentAt = Date.now();
+      res = await this.http(url, init);
+      if (res.status !== 429 && res.status !== 503) break;
+      await Bun.sleep(Number(res.headers.get("Retry-After") ?? 2 ** attempt) * 1000);
+    }
+    if (!res || res.status !== 200) {
+      const body = res?.headers.get("content-type")?.startsWith("application/json")
+        ? ((await res.json()) as { code?: string; message?: string; reason?: string })
+        : { message: (await res?.text())?.slice(0, 300) };
+      return this.append({
+        ...base,
+        mode: "error",
+        http_status: res?.status ?? null,
+        error: `${body.code}: ${body.message} ${body.reason ?? ""}`.trim(),
+      });
+    }
+    const data = (await res.json()) as PbcResponse;
+    const units = data.metered?.transaction_units || ids.length;
+    // Cache the whole response under each ID; per-ID attribution is not given by the server.
+    for (const t of ids) {
+      await Bun.write(join(this.pbcDir, `${t}.json`), JSON.stringify({ ...data, _requested_ids: ids }, null, 2));
+    }
+    return this.append({
+      ...base,
+      mode: "live",
+      units_charged: units,
+      http_status: 200,
+      request_id: data.request_id ?? null,
+      budget: { ...budget, used_after: used + units },
+      document_ids: (data.documents ?? []).map((d) => d.document_id),
+      unavailable: data.unavailable ?? [],
+    });
+  }
+
+  // ---- documents (downloads are not metered, SCOPE F10) ---------------------
+  localPath(doc: Pick<PbcDocument, "document_id" | "filename">): string {
+    return join(this.docDir, `${doc.document_id}__${basename(doc.filename)}`);
+  }
+
+  async download(doc: PbcDocument): Promise<string> {
+    const path = this.localPath(doc);
+    if (existsSync(path)) return path;
+    const res = await this.http(`${this.cfg.baseUrl}${doc.download_path}`, { headers: this.headers() });
+    if (!res.ok) throw new Error(`download ${doc.document_id} failed: HTTP ${res.status}`);
+    const body = new Uint8Array(await res.arrayBuffer());
+    const expected = res.headers.get("X-Content-SHA256");
+    if (expected && new Bun.CryptoHasher("sha256").update(body).digest("hex") !== expected.toLowerCase()) {
+      throw new Error(`checksum mismatch for ${doc.document_id}`);
+    }
+    await Bun.write(path, body);
+    return path;
+  }
+
+  async usage(): Promise<unknown> {
+    const res = await this.http(`${this.cfg.baseUrl}/api/${this.cfg.dataset}/usage`, { headers: this.headers() });
+    if (!res.ok) throw new Error(`usage failed: HTTP ${res.status}`);
+    return res.json();
+  }
+}

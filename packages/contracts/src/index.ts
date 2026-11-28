@@ -1,0 +1,304 @@
+/**
+ * Shared contracts. Source of truth for contracts/*.schema.json (`bun run schemas`).
+ * See CONTRACTS.md. Changes go through the lead (CONTRACT-ISSUES.md).
+ */
+import { z } from "zod";
+
+const now = () => new Date().toISOString();
+const timestamp = () => z.iso.datetime({ offset: true });
+const unit = () => z.number().min(0).max(1);
+
+export const DATASETS = ["practice", "final"] as const;
+export const Dataset = z.enum(DATASETS);
+export const PatternId = z.enum([
+  "P0",
+  "P1",
+  "P2",
+  "P3",
+  "P4",
+  "P5",
+  "P6",
+  "P7",
+  "P8",
+  "P9",
+  "P10",
+  "P11",
+  "P12",
+  "P13",
+  "PX",
+]);
+export const LeadStatus = z.enum(["open", "suspect", "proven", "cleared"]);
+export const Stance = z.enum(["supports", "refutes", "neutral"]);
+export const DraftStatus = z.enum(["draft", "ready", "approved", "sent", "rejected", "withdrawn"]);
+export const PbcMode = z.enum(["live", "dry_run", "cache_hit", "blocked_budget", "blocked_repeat", "error"]);
+
+export const TX_PATTERN = /^GJ-\d{4}-\d{7}$/;
+export const TxId = z.string().regex(TX_PATTERN);
+
+export const Activity = z.object({
+  entries_prepared: z.int().default(0),
+  entries_approved: z.int().default(0),
+  entries_named_in_memo: z.int().default(0),
+});
+
+export const Person = z.object({
+  person_id: z.string().regex(/^p-\d+$/),
+  employee_no: z.string().nullable().default(null),
+  name: z.string(),
+  title: z.string().nullable().default(null),
+  department: z.string().nullable().default(null),
+  site: z.string().nullable().default(null),
+  manager_id: z.string().nullable().default(null),
+  roles: z.array(z.string()).default([]),
+  approval_limit: z.string().nullable().default(null),
+  activity: Activity.default({ entries_prepared: 0, entries_approved: 0, entries_named_in_memo: 0 }),
+});
+
+export const Signal = z.object({
+  detector_id: z.string(),
+  pattern_id: PatternId,
+  summary: z.string(),
+  tx_ids: z.array(z.string()).default([]),
+  zip_paths: z.array(z.string()).default([]),
+  weight: unit(),
+  base_rate: unit().describe("Share of comparable people with the same signal"),
+});
+
+export const CandidateTx = z.object({
+  tx_id: TxId,
+  reason: z.string(),
+  expected_value: unit(),
+});
+
+export const Neighbour = z.object({
+  person_id: z.string(),
+  relation: z.string(),
+  why_not_to_blame: z.string().nullable().default(null),
+});
+
+export const Lead = z.object({
+  lead_id: z.string(),
+  dataset: Dataset,
+  person_id: z.string(),
+  pattern_id: PatternId,
+  hypothesis: z.string(),
+  signals: z.array(Signal).default([]),
+  suspicion_score: unit(),
+  status: LeadStatus.default("open"),
+  candidate_tx: z.array(CandidateTx).max(3).default([]),
+  evidence_ids: z.array(z.string()).default([]),
+  neighbours: z.array(Neighbour).default([]),
+  created_at: timestamp().default(now),
+  updated_at: timestamp().default(now),
+});
+
+export const ComparedTo = z.object({ source: z.string(), value: z.string() });
+
+export const EvidenceItem = z.object({
+  evidence_id: z.string(),
+  dataset: Dataset,
+  lead_id: z.string().nullable().default(null),
+  person_id: z.string().nullable().default(null),
+  source: z.enum(["pbc", "zip"]),
+  document_id: z.string().nullable().default(null),
+  zip_path: z.string().nullable().default(null),
+  tx_id: z.string().nullable().default(null),
+  field: z.string(),
+  extracted_value: z.string().nullable().default(null),
+  compared_to: ComparedTo.nullable().default(null),
+  stance: Stance,
+  quote: z.string().max(500),
+  extractor: z.enum(["rule", "llm", "human"]),
+  confidence: unit(),
+  page: z.int().nullable().default(null),
+});
+
+export const Document = z.object({
+  document_id: z.string(),
+  dataset: Dataset,
+  tx_ids: z.array(z.string()).default([]),
+  filename: z.string(),
+  content_type: z.string(),
+  sha256: z.string().nullable().default(null),
+  bytes: z.int().nullable().default(null),
+  local_path: z.string().nullable().default(null),
+  downloaded_at: timestamp().nullable().default(null),
+});
+
+export const Budget = z.object({ limit: z.int(), used_before: z.int(), used_after: z.int() });
+
+export const Unavailable = z.object({ reference: z.string(), status: z.string(), reason: z.string() });
+
+export const PbcLogEntry = z.object({
+  ts: timestamp().default(now),
+  dataset: Dataset,
+  tx_ids: z.array(z.string()),
+  reason: z.string(),
+  lead_id: z.string().nullable().default(null),
+  mode: PbcMode,
+  units_charged: z.int().default(0),
+  budget: Budget,
+  idempotency_key: z.string(),
+  http_status: z.int().nullable().default(null),
+  request_id: z.string().nullable().default(null),
+  document_ids: z.array(z.string()).default([]),
+  unavailable: z.array(Unavailable).default([]),
+  error: z.string().nullable().default(null),
+});
+
+export const SecondFactor = z.object({
+  provider: z.literal("vonage_verify").default("vonage_verify"),
+  request_id: z.string(),
+  verified_at: timestamp().nullable().default(null),
+});
+
+export const Approval = z.object({
+  phrase: z.string(),
+  approved_by: z.string(),
+  approved_at: timestamp().default(now),
+  second_factor: SecondFactor.nullable().default(null),
+});
+
+export const AccusationResponse = z.object({
+  accusation_id: z.string().nullable().default(null),
+  correct: z.boolean().nullable().default(null),
+  raw: z.record(z.string(), z.unknown()).default({}),
+});
+
+export const NeighbourCleared = z.object({ person_id: z.string(), reason: z.string() });
+
+export const AccusationDraft = z.object({
+  draft_id: z.string(),
+  dataset: Dataset,
+  lead_id: z.string(),
+  name: z.string(),
+  employee_id: z.string(),
+  person_id: z.string(),
+  transaction_ids: z.array(z.string()).min(1).max(100),
+  document_ids: z.array(z.string()).min(1).max(20),
+  zip_paths: z.array(z.string()).default([]),
+  evidence_ids: z.array(z.string()).default([]),
+  neighbours_cleared: z.array(NeighbourCleared).default([]),
+  reasoning: z.string().min(50).max(4000),
+  status: DraftStatus.default("draft"),
+  approval: Approval.nullable().default(null),
+  response: AccusationResponse.nullable().default(null),
+  created_at: timestamp().default(now),
+});
+
+/** One Gemini call, written to the ClickHouse trail table llm_calls. */
+export const LlmCall = z.object({
+  call_id: z.string(),
+  ts: timestamp().default(now),
+  dataset: Dataset,
+  purpose: z.enum(["extract", "hypothesis", "reasoning"]),
+  model: z.string(),
+  lead_id: z.string().nullable().default(null),
+  document_id: z.string().nullable().default(null),
+  input_tokens: z.int().default(0),
+  output_tokens: z.int().default(0),
+  latency_ms: z.int().default(0),
+  ok: z.boolean().default(true),
+  error: z.string().nullable().default(null),
+});
+
+// ---- HTTP API shapes (CONTRACTS.md "Backend HTTP API") -------------------
+
+export const ConfigResponse = z.object({
+  dataset: Dataset,
+  dry_run: z.boolean(),
+  budget: z.object({ limit: z.int(), used: z.int(), remaining: z.int() }),
+});
+
+export const EntryPersonRelation = z.enum(["preparer", "approver", "memo_employee", "sales_rep", "document"]);
+
+export const LedgerEntry = z.object({
+  tx_id: z.string(),
+  posting_date: z.string(),
+  source: z.string(),
+  document_number: z.string(),
+  memo: z.string(),
+  preparer_id: z.string().nullable(),
+  approver_id: z.string().nullable(),
+  lines: z.array(
+    z.object({
+      line: z.int(),
+      account: z.string(),
+      debit: z.string().nullable(),
+      credit: z.string().nullable(),
+    }),
+  ),
+  persons: z.array(z.object({ person_id: z.string(), relation: EntryPersonRelation })),
+  document_ids: z.array(z.string()),
+});
+
+export const GraphNode = z.object({
+  id: z.string(),
+  type: z.enum(["person", "supplier", "customer", "entry", "document", "bank_account", "address"]),
+  label: z.string(),
+});
+export const GraphEdge = z.object({
+  source: z.string(),
+  target: z.string(),
+  relation: z.string(),
+  evidence_id: z.string().nullable(),
+  tx_id: z.string().nullable(),
+});
+export const Graph = z.object({ nodes: z.array(GraphNode), edges: z.array(GraphEdge) });
+
+export const PersonCase = z.object({
+  person: Person,
+  leads: z.array(Lead),
+  entries: z.array(LedgerEntry),
+  graph: Graph,
+});
+
+export const PlannerNext = z.object({
+  tx_ids: z.array(z.string()),
+  lead_id: z.string().nullable(),
+  reason: z.string(),
+  expected_value: unit(),
+  units: z.int(),
+});
+
+export const PbcRequestBody = z.object({
+  tx_ids: z.array(TxId).min(1),
+  reason: z.string().min(10),
+  lead_id: z.string().nullable().default(null),
+});
+
+export const LogResponse = z.object({
+  pbc: z.array(PbcLogEntry),
+  accusations: z.array(AccusationDraft),
+  llm: z.array(LlmCall),
+});
+
+export type Dataset = z.infer<typeof Dataset>;
+export type PatternId = z.infer<typeof PatternId>;
+export type LeadStatus = z.infer<typeof LeadStatus>;
+export type Person = z.infer<typeof Person>;
+export type Signal = z.infer<typeof Signal>;
+export type Lead = z.infer<typeof Lead>;
+export type EvidenceItem = z.infer<typeof EvidenceItem>;
+export type Document = z.infer<typeof Document>;
+export type Unavailable = z.infer<typeof Unavailable>;
+export type PbcLogEntry = z.infer<typeof PbcLogEntry>;
+export type AccusationDraft = z.infer<typeof AccusationDraft>;
+export type LlmCall = z.infer<typeof LlmCall>;
+export type ConfigResponse = z.infer<typeof ConfigResponse>;
+export type LedgerEntry = z.infer<typeof LedgerEntry>;
+export type Graph = z.infer<typeof Graph>;
+export type PersonCase = z.infer<typeof PersonCase>;
+export type PlannerNext = z.infer<typeof PlannerNext>;
+export type LogResponse = z.infer<typeof LogResponse>;
+
+/** Schemas written to contracts/*.schema.json. */
+export const SCHEMAS = {
+  person: Person,
+  lead: Lead,
+  evidence: EvidenceItem,
+  document: Document,
+  pbc_log: PbcLogEntry,
+  accusation: AccusationDraft,
+  llm_call: LlmCall,
+} as const;
