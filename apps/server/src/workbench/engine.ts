@@ -5,6 +5,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  TX_PATTERN,
+  type WbAround,
   type WbCaseFile,
   type WbDecision,
   type WbDecisionBody,
@@ -354,17 +356,70 @@ export class Workbench {
     try {
       const v = await resolveSource(await this.analysis(), id);
       // A ledger entry also lists the documents already received for it. Reading the cache spends nothing.
-      if (id.startsWith("tx:"))
-        v.originals = (this.pbc.cached(id.slice(3))?.documents ?? []).map((d) => ({
+      if (id.startsWith("tx:")) {
+        const tx = id.slice(3);
+        v.originals = (this.pbc.cached(tx)?.documents ?? []).map((d) => ({
           source_id: `doc:${d.document_id}`,
           name: d.filename,
           kind: originalKind(d.filename, d.content_type),
         }));
+        v.started_by = await this.startedBy(tx);
+      }
       return v;
     } catch (err) {
       if (err instanceof SourceNotFound) throw new WbError(404, err.message);
       throw err;
     }
+  }
+
+  /**
+   * The red flags whose hits include this entry, each once, with the one-line why of the hit (tests and detector
+   * leads alike: detectors run as red flags here). The path back from an entry to what started the case.
+   */
+  private async startedBy(tx: string): Promise<WbSourceView["started_by"]> {
+    const a = await this.analysis();
+    return a.runs.flatMap((r) => {
+      const hit = r.hits.find((h) => h.tx_ids.includes(tx));
+      return hit ? [{ title: r.title, why: hit.detail ?? r.rule, source_id: `test:${r.test_id}` }] : [];
+    });
+  }
+
+  /** The people around a case and the documents' own words on who requested or approved (see WbAround). */
+  async around(personId: string): Promise<WbAround> {
+    const leads = this.store.leads().filter((l) => l.person_id === personId);
+    const seen = new Map<string, { relation: string; why: string | null }>();
+    for (const l of leads)
+      for (const n of l.neighbours)
+        if (n.person_id !== personId && !seen.has(n.person_id))
+          seen.set(n.person_id, { relation: n.relation, why: n.why_not_to_blame });
+    const ids = [...seen.keys()];
+    const people = ids.length
+      ? await this.db.rows<{ person_id: string; name: string; title: string | null }>(
+          "SELECT person_id, name, title FROM persons WHERE person_id IN {ids:Array(String)}",
+          { ids },
+        )
+      : [];
+    const byId = new Map(people.map((p) => [p.person_id, p]));
+    const LABEL: Record<string, string> = {
+      requested_by: "Requested by",
+      approved_by: "Approved by",
+      approval_route: "Approval route",
+      instructed_by: "Instructed by",
+    };
+    const instructions = this.store
+      .evidence()
+      .filter((e) => e.person_id === personId && e.document_id && LABEL[e.field.split(".").pop() ?? ""])
+      .map((e) => ({ label: LABEL[e.field.split(".").pop()!]!, quote: e.quote, document_id: e.document_id! }));
+    return {
+      neighbours: ids.map((id) => ({
+        person_id: id,
+        name: byId.get(id)?.name ?? id,
+        title: byId.get(id)?.title ?? null,
+        relation: seen.get(id)!.relation,
+        why: seen.get(id)!.why,
+      })),
+      instructions: [...new Map(instructions.map((i) => [`${i.label}|${i.document_id}`, i])).values()],
+    };
   }
 
   /** A received PBC document as a passage, highlighting the evidence quotes read from it. */
@@ -406,6 +461,18 @@ export class Workbench {
         quotes: foundQuotes,
       },
       originals: [],
+      // The entries the document cites, and the entry it was received for: the way back to the ledger.
+      entries: [
+        ...new Set([
+          ...this.pbc
+            .cachedIds()
+            .filter((t) => (this.pbc.cached(t)?.documents ?? []).some((d) => d.document_id === documentId)),
+          ...quotes
+            .filter((q) => q.field.endsWith(".entry_ref") && q.extracted_value && TX_PATTERN.test(q.extracted_value))
+            .map((q) => q.extracted_value!),
+        ]),
+      ].filter((t) => TX_PATTERN.test(t)),
+      started_by: [],
       more: null,
       computed: {
         rule: "Fields read by the document reader; each highlighted quote is verbatim text of the file.",

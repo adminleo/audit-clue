@@ -20,7 +20,7 @@ import { MOVE, Reveal, rowExit } from "../motion.tsx";
 import { useWb } from "./data.tsx";
 import { DrawerContent, useDrawer } from "./drawer.tsx";
 import { AuditReplay } from "./replay.tsx";
-import { AccusationsLine, CaseAccusation, useAccusationStates } from "./CaseAccusation.tsx";
+import { AccusationsLine, CaseAccusation, CaseAround, useAccusationStates } from "./CaseAccusation.tsx";
 import { caseShown, leaveCase } from "./morph.ts";
 import { AnalystDatasets } from "./AnalystDatasets.tsx";
 import { PracticeEvaluation } from "./PracticeEvaluation.tsx";
@@ -269,6 +269,9 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
             {i >= 0 && <AuditReplay caseId={caseId} />}
             <div className={i >= 0 ? "mt-10" : ""}>
               <CaseAccusation personId={personId} />
+              <div className="mt-6">
+                <CaseAround personId={personId} />
+              </div>
             </div>
           </div>
         </div>

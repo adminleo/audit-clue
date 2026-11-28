@@ -1,11 +1,11 @@
-import { type ReactNode, useState } from "react";
+import type { ReactNode } from "react";
 import { useSearchParams } from "react-router";
 import { ConfigResponse, SyntheticDataset, SyntheticEvaluation } from "@audit-clue/contracts";
-import { api, useApi } from "../api.ts";
+import { useApi } from "../api.ts";
 import { n, when } from "./format.ts";
 import { ProofScorecard } from "./ProofScorecard.tsx";
 import { ExplanationTag } from "./tags.tsx";
-import { Btn, ErrorLine, PageWorking } from "./ui.tsx";
+import { ErrorLine, PageWorking } from "./ui.tsx";
 
 const catalog = SyntheticDataset.array();
 
@@ -148,31 +148,10 @@ function PersonResult({ person }: { person: ResultPerson }) {
 
 function BenchmarkResults({ company }: { company: SyntheticDataset }) {
   const path = `/api/benchmarks/synthetic/${encodeURIComponent(company.id)}`;
-  const initial = useApi(path, SyntheticEvaluation);
-  const [rerun, setRerun] = useState<{ data?: SyntheticEvaluation; error?: string; busy: boolean }>({ busy: false });
-  async function evaluateAgain() {
-    setRerun((previous) => ({ ...previous, error: undefined, busy: true }));
-    try {
-      const data = await api(path, SyntheticEvaluation, { method: "POST" });
-      setRerun({ data, busy: false });
-    } catch (error) {
-      setRerun((previous) => ({
-        ...previous,
-        error: error instanceof Error ? error.message : "Evaluation failed.",
-        busy: false,
-      }));
-    }
-  }
-  const data = rerun.data ?? initial.data;
-  const error = rerun.error ?? (data || rerun.busy ? undefined : initial.error);
+  const { data, error } = useApi(path, SyntheticEvaluation);
   return (
     <section aria-label="Synthetic evaluation">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-[22px] font-semibold tracking-[-0.02em]">{company.company_name}</h2>
-        <Btn size="sm" onClick={() => void evaluateAgain()} disabled={rerun.busy || (!initial.data && !initial.error)}>
-          {rerun.busy ? "Evaluating…" : "Evaluate again"}
-        </Btn>
-      </div>
+      <h2 className="text-[22px] font-semibold tracking-[-0.02em]">{company.company_name}</h2>
       <p className="mt-1 text-sm text-muted">
         Each run regenerates this company from seed {company.seed} and scores the current investigator against the
         planted cases.
