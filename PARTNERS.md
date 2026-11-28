@@ -8,6 +8,7 @@ Each partner sits in the **live core path** of the demo, not in a side demo. Sam
 | **ClickHouse (chDB)**        | Best Build on ClickHouse | The ledger, records and all detector SQL run in chDB (1M Final lines, in process). The same engine stores the **agent trail**: every PBC request, every Gemini call (tokens, latency, cost), every evidence item and accusation → the audit log page and unit dashboard query ClickHouse. | A (ledger + detectors), B (trail tables) |
 | **Vonage**                   | Lock It Down with 2FA    | The accusation gate. Sending an accusation needs **password login + Vonage Verify code** to the approver's phone. On the Final: the typed `Freigeben` + Verify OTP for that exact draft + a second confirm. The 2FA guards the one action that cannot be undone.                          | C (UI), lead (backend gate)              |
 | **Aikido**                   | Most Secure Build        | The public repo is connected to Aikido (SAST, secrets, dependencies, IaC). Fix the findings, add a CI gate, take the report screenshot before 14:00 Sunday.                                                                                                                               | lead                                     |
+| **F13 Espresso**             | —                        | The admin dashboard's figures: the server writes each request from chDB (entries by source, self-approvals, Finance org chart, payment-rights Venn, delegations Gantt, disclosures timeline…), Espresso draws the SVG. Plus a free "draw anything" studio. Never in the decision path.    | lead                                     |
 | Tavily (optional, 5th)       | —                        | Only if time allows: public-web check of supplier names, framed explicitly as a demo of "outside-in" verification. Never needed for the decision (the datasets are fictional).                                                                                                            | —                                        |
 
 Hackathon minimum of 4 partner technologies: Gemini, ClickHouse, Vonage, Aikido.
@@ -38,3 +39,11 @@ Hackathon minimum of 4 partner technologies: Gemini, ClickHouse, Vonage, Aikido.
 
 - Needs the public GitHub repo (`adminleo/audit-clue`). Connect it in Aikido, scan, fix, re-scan.
 - Hygiene from the start: `.env` gitignored, no tokens in logs, pinned dependencies, no `eval`, CORS limited to the local UI, `/raw` document serving restricted to the cache directory (path traversal).
+
+## F13 Espresso — design
+
+- OpenAI Chat Completions shape at `ESPRESSO_BASE_URL`, model `espresso`; key `ESPRESSO_API_KEY` in `.env`, valid 48 h (`ESPRESSO_KEY_EXPIRES` shows the deadline). Called only from the server (`apps/server/src/espresso/`); the browser never sees the key.
+- At most 2 requests start per second and 2 run at once; a 429 waits `Retry-After`. Requests run in the background (up to 300 s) and the UI polls the figure.
+- Every figure is cached under `cache/{dataset}/espresso/`: the same words and options are drawn once unless redrawn. Failed drawings are shown but never reused.
+- The SVG is third-party content: shown through `<img>` and served with `Content-Security-Policy: default-src 'none'`, so it can't run scripts or load anything.
+- Data first: ledger figures carry their numbers in the request text (Espresso looks up real-world figures you leave out; ours are never left out). Figures illustrate; they never set a lead's status.

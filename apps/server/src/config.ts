@@ -14,6 +14,7 @@ export type Config = {
   cacheDir: string;
   stateDir: string;
   logDir: string;
+  espresso: { apiKey: string | null; baseUrl: string; keyExpires: string | null };
 };
 
 export function loadConfig(dataset?: string, env: Record<string, string | undefined> = Bun.env, root = ROOT): Config {
@@ -28,5 +29,10 @@ export function loadConfig(dataset?: string, env: Record<string, string | undefi
     cacheDir: join(root, "cache", ds),
     stateDir: join(root, "state", ds),
     logDir: join(root, "logs", ds),
+    espresso: {
+      apiKey: env.ESPRESSO_API_KEY || null,
+      baseUrl: (env.ESPRESSO_BASE_URL ?? "https://ls-espresso-openai-yezmxbhcwq-ew.a.run.app/v1").replace(/\/+$/, ""),
+      keyExpires: env.ESPRESSO_KEY_EXPIRES || null,
+    },
   };
 }
