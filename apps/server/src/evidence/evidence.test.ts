@@ -443,6 +443,56 @@ test("invariant 2: workflow overrides catch forged approval, bank redirect, and 
   expect(activeRes.evidence.find((e) => e.field === "change_history.release_hold")?.stance).toBe("refutes");
 });
 
+test("release_hold: only the released invoice's own customer's contract can cover it", async () => {
+  const contract = (customer: string, ref: string, start: string, end: string) =>
+    `<!doctype html><html><head><title>Customer contract file ${customer}</title></head><body>
+      <table><tr><th>Party ID</th><td>${customer}</td></tr></table>
+      <table><thead><tr><th>Reference</th><th>Contract type</th><th>Signed on</th><th>Term start</th><th>Term end</th><th>Contract value</th></tr></thead>
+      <tbody><tr><td>${ref}</td><td>advance_billing</td><td>${start}</td><td>${start}</td><td>${end}</td><td>100,000.00</td></tr></tbody></table>
+      </body></html>`;
+  const release = (tx: string, customer: string) => ({
+    id: `D-CH-${tx}`,
+    filename: `entry_change_history-${tx}.csv`,
+    content: [
+      "Record,Change history about a ledger entry",
+      'Source,"Example Corp"',
+      `Journal entry,${tx}`,
+      `Records,"${tx}, ${customer}"`,
+      "",
+      "Changed at,Changed by,Record,Record type,Field,Old value,New value",
+      `2025-12-29 09:23,Pat K. Reed (p-00813),${tx},sales,release_hold,awaiting shipment,released`,
+    ].join("\n"),
+  });
+  // Customer A's own contract expired; customer B's active contract sits in the same bundle.
+  const res = await runSyntheticBundle([
+    release("GJ-2025-0001005", "customer-000820"),
+    {
+      id: "D-CT-A",
+      filename: "contract_file-customer-000820.html",
+      content: contract("customer-000820", "CT-1", "2024-01-01", "2025-06-30"),
+    },
+    {
+      id: "D-CT-B",
+      filename: "contract_file-customer-000821.html",
+      content: contract("customer-000821", "CT-2", "2025-01-01", "2026-12-31"),
+    },
+  ]);
+  const rel = res.evidence.find((e) => e.field === "change_history.release_hold")!;
+  expect(rel.stance).toBe("supports");
+  expect(rel.compared_to?.value).toContain("expired");
+
+  // The same release with its own customer's active contract stays covered.
+  const covered = await runSyntheticBundle([
+    release("GJ-2025-0001006", "customer-000821"),
+    {
+      id: "D-CT-B2",
+      filename: "contract_file-customer-000821.html",
+      content: contract("customer-000821", "CT-2", "2025-01-01", "2026-12-31"),
+    },
+  ]);
+  expect(covered.evidence.find((e) => e.field === "change_history.release_hold")?.stance).toBe("refutes");
+});
+
 test("invariant 3: expense claim vs. receipt flags partial overclaim without refuting, and refutes exact clean claim", async () => {
   // Partially inflated claim: line 1 inflated (+45.00), line 2 exact match.
   const inflated = await runSyntheticBundle([

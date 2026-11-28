@@ -356,11 +356,19 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
     }
   }
 
-  const advanceContracts = byField("contract.term").filter((c) => /advance_billing/i.test(c.fact.value));
+  const allAdvanceContracts = byField("contract.term").filter((c) => /advance_billing/i.test(c.fact.value));
   const noContracts = byField("contract.none");
+  /** The customer a record is about (a contract file's party, a change history's records), when it names one. */
+  const customerOf = (d: DocFacts) => `${d.title}\n${d.text}`.match(/\bcustomer-\d{6}\b/)?.[0] ?? null;
   for (const dr of byField(".release_hold")) {
     const releaseDate = dr.fact.detail?.match(/\b(\d{4}-\d{2}-\d{2})\b/)?.[1] ?? null;
     if (!releaseDate) continue;
+    // Only the released invoice's own customer's contract can cover the release; another customer's active
+    // contract in the same bundle covers nothing.
+    const customer = customerOf(dr.doc);
+    const advanceContracts = customer
+      ? allAdvanceContracts.filter((c) => customerOf(c.doc) === customer)
+      : allAdvanceContracts;
     const covering = advanceContracts.find((c) => {
       const m = c.fact.value.match(/(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})/);
       return m ? m[1]! <= releaseDate && releaseDate <= m[2]! : false;
@@ -385,11 +393,11 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
         docLabel(expired.doc),
         `released after advance_billing contract expired (${expired.fact.detail})`,
       );
-    } else if (noContracts.length) {
+    } else if (noContracts.some((c) => !customer || customerOf(c.doc) === customer)) {
       set(
         dr,
         "supports",
-        docLabel(noContracts[0]!.doc),
+        docLabel(noContracts.find((c) => !customer || customerOf(c.doc) === customer)!.doc),
         "billing hold released with no advance_billing contract on file",
       );
     }
