@@ -645,6 +645,10 @@ export function makeInvestigator(
       }));
       return {
         investigatorName: this.name,
+        personLeads: families
+          .flat()
+          .filter((lead) => lead.personId)
+          .map(({ personId, reason }) => ({ personId, reason })),
         proposedTxIds,
         accusations,
         evidence: built.evidence,

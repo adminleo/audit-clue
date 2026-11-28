@@ -26,6 +26,8 @@ import { useDecide, useWb, useWbCtx } from "./data.tsx";
 import { DrawerContent, useDrawer } from "./drawer.tsx";
 import { caseEvidencePack, download, StoryView } from "./guide.tsx";
 import { AskInChat, AuditReplay } from "./replay.tsx";
+import { AnalystDatasets } from "./AnalystDatasets.tsx";
+import { PracticeResults } from "./PracticeResults.tsx";
 import { ExpectedValue } from "./RequestsScreen.tsx";
 import { n, usd } from "./format.ts";
 import {
@@ -143,7 +145,12 @@ function CasesOverview({ list }: { list: WbCaseCard[] }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return; // ⌘K stays Jump
-      if ((e.target as HTMLElement).closest("input, textarea, select, [contenteditable], [role=dialog]")) return;
+      if (
+        (e.target as HTMLElement).closest(
+          "input, textarea, select, a, summary, button, [contenteditable], [role=dialog]",
+        )
+      )
+        return;
       const step = { j: 1, ArrowDown: 1, k: -1, ArrowUp: -1 }[e.key];
       if (step) {
         e.preventDefault();
@@ -168,10 +175,10 @@ function CasesOverview({ list }: { list: WbCaseCard[] }) {
     />
   );
   return (
-    <div className="mx-auto w-full max-w-5xl px-4 py-6 md:px-8 md:py-8">
+    <section className="mt-8" aria-label="Investigation leads">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Analyst</h1>
+          <h2 className="text-[21px] font-semibold tracking-[-0.02em]">Investigation leads</h2>
           {p && tests.data && (
             <p className="mt-1 max-w-[640px] text-[14px] text-muted">
               <span className="num text-ink-2">{detected.length}</span>{" "}
@@ -215,7 +222,7 @@ function CasesOverview({ list }: { list: WbCaseCard[] }) {
           {showAll && <div className="mt-2 border-t border-line opacity-80">{others.map(row)}</div>}
         </section>
       )}
-    </div>
+    </section>
   );
 }
 
@@ -778,12 +785,35 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
 }
 
 /** /app/cases: the overview. /app/cases/:id: one case. */
-export function CasesScreen() {
-  const { caseId } = useParams();
+function LiveCases({ caseId }: { caseId?: string }) {
   const cards = useWb("/api/wb/cases", Cards);
   const list = useMemo(() => orderedCases(cards.data ?? []), [cards.data]);
+  if (!caseId)
+    return (
+      <>
+        <PracticeResults cases={list} />
+        {cards.error ? (
+          <ErrorLine error={cards.error} />
+        ) : !cards.data ? (
+          <PageWorking>Weighing the test results into cases…</PageWorking>
+        ) : list.length ? (
+          <CasesOverview list={list} />
+        ) : (
+          <Empty>No investigation leads yet. Pursue an exception group on Tests to open a case.</Empty>
+        )}
+      </>
+    );
   if (cards.error) return <ErrorLine error={cards.error} />;
   if (!cards.data) return <PageWorking>Weighing the test results into cases…</PageWorking>;
-  if (!list.length) return <Empty>No cases yet. Pursue an exception group on Tests and its people show up here.</Empty>;
-  return caseId ? <CaseDetail key={caseId} caseId={caseId} list={list} /> : <CasesOverview list={list} />;
+  return <CaseDetail key={caseId} caseId={caseId} list={list} />;
+}
+
+export function CasesScreen() {
+  const { caseId } = useParams();
+  if (caseId) return <LiveCases caseId={caseId} />;
+  return (
+    <AnalystDatasets>
+      <LiveCases />
+    </AnalystDatasets>
+  );
 }

@@ -1153,6 +1153,7 @@ export function generateSyntheticCompany(profile: CompanyProfile): GeneratedWorl
     }
     schemes.push({
       schemeId: "solo_p1_vendor",
+      label: "Undisclosed supplier",
       patternId: "P1",
       kind: "solo",
       culpritIds: [culprit.personId],
@@ -1222,6 +1223,7 @@ export function generateSyntheticCompany(profile: CompanyProfile): GeneratedWorl
     }
     schemes.push({
       schemeId: "solo_p3_expense",
+      label: "Inflated expenses",
       patternId: "P3",
       kind: "solo",
       culpritIds: [culprit.personId],
@@ -1327,6 +1329,7 @@ export function generateSyntheticCompany(profile: CompanyProfile): GeneratedWorl
     }
     schemes.push({
       schemeId: "solo_p2_dup_ap",
+      label: "Duplicate payment",
       patternId: "P2",
       kind: "solo",
       culpritIds: [culprit.personId],
@@ -1388,6 +1391,7 @@ export function generateSyntheticCompany(profile: CompanyProfile): GeneratedWorl
     }
     schemes.push({
       schemeId: "solo_p5_ghost",
+      label: "Ghost payroll",
       patternId: "P5",
       kind: "solo",
       culpritIds: [culprit.personId],
@@ -1447,6 +1451,7 @@ export function generateSyntheticCompany(profile: CompanyProfile): GeneratedWorl
     }
     schemes.push({
       schemeId: "solo_p13_wire",
+      label: "Unauthorized wire",
       patternId: "P13",
       kind: "solo",
       culpritIds: [culprit.personId],
@@ -1564,6 +1569,7 @@ export function generateSyntheticCompany(profile: CompanyProfile): GeneratedWorl
     }
     schemes.push({
       schemeId: "collusion_proc_ap",
+      label: "Phantom goods and payments",
       patternId: "P1",
       kind: "collusion",
       culpritIds: [mgrCulprit.personId, apCulprit.personId],
@@ -1651,6 +1657,7 @@ export function generateSyntheticCompany(profile: CompanyProfile): GeneratedWorl
     }
     schemes.push({
       schemeId: "collusion_rev_cutoff",
+      label: "Premature revenue",
       patternId: "P8",
       kind: "collusion",
       culpritIds: [repCulprit.personId, billingCulprit.personId],
@@ -1704,6 +1711,7 @@ export function generateSyntheticCompany(profile: CompanyProfile): GeneratedWorl
       }
       schemes.push({
         schemeId: "hard_p6_split",
+        label: "Split purchases",
         patternId: "P6",
         kind: "solo",
         culpritIds: [culprit.personId],
@@ -1774,6 +1782,7 @@ export function generateSyntheticCompany(profile: CompanyProfile): GeneratedWorl
       }
       schemes.push({
         schemeId: "hard_p13_capitalise",
+        label: "Capitalized operating costs",
         patternId: "P13",
         kind: "solo",
         culpritIds: [culprit.personId],

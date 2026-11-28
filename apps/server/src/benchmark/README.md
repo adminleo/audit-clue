@@ -101,3 +101,10 @@ All six companies, budget 25, trapped hardened companies:
 | detect-pipeline, scheme-first leads | 48/60 |   0   |      0      |  81   |     **1** (an AP supervisor's own approval over their limit)      |
 
 Scheme-first leads stop like person leads: once a proven case cites the entry requested for a supplier or employee record, its other candidates are skipped.
+
+## Workbench synthetic evaluation
+
+Signed-in viewers can list the six companies with `GET /api/benchmarks/synthetic` and open a report with `GET /api/benchmarks/synthetic/:id`.
+Each report runs the detection pipeline against a seeded company with up to 25 simulated document units. The evaluator opens the answer key only after the investigator finishes.
+Detected people have a named lead or a document-backed proposal. A proposal earns benchmark credit when it cites an entry planted for that person.
+Precision and recall score these proposals. The report also includes every employee, the evidence found and the planted scheme labels.
