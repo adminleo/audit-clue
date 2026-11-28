@@ -7,6 +7,7 @@ import type { PbcClient } from "../pbc/client.ts";
 import type { Store } from "../store.ts";
 import { evaluationFor } from "../evaluation/index.ts";
 import { Workbench, WbError } from "./engine.ts";
+import { readPracticeResults } from "./practice-results.ts";
 
 type WbCtx = { cfg: Config; db: Db; pbc: PbcClient; store: Store };
 type Req = Request & { params: Record<string, string> };
@@ -64,6 +65,10 @@ export function workbenchRoutes(
     },
 
     "/api/wb/cases": async (req: Req) => json(await (await bench(req)).cases()),
+    "/api/wb/practice-results": async (req: Req) => {
+      const { cfg, db, store } = await context(req);
+      return json(await readPracticeResults(cfg, db, () => store.accusationLog()));
+    },
     "/api/wb/cases/:case_id": async (req: Req) => json(await (await bench(req)).caseFile(req.params.case_id ?? "")),
 
     "/api/wb/requests": async (req: Req) => json(await (await bench(req)).requests()),

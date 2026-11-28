@@ -96,6 +96,9 @@ const tab = ({ isActive }: { isActive: boolean }) =>
 function Header({ progress, onJump }: { progress: WbProgress | undefined; onJump: () => void }) {
   // Practice vs Final must be unmistakable: a red badge on the Final, on every screen.
   const config = useWb("/api/config", ConfigResponse);
+  const location = useLocation();
+  const synthetic =
+    location.pathname.replace(/\/$/, "") === "/app/cases" && !!new URLSearchParams(location.search).get("example");
   const final = config.data?.dataset === "final";
   return (
     // No strip of its own: the pill floats over the page, which scrolls underneath it.
@@ -121,10 +124,16 @@ function Header({ progress, onJump }: { progress: WbProgress | undefined; onJump
         <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-line-2" />
         {config.data && (
           <span
-            className={`whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-bold tracking-[0.08em] ${final ? "bg-fraud text-white" : "hidden bg-bg text-ink-2 sm:inline"}`}
-            title={config.data.dry_run ? "Dry run: nothing is sent" : undefined}
+            className={`whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-bold tracking-[0.08em] ${final && !synthetic ? "bg-fraud text-white" : "hidden bg-bg text-ink-2 sm:inline"}`}
+            title={
+              synthetic
+                ? "Simulated ledger and documents"
+                : config.data.dry_run
+                  ? "Dry run: nothing is sent"
+                  : undefined
+            }
           >
-            {final ? "FINAL" : "PRACTICE"}
+            {synthetic ? "SYNTHETIC" : final ? "FINAL" : "PRACTICE"}
           </span>
         )}
         <PreviewRevision />
