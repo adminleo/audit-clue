@@ -1,11 +1,16 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { PracticeResultsResponse } from "@audit-clue/contracts";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../config.ts";
 import type { Db } from "../db.ts";
+import { PbcClient } from "../pbc/client.ts";
+import { Store } from "../store.ts";
+import { Workbench } from "./engine.ts";
 import { readPracticeResults } from "./practice-results.ts";
+import { workbenchRoutes } from "./routes.ts";
 
 let root: string;
 beforeEach(() => {
@@ -90,4 +95,48 @@ test("a snapshot cannot identify people in Final, a local dataset or a different
   expect(await readPracticeResults({ ...cfg, dataset: "local-sample" }, db, submissions)).toBeNull();
   writeFileSync(join(raw, "ledger.csv.gz"), "synthetic");
   expect(await readPracticeResults(cfg, db, submissions)).toBeNull();
+});
+
+test("only an authenticated POST for the verified Practice ledger rescans before scoring", async () => {
+  const { cfg, raw, result, path } = fixture();
+  let active = cfg;
+  let authenticated = true;
+  const route = workbenchRoutes(
+    async () => ({ cfg: active, db: db as Db, pbc: new PbcClient(active), store: new Store(active) }),
+    () => {
+      if (!authenticated) throw new Error("Sign in required");
+      return { user_id: "u-test", name: "Test analyst" };
+    },
+  )["/api/wb/practice-results"];
+  const request = (method: "GET" | "POST") =>
+    route[method](Object.assign(new Request("http://localhost/api/wb/practice-results", { method }), { params: {} }));
+  const postFailure = () => request("POST").catch((error: unknown) => error);
+  const scan = spyOn(Workbench.prototype, "scan").mockResolvedValue({ leads: 0, people: 0, red_flags: 0 });
+  const cases = spyOn(Workbench.prototype, "cases").mockResolvedValue([]);
+  try {
+    authenticated = false;
+    expect(await postFailure()).toMatchObject({ message: "Sign in required" });
+    authenticated = true;
+    active = { ...cfg, dataset: "final" };
+    expect(await (await request("GET")).json()).toBeNull();
+    expect(await postFailure()).toMatchObject({ status: 400 });
+    active = cfg;
+    expect(await postFailure()).toMatchObject({ status: 409 });
+    writeFileSync(path, JSON.stringify(result));
+    const get = PracticeResultsResponse.parse(await (await request("GET")).json());
+    expect(get?.people).toHaveLength(2);
+    expect(get?.proof?.proven_total).toBe(0);
+    expect(scan).toHaveBeenCalledTimes(0);
+    const post = PracticeResultsResponse.parse(await (await request("POST")).json());
+    expect(post?.proof).toMatchObject({ proven_total: 0, proven_right: 0, proven_wrong: 0 });
+    expect(scan).toHaveBeenCalledTimes(1);
+    scan.mockRejectedValueOnce(new Error("rescan failed"));
+    expect(await postFailure()).toMatchObject({ message: "rescan failed" });
+    writeFileSync(join(raw, "ledger.csv.gz"), "other ledger");
+    expect(await postFailure()).toMatchObject({ status: 409 });
+    expect(scan).toHaveBeenCalledTimes(2);
+  } finally {
+    cases.mockRestore();
+    scan.mockRestore();
+  }
 });

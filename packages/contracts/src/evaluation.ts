@@ -4,6 +4,7 @@
  * right). The server is the ground truth; nothing here is guessed.
  */
 import { z } from "zod";
+import { SyntheticEvaluationSummary } from "./synthetic-evaluation.ts";
 import { WbCaseState, WbStrength } from "./workbench.ts";
 
 /**
@@ -120,6 +121,8 @@ export const EvalLive = z.object({
 });
 
 export const Evaluation = z.object({
+  /** Latest completed synthetic runs on this server. Older reports did not include this field. */
+  synthetic: z.array(SyntheticEvaluationSummary).optional(),
   dataset: z.string(),
   team: z.string().nullable(),
   /** The server has released results for this dataset. */
