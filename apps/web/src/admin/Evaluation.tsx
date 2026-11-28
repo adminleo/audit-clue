@@ -3,7 +3,7 @@
  * the truth: it names the culprits we have found, counts the ones we missed, and marks every accusation right or
  * wrong. Each culprit row says where the app leaves that person, so a miss points at the test or rule to fix.
  */
-import { useCallback, useState } from "react";
+import { useState } from "react";
 import { Link } from "react-router";
 import {
   type EvalCulprit,
@@ -12,8 +12,7 @@ import {
   Evaluation as EvaluationSchema,
   type Evaluation as EvaluationData,
 } from "@audit-clue/contracts";
-import { api } from "../api.ts";
-import { useWb, useWbCtx } from "../wb/data.tsx";
+import { api, useApi } from "../api.ts";
 import { n, when } from "../wb/format.ts";
 import { ExplanationTag } from "../wb/tags.tsx";
 import { Btn, Dots, ErrorLine, Tick, Working } from "../wb/ui.tsx";
@@ -392,24 +391,18 @@ function Report({ e }: { e: EvaluationData }) {
 }
 
 export function Evaluation() {
-  const { refresh } = useWbCtx();
-  const state = useWb("/api/admin/evaluation", EvaluationSchema);
+  const state = useApi("/api/admin/evaluation", EvaluationSchema);
   const [fresh, setFresh] = useState<{ data?: EvaluationData; error?: string; busy: boolean }>({ busy: false });
-  const runEvaluation = useCallback(
-    (rescan: boolean) => {
-      setFresh((f) => ({ ...f, busy: true, error: undefined }));
-      const url = rescan ? "/api/admin/evaluation?fresh=1&rescan=1" : "/api/admin/evaluation?fresh=1";
-      api(url, EvaluationSchema).then(
-        (data) => {
-          setFresh({ data, busy: false });
-          if (rescan) refresh();
-        },
-        (err: Error) => setFresh((f) => ({ ...f, error: err.message, busy: false })),
-      );
-    },
-    [refresh],
-  );
+  function runEvaluation(rescan: boolean) {
+    setFresh((f) => ({ ...f, busy: true, error: undefined }));
+    const url = rescan ? "/api/admin/evaluation?fresh=1&rescan=1" : "/api/admin/evaluation?fresh=1";
+    api(url, EvaluationSchema).then(
+      (data) => setFresh({ data, busy: false }),
+      (err: Error) => setFresh((f) => ({ ...f, error: err.message, busy: false })),
+    );
+  }
   const e = fresh.data ?? state.data;
+  const error = fresh.error ?? (fresh.data || fresh.busy ? undefined : state.error);
   return (
     <div>
       <div className="flex flex-wrap items-end justify-between gap-4">
@@ -428,7 +421,7 @@ export function Evaluation() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Btn size="sm" onClick={() => runEvaluation(false)} disabled={fresh.busy || !e}>
+          <Btn size="sm" onClick={() => runEvaluation(false)} disabled={fresh.busy || (!e && !state.error)}>
             {fresh.busy ? "Updating…" : "Refresh"}
           </Btn>
           <Btn size="sm" kind="primary" onClick={() => runEvaluation(true)} disabled={fresh.busy || !e}>
@@ -436,8 +429,8 @@ export function Evaluation() {
           </Btn>
         </div>
       </div>
-      <ErrorLine error={fresh.error ?? state.error} />
-      {e ? <Report e={e} /> : !state.error && <Working>Scoring the Analyst page against the results…</Working>}
+      <ErrorLine error={error} />
+      {e ? <Report e={e} /> : !error && <Working>Scoring the Analyst page against the results…</Working>}
     </div>
   );
 }
