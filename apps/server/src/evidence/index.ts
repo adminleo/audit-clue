@@ -3,9 +3,11 @@
  * what the cached PbcClient already holds (downloads are unmetered and only happen when asked).
  */
 import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Config } from "../config.ts";
 import type { Db } from "../db.ts";
 import type { PbcClient } from "../pbc/client.ts";
+import { assertInside } from "../safe-path.ts";
 import { type BuildResult, buildEvidence } from "./build.ts";
 import { readFacts } from "./facts.ts";
 import { loadDirectory, loadPayments } from "./master.ts";
@@ -20,12 +22,14 @@ export { parseFile } from "./parse/index.ts";
 /** Parses files and reads their facts. Unreadable files (e.g. images without OCR) are returned as skipped. */
 export async function readBundle(
   refs: DocRef[],
-  opts: ParseOptions = {},
+  opts: ParseOptions & { roots?: readonly string[] } = {},
 ): Promise<{ docs: DocFacts[]; skipped: DocRef[] }> {
   const docs: DocFacts[] = [];
   const skipped: DocRef[] = [];
   for (const ref of refs) {
-    const bytes = new Uint8Array(readFileSync(ref.local_path));
+    // Received files are read only from the folders they were written to.
+    const path = opts.roots ? assertInside(opts.roots, ref.local_path) : ref.local_path;
+    const bytes = new Uint8Array(readFileSync(path));
     const parsed = await parseFile(bytes, ref.filename, ref.content_type, opts);
     if (parsed) docs.push(readFacts(parsed, ref));
     else skipped.push(ref);
@@ -68,7 +72,11 @@ export async function readReceived(
   opts: ParseOptions & { download?: boolean; sink?: EdgeSink } = {},
 ): Promise<ReadResult> {
   const refs = await receivedRefs(client, { download: opts.download });
-  const { docs, skipped } = await readBundle(refs, { doclingUrl: Bun.env.DOCLING_URL || null, ...opts });
+  const { docs, skipped } = await readBundle(refs, {
+    doclingUrl: Bun.env.DOCLING_URL || null,
+    roots: [client.docDir, join(cfg.dataDir, "records")],
+    ...opts,
+  });
   const result = buildEvidence(docs, {
     dataset: cfg.dataset,
     directory: await loadDirectory(db),
