@@ -252,7 +252,7 @@ function payeeProfile(a: Analysis, personId: string, hits: Hit[]): Profile {
         source: ref("test:payee_not_in_master", "ledger"),
       },
       {
-        text: `${n(payees.length)} payees checked against tax authorities and ${n(a.facts.lessors.size)} lessors`,
+        text: `${n(payees.length)} ${plural(payees.length, "payee")} checked against tax authorities and ${n(a.facts.lessors.size)} lessors`,
         source: ref(`hits:payee_not_in_master:${personId}`, "ledger"),
       },
       {
