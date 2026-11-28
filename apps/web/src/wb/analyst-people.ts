@@ -29,6 +29,7 @@ export function analystPeople(
     if (!primary.has(card.person_id)) primary.set(card.person_id, casePerson(card));
   }
   const detectedCount = primary.size;
+  const detectedConfirmedCount = new Set(confirmations.map((p) => p.person_id).filter((id) => primary.has(id))).size;
   for (const card of orderedCases(cards)) {
     if (!primary.has(card.person_id) && !others.has(card.person_id)) others.set(card.person_id, casePerson(card));
   }
@@ -46,5 +47,10 @@ export function analystPeople(
     primary.set(id, row);
     others.delete(id);
   }
-  return { primary: [...primary.values()], others: flags ? [...others.values()] : [], detectedCount };
+  return {
+    primary: [...primary.values()],
+    others: flags ? [...others.values()] : [],
+    detectedCount,
+    detectedConfirmedCount,
+  };
 }

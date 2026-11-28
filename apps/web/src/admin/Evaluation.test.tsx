@@ -2,7 +2,8 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router";
-import { Evaluation, SyntheticScores } from "./Evaluation.tsx";
+import type { EvalCulprit } from "@audit-clue/contracts";
+import { Evaluation, PracticeScores, SyntheticScores } from "./Evaluation.tsx";
 
 test("the Admin index renders its evaluation and controls on a direct visit", () => {
   const page = renderToStaticMarkup(
@@ -16,6 +17,59 @@ test("the Admin index renders its evaluation and controls on a direct visit", ()
   expect(page).toContain("Scoring the Analyst page");
   expect(page).toContain("Refresh</button>");
   expect(page).toContain("Re-scan &amp; update</button>");
+});
+
+test("Practice compares unique detected people and documentary proof against the named checker reference", () => {
+  const culprit = (person_id: string): EvalCulprit => ({
+    name: person_id,
+    title: null,
+    what: null,
+    person_id,
+    status: "detected",
+    rank: null,
+    case_id: null,
+    strength: null,
+    state: null,
+    flags: [],
+    explained: [],
+    accusation: null,
+  });
+  const report = {
+    culprits: ["p-1", "p-1", "p-2", "p-3"].map(culprit),
+    detected: ["p-1", "p-1", "p-2", "p-4"].map((person_id, i) => ({
+      person_id,
+      case_id: `case-${i}`,
+      name: person_id,
+      rank: i + 1,
+      reason: "Independent warning signs",
+      flags: [],
+      culprit: person_id !== "p-4",
+    })),
+    missed: 1,
+    released: true,
+    live: {
+      proven_right: 1,
+      proven_total: 1,
+      proven_wrong: 0,
+      planner_units: 0,
+      planner_units_to_find: 0,
+      planner_found: 0,
+      planner_wrong: 0,
+      cached_entries: 0,
+    },
+  };
+  const page = renderToStaticMarkup(<PracticeScores e={report} />);
+  expect(page).toContain('aria-label="Practice scores"');
+  expect(page).toContain("2 of 3");
+  expect(page).toContain("1 of 3");
+  expect(page).toContain("66.7%");
+  expect(page).toContain("100%");
+  expect(page).toContain("2 of 4 culprits");
+  const pending = renderToStaticMarkup(<PracticeScores e={{ ...report, missed: 0, released: false, live: null }} />);
+  expect(pending).toContain("Challenge-wide recall is pending");
+  expect(pending).toContain("2 of 3");
+  expect(pending).not.toContain("1 of 3");
+  expect(pending).toContain("Score unavailable");
 });
 
 test("Admin links a completed synthetic score to its dataset and displays the run time", () => {

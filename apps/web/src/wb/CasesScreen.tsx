@@ -52,7 +52,7 @@ function CasesOverview({ dataset }: { dataset?: string }) {
   const progress = useWb("/api/wb/progress", WbProgress);
   const tests = useWb("/api/wb/tests", Tests);
   const flagsOf = useMemo(() => tests.data && flagsByPerson(tests.data), [tests.data]);
-  const { primary, others, detectedCount } = useMemo(
+  const { primary, others, detectedCount, detectedConfirmedCount } = useMemo(
     () => analystPeople(cards.data ?? [], flagsOf, reference?.people ?? []),
     [cards.data, flagsOf, reference],
   );
@@ -80,7 +80,6 @@ function CasesOverview({ dataset }: { dataset?: string }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [visible, selectedId, navigate]);
-  const confirmedCount = primary.filter((person) => person.confirmed).length;
   const loading = cards.loading || tests.loading || practice.loading;
   const p = progress.data;
   // Rows glide when a decision re-sorts the list and fold away when someone leaves it; J/K only moves the selection.
@@ -97,7 +96,15 @@ function CasesOverview({ dataset }: { dataset?: string }) {
   );
   return (
     <>
-      {isPractice && <PracticeEvaluation result={practice.data} error={practice.error} />}
+      {isPractice && (
+        <PracticeEvaluation
+          result={practice.data}
+          error={practice.error}
+          detection={
+            cards.data && tests.data ? { matched: detectedConfirmedCount, reported: detectedCount } : undefined
+          }
+        />
+      )}
       <section aria-labelledby="investigation-findings">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
@@ -114,12 +121,6 @@ function CasesOverview({ dataset }: { dataset?: string }) {
                     Scanned {n(p.ledger_lines)} ledger lines and {n(p.record_files)} record files.
                   </>
                 )}
-              </p>
-            )}
-            {confirmedCount > 0 && (
-              <p className="mt-1 text-sm font-medium text-ink">
-                The Practice checker confirmed fraud for {n(confirmedCount)}{" "}
-                {confirmedCount === 1 ? "person" : "people"}.
               </p>
             )}
           </div>

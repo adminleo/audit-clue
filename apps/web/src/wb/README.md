@@ -40,7 +40,7 @@ To review the unified list, run `bun run dev`, sign in and open **Analyst**.
 Under **Investigation findings**, each person has one row with their warning signs, evidence strength and any checker confirmation. The lead ranking uses the investigation evidence.
 On a confirmed row, **Team submission** opens the reasoning and links to the cited ledger entries. The team's explanation tags use the same category colours as the investigation.
 Use **J** and **K** to select a row and **Enter** to open its case or directory record. Expand **Show the other … flagged people** to include the remaining cases.
-On **Practice**, the scorecard compares current documentary proof with the verified reference for the loaded ledger.
+On **Practice**, the same table as Admin shows how many checker-confirmed people the investigation detected and how many it proved from documents. Each row has its own precision and recall. A person added to the list solely by the checker contributes to the reference only.
 Select a synthetic company in **Dataset** to see its latest evaluation, completion time and coloured scheme tags.
 Synthetic verdicts have separate styling for proven findings and cases that need review.
 Use **Re-scan & update** in **Admin → Evaluation** to rerun the local investigation and rescore all six synthetic companies. Open a company from the results table to review the updated findings in Analyst.
