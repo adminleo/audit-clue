@@ -47,7 +47,8 @@ export function LeadBoard() {
         {leads.data && (
           <p className="text-[13px] text-muted">
             <span className="num text-ink">{all.length}</span> leads ·{" "}
-            <span className="num text-ink">{new Set(all.map((l) => l.person_id)).size}</span> people
+            <span className="num text-ink">{new Set(all.flatMap((l) => (l.person_id ? [l.person_id] : []))).size}</span>{" "}
+            people
           </p>
         )}
       </div>
@@ -90,10 +91,25 @@ export function LeadBoard() {
               return (
                 <tr key={l.lead_id} className="group hover:bg-bg/70">
                   <td>
-                    <Link to={`/app/person/${l.person_id}`} className="font-medium text-ink group-hover:text-accent">
-                      {p?.name ?? l.person_id}
-                    </Link>
-                    <p className="text-[12px] text-muted">{p?.title}</p>
+                    {l.person_id ? (
+                      <>
+                        <Link
+                          to={`/app/person/${l.person_id}`}
+                          className="font-medium text-ink group-hover:text-accent"
+                        >
+                          {p?.name ?? l.person_id}
+                        </Link>
+                        <p className="text-[12px] text-muted">{p?.title}</p>
+                      </>
+                    ) : (
+                      <>
+                        <span className="font-medium text-ink">{l.subject?.label ?? l.lead_id}</span>
+                        <p className="text-[12px] text-muted">
+                          {l.subject?.kind === "supplier" ? "Supplier" : "Employee record"} · who acted: from its
+                          documents
+                        </p>
+                      </>
+                    )}
                   </td>
                   <td className="text-ink-2">{PATTERNS[l.pattern_id] ?? l.pattern_id}</td>
                   <td className="max-w-md text-ink-2">{top?.summary}</td>

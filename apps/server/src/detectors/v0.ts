@@ -64,22 +64,31 @@ async function expenseNearLimit(ctx: Ctx): Promise<Lead[]> {
   if (!rule) return [];
   const hi = rule.amount;
   const lo = hi * NEAR_BAND;
-  const rows = await ctx.db.rows<{ emp: string; n: string; near: string; repeats: string; sample_tx: string[] }>(
+  const rows = await ctx.db.rows<{
+    emp: string;
+    n: string;
+    near: string;
+    odd: string;
+    repeats: string;
+    sample_tx: string[];
+  }>(
     `WITH c AS (
        SELECT extract(memo, 'employee ([0-9]+)') AS emp, document_number AS doc, sum(toFloat64(debit)) AS amt, any(tx_id) AS tx
        FROM ledger WHERE source = 'Expense Claims' AND debit > 0 GROUP BY emp, doc)
      SELECT emp, count() AS n, countIf(amt >= {lo:Float64} AND amt < {hi:Float64}) AS near,
+       countIf(amt >= {lo:Float64} AND amt < {hi:Float64} AND toInt64(round(amt * 100)) % 100 != 0) AS odd,
        count() - uniqExact(round(amt, 2)) AS repeats,
-       arraySlice(groupArrayIf(tx, amt >= {lo:Float64} AND amt < {hi:Float64}), 1, 3) AS sample_tx
+       arraySlice(groupArrayIf(tx, amt >= {lo:Float64} AND amt < {hi:Float64} AND toInt64(round(amt * 100)) % 100 != 0), 1, 3) AS sample_tx
      FROM c WHERE emp != '' GROUP BY emp HAVING n >= 10`,
     { lo, hi },
   );
   const byEmp = new Map([...ctx.people.values()].map((p) => [p.employee_no, p.person_id]));
   const stats = new Map(rows.flatMap((r) => (byEmp.has(r.emp) ? [[byEmp.get(r.emp)!, r] as const] : [])));
-  const flagged = new Set([...stats].filter(([, r]) => Number(r.near) / Number(r.n) >= 0.25).map(([p]) => p));
+  // Only amounts cut to the cent count: whole amounts just under the limit are allowances and per diems.
+  const flagged = new Set([...stats].filter(([, r]) => Number(r.odd) / Number(r.n) >= 0.25).map(([p]) => p));
   return [...flagged].map((p) => {
     const r = stats.get(p)!;
-    const weight = clamp((Number(r.near) / Number(r.n)) * 1.2);
+    const weight = clamp((Number(r.odd) / Number(r.n)) * 1.2);
     const base = peerRate(flagged, [...stats.keys()], ctx.people, p);
     return Lead.parse({
       lead_id: `v0-exp-${p}`,
@@ -91,7 +100,7 @@ async function expenseNearLimit(ctx: Ctx): Promise<Lead[]> {
         {
           detector_id: "expense_near_limit",
           pattern_id: "P3",
-          summary: `${r.near} of ${r.n} claims between ${lo} and ${hi}; ${r.repeats} repeated amounts`,
+          summary: `${r.odd} of ${r.n} claims between ${lo} and ${hi} not in whole amounts (${r.near} in the band; ${r.repeats} repeated amounts)`,
           tx_ids: r.sample_tx,
           zip_paths: [rule.path],
           weight: round(weight),

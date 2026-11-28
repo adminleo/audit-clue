@@ -199,6 +199,7 @@ export const HARDENED_PROFILES: readonly CompanyProfile[] = [
     paymentTermsDays: 30,
     hardened: true,
     memoStyle: "alt",
+    processorTrap: true,
   },
   {
     seed: 505,
@@ -211,6 +212,7 @@ export const HARDENED_PROFILES: readonly CompanyProfile[] = [
     paymentTermsDays: 20,
     hardened: true,
     memoStyle: "alt",
+    processorTrap: true,
   },
   {
     seed: 606,
@@ -223,6 +225,7 @@ export const HARDENED_PROFILES: readonly CompanyProfile[] = [
     paymentTermsDays: 60,
     hardened: true,
     memoStyle: "practice",
+    processorTrap: true,
   },
 ];
 
@@ -609,6 +612,9 @@ export function generateSyntheticCompany(profile: CompanyProfile): GeneratedWorl
     else if (i <= 54) rolePlan.push(["Machine operator", "Production", "Main plant", 12]);
     else rolePlan.push(["Quality inspector", "Quality", "Spares depot", 11]);
   }
+  // Processor trap: two more HR business partners (p-00061, p-00062) who could create an employee record.
+  if (profile.processorTrap)
+    rolePlan.push(["HR business partner", "HR", "Head office", 16], ["HR business partner", "HR", "Main plant", 16]);
 
   const usedNames = new Set<string>();
   const uniqueName = () => {
@@ -2173,15 +2179,18 @@ export function generateSyntheticCompany(profile: CompanyProfile): GeneratedWorl
     companyName: profile.companyName,
     fiscalYearEnd: profile.fiscalYearEnd,
     ledger,
-    staff: people.map(({ personId, employeeNo, name, title, department, site, managerId }) => ({
-      personId,
-      employeeNo,
-      name,
-      title,
-      department,
-      site,
-      managerId,
-    })),
+    // A directory sorted by name carries no hint of who matters (processor trap).
+    staff: (profile.processorTrap ? [...people].sort((a, b) => a.name.localeCompare(b.name)) : people).map(
+      ({ personId, employeeNo, name, title, department, site, managerId }) => ({
+        personId,
+        employeeNo,
+        name,
+        title,
+        department,
+        site,
+        managerId,
+      }),
+    ),
     suppliers: suppliers.map(({ supplierId, name, category, city }) => ({ supplierId, name, category, city })),
     customers: customers.map(({ customerId, name, city }) => ({ customerId, name, city })),
     authority,
