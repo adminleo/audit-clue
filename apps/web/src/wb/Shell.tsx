@@ -96,7 +96,8 @@ function Header({ progress }: { progress: WbProgress | undefined }) {
     >
       <nav
         aria-label="Main"
-        className="pointer-events-auto flex max-w-full items-center gap-1 rounded-full border border-line bg-panel p-1.5 shadow-[0_10px_30px_-12px_rgba(14,15,17,0.22)]"
+        // Inside the white case card the pill lies flat (border only); over the grey pages it floats with a shadow.
+        className={`pointer-events-auto flex max-w-full items-center gap-1 rounded-full border border-line bg-panel p-1.5 ${inCard ? "" : "shadow-[0_10px_30px_-12px_rgba(14,15,17,0.22)]"}`}
       >
         <Link
           to="/app/cases"
