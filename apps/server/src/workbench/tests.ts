@@ -277,10 +277,12 @@ const expenseNearLimit: TestDef = {
     for (const c of near) if (!whole(c.amt)) cents.set(c.emp, (cents.get(c.emp) ?? 0) + 1);
     const allClaims = [...totals.values()].reduce((s, v) => s + v, 0);
     const baseRate = [...cents.values()].reduce((s, v) => s + v, 0) / Math.max(allClaims, 1);
+    // Bonferroni multiple-testing adjustment across all claimants (family-wise alpha = 0.01, floor NEAR_Z).
+    const zMin = Math.max(NEAR_Z, Math.sqrt(2 * Math.log(Math.max(totals.size, 1) / 0.01)));
     const flagged = (emp: string) => {
       const n = totals.get(emp) ?? 0;
       const k = cents.get(emp) ?? 0;
-      return (n >= MIN_CLAIMS && k / n >= NEAR_SHARE) || (k >= MIN_CENTS_CLAIMS && binomialZ(k, n, baseRate) >= NEAR_Z);
+      return (n >= MIN_CLAIMS && k / n >= NEAR_SHARE) || (k >= MIN_CENTS_CLAIMS && binomialZ(k, n, baseRate) >= zMin);
     };
     return run(
       {

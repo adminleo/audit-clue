@@ -761,20 +761,19 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
           if (!a.appr) continue;
           const approverTitle = titles.get(a.appr);
           const limit = approverTitle ? limitByTitle.get(approverTitle) : undefined;
-          if (!limit || a.amt < limit * 0.55 || a.amt >= limit) continue;
+          if (!limit || a.amt < limit * 0.85 || a.amt >= limit) continue;
           const cluster = [a];
           let sum = a.amt;
           for (let j = i + 1; j < rows.length; j++) {
             const b = rows[j]!;
             if (daysBetween(a.date, b.date) > 7) break;
-            if (b.appr === a.appr && b.amt >= limit * 0.55 && b.amt < limit && b.inv !== a.inv) {
+            if (b.appr === a.appr && b.amt >= limit * 0.85 && b.amt < limit && b.inv !== a.inv) {
               cluster.push(b);
               sum += b.amt;
             }
           }
-          if (cluster.length >= 2 && sum > limit && !flaggedSups.has(sup)) {
+          if (cluster.length >= 3 && sum > limit && !flaggedSups.has(sup)) {
             flaggedSups.add(sup);
-            const denseNear = cluster.filter((c) => c.amt >= limit * 0.85).length >= 3;
             findings.push({
               detectorId: "split_po",
               patternId: "P6",
@@ -784,7 +783,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
               reason: `${cluster.length} AP invoices to ${sup} within 7 days approved by ${a.appr} each below role limit USD ${limit} sum to USD ${sum.toFixed(2)}`,
               settlingDocument: "purchase_order + goods_receipt + approval_record",
               zipPaths: ["authority_matrix/all.csv", "policy/POL-PROC.html"],
-              weight: denseNear ? 0.9 : 0.65,
+              weight: 0.9,
               baseRate: round3(flaggedSups.size / Math.max(bySup.size, 1)),
             });
             break;
@@ -924,10 +923,17 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
   // ---- 11. expense_near_limit ----
   if (isEnabled("expense_near_limit", switches)) {
     const limit = opts.expenseLimit ?? parseExpenseLimit(free.policies, 500);
-    const claims = allEntries
-      .filter((e) => e.source === "Expense Claims")
-      .map((e) => ({ e, emp: e.memo.match(/employee\s+(\d+)/i)?.[1] ?? null, amt: e.totalDebit }))
-      .filter((c): c is { e: EntryAgg; emp: string; amt: number } => !!c.emp);
+    const byClaim = new Map<string, { e: EntryAgg; emp: string; amt: number }>();
+    for (const e of allEntries) {
+      if (e.source !== "Expense Claims" || e.totalDebit <= 0) continue;
+      const emp = e.memo.match(/employee\s+(\d+)/i)?.[1];
+      if (!emp) continue;
+      const key = `${emp}|${e.docNo || e.txId}`;
+      const prev = byClaim.get(key);
+      if (prev) prev.amt += e.totalDebit;
+      else byClaim.set(key, { e, emp, amt: e.totalDebit });
+    }
+    const claims = [...byClaim.values()];
     if (!claims.length) {
       pushUnavailable("expense_near_limit", "no Expense Claims entries naming an employee");
     } else {
@@ -936,12 +942,14 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       const base = claims.filter((c) => near(c.amt)).length / claims.length;
       const byEmp = new Map<string, typeof claims>();
       for (const c of claims) byEmp.set(c.emp, [...(byEmp.get(c.emp) ?? []), c]);
+      // Bonferroni multiple-testing adjustment across all claimants (family-wise alpha = 0.01, floor z = 3.0).
+      const zMin = Math.max(3, Math.sqrt(2 * Math.log(Math.max(byEmp.size, 1) / 0.01)));
       const findings: DetectorFinding[] = [];
       for (const [emp, cs] of byEmp) {
         const hits = cs.filter((c) => near(c.amt)).sort((a, b) => b.amt - a.amt);
         const z = zScore(hits.length, cs.length, base);
         const pid = empToPerson.get(emp);
-        if (!pid || z < 3 || hits.length < 4) continue;
+        if (!pid || z < zMin || hits.length < 4) continue;
         findings.push({
           detectorId: "expense_near_limit",
           patternId: "P3",
