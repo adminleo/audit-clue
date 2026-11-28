@@ -13,6 +13,8 @@ export const ID = {
   po: /\bPO-\d+\b/,
   invoice: /\bINV-\d+\b/,
   receipt: /\bGR-\d+\b/,
+  claim: /\bEC-\d+\b/,
+  tx: /\bGJ-\d{4}-\d{7}\b/,
 };
 
 const EMPTY = new Set(["", "-", "none", "none recorded", "n/a"]);
@@ -35,9 +37,18 @@ export const money = (v: string) => {
 };
 
 export function docKind(doc: ParsedDoc): DocKind {
+  const titleLower = doc.title.toLowerCase();
   const t = `${doc.title} ${doc.fields.map((f) => f.label).join(" ")}`.toLowerCase();
-  if (/purchase order/.test(doc.title.toLowerCase())) return "purchase_order";
-  if (/invoice/.test(doc.title.toLowerCase())) return "invoice";
+  if (/purchase order/.test(titleLower)) return "purchase_order";
+  if (/expense claim/.test(titleLower)) return "claim_form";
+  if (/^receipt\b|expense receipt/.test(titleLower)) return "expense_receipt";
+  if (/payee setup/.test(titleLower)) return "payee_setup";
+  if (/bank details on file|account holder/.test(titleLower)) return "account_holder";
+  if (/personnel file/.test(titleLower)) return "personnel_file";
+  if (/supplier bank detail change/.test(titleLower)) return "vendor_change_history";
+  if (/change history/.test(titleLower)) return "change_history";
+  if (/contract file/.test(titleLower)) return "contract_file";
+  if (/invoice/.test(titleLower)) return "invoice";
   if (/goods receipt|stores log|acceptance/.test(t)) return "goods_receipt";
   if (/registry extract|registrar|company register/.test(t)) return "registry_extract";
   if (/supplier master|onboarded by|remittance account/.test(t)) return "supplier_master";
@@ -54,6 +65,14 @@ const PREFIX: Record<DocKind, string> = {
   supplier_master: "supplier",
   disclosures: "disclosure",
   correspondence: "correspondence",
+  payee_setup: "payee_setup",
+  account_holder: "account_holder",
+  personnel_file: "personnel",
+  change_history: "change_history",
+  vendor_change_history: "vendor_change_history",
+  claim_form: "claim_form",
+  expense_receipt: "expense_receipt",
+  contract_file: "contract",
   document: "document",
 };
 
@@ -69,19 +88,37 @@ type LabelRule = {
 const LABELS: LabelRule[] = [
   { re: /^requested by$|^requester$|^ordered by$/i, name: "requested_by", read: "party", relation: "requested" },
   { re: /^accepted by$|^received by$/i, name: "accepted_by", read: "party", relation: "accepted" },
-  { re: /^onboarded by$|^set up by$|^created by$/i, name: "onboarded_by", read: "party", relation: "onboarded" },
+  {
+    re: /^(supplier )?onboarded by$|^set up by$|^created by$/i,
+    name: "onboarded_by",
+    read: "party",
+    relation: "onboarded",
+  },
   { re: /^approved by$|^authori[sz]ed by$/i, name: "approved_by", read: "party", relation: "approved" },
-  { re: /remittance account|bank account|account (no|number)|^iban$/i, name: "bank_account", read: "account" },
+  { re: /^claimant$/i, name: "claimant", read: "party" },
+  { re: /^employee$/i, name: "employee", read: "party" },
+  { re: /^account entered on that payment by$/i, name: "entered_by", read: "party" },
+  {
+    re: /remittance account|bank account|payroll account|reimbursement account|reimbursed to account|account (no|number)|^account$|^iban$/i,
+    name: "bank_account",
+    read: "account",
+  },
+  { re: /^home address$/i, name: "home_address", read: "address", relation: "registered_at" },
+  { re: /^address as keyed$/i, name: "keyed_address", read: "address", relation: "registered_at" },
+  { re: /^holder address$/i, name: "holder_address", read: "address", relation: "registered_at" },
   { re: /^registered address$|^address$/i, name: "address", read: "address", relation: "registered_at" },
+  { re: /^set up from$/i, name: "setup_source", read: "text" },
+  { re: /^merchant$/i, name: "merchant", read: "text" },
   { re: /^payment terms$|^terms( \(days\))?$/i, name: "payment_terms", read: "terms" },
   { re: /^registry no\.?$|^registration (no\.?|number)$/i, name: "registry_no", read: "id", id: ID.registry },
-  { re: /^(order |invoice )?total( due)?$|^amount due$/i, name: "amount", read: "amount" },
+  { re: /^(order |invoice )?total( due| claimed)?$|^amount due$/i, name: "amount", read: "amount" },
   { re: /^no\.?$|^number$|^(invoice|order|po|receipt) (no\.?|number)$/i, name: "number", read: "id" },
+  { re: /^claim$/i, name: "claim_no", read: "id", id: ID.claim },
   { re: /^purchase order$|^po$/i, name: "po", read: "id", id: ID.po },
   { re: /^supplier id$/i, name: "supplier_id", read: "id", id: ID.supplier },
   { re: /^(order |invoice )?date$/i, name: "date", read: "date" },
   { re: /^accepted on$|^received on$/i, name: "accepted_on", read: "date" },
-  { re: /^onboarded on$/i, name: "onboarded_on", read: "date" },
+  { re: /^(supplier )?onboarded on$/i, name: "onboarded_on", read: "date" },
 ];
 
 const DOC_NUMBER = new RegExp(`${ID.po.source}|${ID.invoice.source}|${ID.receipt.source}`);
@@ -89,18 +126,33 @@ const DOC_NUMBER = new RegExp(`${ID.po.source}|${ID.invoice.source}|${ID.receipt
 function subjectOf(doc: ParsedDoc, kind: DocKind): Subject {
   const get = (re: RegExp) => doc.fields.find((f) => re.test(f.label) && !isEmpty(f.value))?.value ?? null;
   const all = `${doc.title}\n${doc.fields.map((f) => f.value).join("\n")}`;
-  const supplierName =
-    kind === "invoice"
+  const isPersonDoc = kind === "personnel_file" || kind === "claim_form";
+  const supplierName = isPersonDoc
+    ? null
+    : kind === "invoice"
       ? (doc.text.split("\n")[0]?.split(" | ")[0] ?? null)
-      : get(/^supplier$|^entity$|^name$|^supplier name$/i);
+      : kind === "payee_setup"
+        ? get(/^payee name as keyed$/i)
+        : kind === "account_holder"
+          ? get(/^account holder$/i)
+          : get(/^supplier$|^entity$|^name$|^supplier name$/i);
+  const recordsField = get(/^records$/i) ?? "";
   return {
-    supplier_id: get(/^supplier id$/i)?.match(ID.supplier)?.[0] ?? all.match(ID.supplier)?.[0] ?? null,
+    supplier_id:
+      get(/^supplier id$|^party id$/i)?.match(ID.supplier)?.[0] ??
+      recordsField.match(ID.supplier)?.[0] ??
+      all.match(ID.supplier)?.[0] ??
+      null,
     supplier_name: supplierName,
     // Only a labelled registry no., or an invoice's first one (its issuer); headers also print our own company's.
     registry_no:
       get(/registry no|registration number/i)?.match(ID.registry)?.[0] ??
       (kind === "invoice" ? (doc.text.match(ID.registry)?.[0] ?? null) : null),
-    person_id: get(/^filter$|^employee$/i)?.match(ID.person)?.[0] ?? null,
+    person_id:
+      get(/^person id$/i)?.match(ID.person)?.[0] ??
+      get(/^filter$|^employee$/i)?.match(ID.person)?.[0] ??
+      recordsField.match(ID.person)?.[0] ??
+      null,
   };
 }
 
@@ -200,6 +252,203 @@ function tableFacts(t: Table, prefix: string, subject: Subject): Fact[] {
       });
     }
   }
+
+  // Entry change history table: Changed at | Changed by | Record | Record type | Field | Old value | New value
+  const changedByCol = col(/^changed by$/i);
+  const fieldCol = col(/^field$/i);
+  const newValCol = col(/^new value$/i);
+  if (changedByCol >= 0 && fieldCol >= 0 && newValCol >= 0) {
+    const changedAtCol = col(/^changed at$/i);
+    const recordCol = col(/^record$/i);
+    const recordTypeCol = col(/^record type$/i);
+    const oldValCol = col(/^old value$/i);
+    for (const r of t.rows) {
+      const actor = party(r[changedByCol] ?? "");
+      const fld = (r[fieldCol] ?? "").trim();
+      const newVal = (r[newValCol] ?? "").trim();
+      if (!actor || isEmpty(fld) || isEmpty(newVal)) continue;
+      const changedAt = changedAtCol >= 0 ? (r[changedAtCol] ?? "").trim() : "";
+      const record = recordCol >= 0 ? (r[recordCol] ?? "").trim() : "";
+      const recordType = recordTypeCol >= 0 ? (r[recordTypeCol] ?? "").trim() : "";
+      const oldVal = oldValCol >= 0 ? (r[oldValCol] ?? "").trim() : "";
+      const baseDetail = [changedAt, record, `${recordType ? `${recordType}.` : ""}${fld}: ${oldVal} -> ${newVal}`]
+        .filter(Boolean)
+        .join(" | ");
+
+      if (/^approval$/i.test(fld) && /approved as (p-\d{5})/i.test(newVal)) {
+        const asPid = newVal.match(/approved as (p-\d{5})/i)![1]!;
+        facts.push({
+          field: `${prefix}.forged_approval`,
+          value: newVal,
+          quote: newVal,
+          page: t.page,
+          relation: "forged_approval",
+          party: actor,
+          target: { kind: "person", id: asPid, label: asPid },
+          detail: baseDetail,
+        });
+      } else if (/bank|remittance|account/i.test(fld) && ID.account.test(newVal)) {
+        const acct = newVal.match(ID.account)![0]!;
+        facts.push({
+          field: `${prefix}.bank_change`,
+          value: acct,
+          quote: newVal,
+          page: t.page,
+          relation: "changed",
+          party: actor,
+          target: { kind: "bank_account", id: acct, label: acct },
+          detail: baseDetail,
+        });
+      } else if (/^dup_check$/i.test(fld) && /overrid/i.test(newVal)) {
+        facts.push({
+          field: `${prefix}.dup_override`,
+          value: newVal,
+          quote: newVal,
+          page: t.page,
+          relation: "overrode_control",
+          party: actor,
+          detail: baseDetail,
+        });
+      } else if (/^release_hold$/i.test(fld) && /releas/i.test(newVal)) {
+        facts.push({
+          field: `${prefix}.release_hold`,
+          value: newVal,
+          quote: newVal,
+          page: t.page,
+          relation: "overrode_control",
+          party: actor,
+          detail: baseDetail,
+        });
+      } else if (/^record$/i.test(fld) && /creat/i.test(newVal) && /people|employee|payroll/i.test(recordType)) {
+        const targetPid = record.match(ID.person)?.[0] ?? null;
+        facts.push({
+          field: `${prefix}.record_created`,
+          value: targetPid ?? record,
+          quote: newVal,
+          page: t.page,
+          relation: "created_record",
+          party: actor,
+          target: targetPid ? { kind: "person", id: targetPid, label: targetPid } : undefined,
+          detail: baseDetail,
+        });
+      }
+    }
+  }
+
+  // HR actions table (personnel_file and entry_change_history): HR action | Effective on | Amount | [Approved by] | Reference
+  const hrActionCol = col(/^hr action$/i);
+  if (hrActionCol >= 0) {
+    const effCol = col(/^effective on$/i);
+    const apprCol = col(/^approved by$/i);
+    const refCol = col(/^reference$/i);
+    for (const r of t.rows) {
+      const action = (r[hrActionCol] ?? "").trim();
+      if (!action) continue;
+      if (isEmpty(action)) {
+        facts.push({
+          field: `${prefix}.hr_actions_none`,
+          value: "none recorded",
+          quote: action,
+          page: t.page,
+          detail: subject.person_id ?? undefined,
+        });
+      } else {
+        const appr = apprCol >= 0 ? party(r[apprCol] ?? "") : null;
+        facts.push({
+          field: `${prefix}.hr_action`,
+          value: action,
+          quote: action,
+          page: t.page,
+          party: appr ?? undefined,
+          detail: [effCol >= 0 ? r[effCol] : "", refCol >= 0 ? r[refCol] : ""]
+            .filter((x) => x && !isEmpty(x))
+            .join(" "),
+        });
+      }
+    }
+  }
+
+  // Supplier bank detail change notices table: Effective on | New remittance account | Reason given
+  const newRemitCol = col(/new remittance account|new account/i);
+  if (newRemitCol >= 0) {
+    const effCol = col(/^effective on$|^changed on$/i);
+    const reasonCol = col(/^reason/i);
+    for (const r of t.rows) {
+      const rawAcct = (r[newRemitCol] ?? "").trim();
+      const acct = rawAcct.match(ID.account)?.[0];
+      if (!acct) continue;
+      facts.push({
+        field: `${prefix}.bank_change`,
+        value: acct,
+        quote: rawAcct,
+        page: t.page,
+        relation: "paid_to_account",
+        target: { kind: "bank_account", id: acct, label: acct },
+        detail: [effCol >= 0 ? r[effCol] : "", reasonCol >= 0 ? r[reasonCol] : ""].filter(Boolean).join(" | "),
+      });
+    }
+  }
+
+  // Expense claim form line items: Line | Category | Merchant | Expense date | Claimed | Note
+  const lineCol = col(/^line$/i);
+  const merchantCol = col(/^merchant$/i);
+  const claimedCol = col(/^claimed$/i);
+  if (lineCol >= 0 && merchantCol >= 0 && claimedCol >= 0) {
+    const expDateCol = col(/expense date|^date$/i);
+    const noteCol = col(/^note$/i);
+    for (const r of t.rows) {
+      const rawClaimed = (r[claimedCol] ?? "").trim();
+      const amt = money(rawClaimed);
+      if (!amt) continue;
+      const lineNo = (r[lineCol] ?? "").trim();
+      const merchant = (r[merchantCol] ?? "").trim();
+      const expDate = expDateCol >= 0 ? (r[expDateCol] ?? "").trim() : "";
+      const note = noteCol >= 0 ? (r[noteCol] ?? "").trim() : "";
+      facts.push({
+        field: `${prefix}.line`,
+        value: amt,
+        quote: rawClaimed,
+        page: t.page,
+        detail: [`line ${lineNo}`, merchant, expDate, ...(note && !isEmpty(note) ? [note] : [])]
+          .filter(Boolean)
+          .join(" | "),
+      });
+    }
+  }
+
+  // Customer / Supplier contract file table: Reference | Contract type | Signed on | Term start | Term end | Contract value
+  const contractTypeCol = col(/^contract type$/i);
+  const termStartCol = col(/^term start$/i);
+  const termEndCol = col(/^term end$/i);
+  if (contractTypeCol >= 0 && termStartCol >= 0 && termEndCol >= 0) {
+    const refCol = col(/^reference$/i);
+    for (const r of t.rows) {
+      const refVal = refCol >= 0 ? (r[refCol] ?? "").trim() : "";
+      const ctype = (r[contractTypeCol] ?? "").trim();
+      const start = (r[termStartCol] ?? "").trim();
+      const end = (r[termEndCol] ?? "").trim();
+      if (isEmpty(refVal) && isEmpty(ctype)) {
+        if (refVal) {
+          facts.push({
+            field: `${prefix}.none`,
+            value: "none recorded",
+            quote: refVal,
+            page: t.page,
+          });
+        }
+        continue;
+      }
+      if (ctype && start && end) {
+        facts.push({
+          field: `${prefix}.term`,
+          value: `${ctype} ${start}..${end}`,
+          quote: end,
+          page: t.page,
+          detail: [refVal, ctype, `${start}..${end}`].filter(Boolean).join(" | "),
+        });
+      }
+    }
+  }
   return facts;
 }
 
@@ -225,15 +474,24 @@ export function readFacts(doc: ParsedDoc, ref: DocRef): DocFacts {
     switch (rule.read) {
       case "party": {
         const p = party(f.value);
-        if (p) facts.push({ ...base, value: p.person_id ?? p.name, relation: rule.relation, party: p });
+        if (p) {
+          const resolved =
+            !p.person_id && subject.person_id && (rule.name === "employee" || rule.name === "claimant")
+              ? { name: p.name, person_id: subject.person_id }
+              : p;
+          facts.push({ ...base, value: resolved.person_id ?? resolved.name, relation: rule.relation, party: resolved });
+        }
         break;
       }
       case "account": {
-        const acct = f.value.match(ID.account)?.[0] ?? f.value;
+        const acct = f.value.match(ID.account)?.[0];
+        if (!acct) break;
+        const isPersonAccount = kind === "personnel_file" || kind === "claim_form";
         facts.push({
           ...base,
           value: acct,
-          relation: subject.supplier_id || subject.supplier_name ? "paid_to_account" : "holds_account",
+          relation:
+            !isPersonAccount && (subject.supplier_id || subject.supplier_name) ? "paid_to_account" : "holds_account",
           target: { kind: "bank_account", id: acct, label: acct },
         });
         break;
