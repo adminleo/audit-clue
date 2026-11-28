@@ -1,6 +1,6 @@
 /**
- * "Tell me the story" (the case file read out step by step while the drawer shows each source), the per-case evidence
- * pack, and helpers the Chat screen shares. Nothing here sends a request or records a decision.
+ * "Tell me the story" (the case file read out step by step while the drawer shows each source) and the per-case
+ * evidence pack. Nothing here sends a request or records a decision.
  */
 import { useEffect, useState } from "react";
 import { z } from "zod";
@@ -179,7 +179,7 @@ blockquote{margin:8px 0;padding:10px 14px;background:#f7f7f5;border-radius:6px;w
 <h2>Innocent explanations checked</h2>${explanations ? `<ul>${explanations}</ul>` : "<p class=meta>None applies to this kind of finding.</p>"}
 <h2>Done</h2><ul>${done}</ul>
 <h2>Next</h2><p>${esc(f.your_call.label)}: ${esc(f.your_call.consequence)}</p>
-<footer>Generated ${esc(new Date().toISOString().slice(0, 16).replace("T", " "))} UTC from the workbench case file and the sources it cites. Machine-worded chat is not part of this pack.</footer>
+<footer>Generated ${esc(new Date().toISOString().slice(0, 16).replace("T", " "))} UTC from the workbench case file and the sources it cites.</footer>
 </body></html>`;
 }
 

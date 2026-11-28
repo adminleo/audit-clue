@@ -27,7 +27,6 @@ import { analystPeople, type AnalystPerson } from "./analyst-people.ts";
 import { AnalystColumnLabels, AnalystPersonRow } from "./AnalystPersonRow.tsx";
 import { n } from "./format.ts";
 import { TagLegend } from "./tags.tsx";
-import { ScanButton } from "./scan.tsx";
 import { Btn, ErrorLine, PageWorking, useWide } from "./ui.tsx";
 
 const Cards = z.array(WbCaseCardSchema);
@@ -126,7 +125,6 @@ function CasesOverview() {
             <kbd className={KEY}>Enter</kbd>
             <span>opens</span>
           </p>
-          <ScanButton />
         </div>
       </div>
       {cards.error && <ErrorLine error={cards.error} />}

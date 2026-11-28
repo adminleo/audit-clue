@@ -1,6 +1,6 @@
 /**
  * The evidence drawer: every source chip and every clickable number opens it on a `source_id`. It shows the
- * exact rows or passage behind the claim, highlighted, and always ends with "How this was computed".
+ * exact rows or passage behind the claim, highlighted.
  * Floating (slides in from the right, a third of the width) on most screens; docked as a column on Cases.
  */
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";

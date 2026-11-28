@@ -1,15 +1,15 @@
 /**
- * The app shell: one floating pill nav, like fentlig.se's: the logo, the Analyst tab, the dataset badge
- * and, last, the profile menu (Account, Admin portal for admins, Log out). ⌘K opens Jump from any screen.
+ * The app shell: one floating pill nav, like fentlig.se's: the logo (home: Analyst), the dataset badge and, last, the
+ * profile menu (Account, Admin portal for admins, Log out). ⌘K opens Jump from any screen.
  */
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Link, NavLink, Outlet, useLocation } from "react-router";
+import { Link, Outlet, useLocation } from "react-router";
 import { ConfigResponse, WbProgress } from "@audit-clue/contracts";
 import { Avatar } from "../components/Avatar.tsx";
 import { Mark } from "../components/Brand.tsx";
 import { PreviewRevision } from "../components/PreviewRevision.tsx";
-import { MOVE, popIn, TabIndicator } from "../motion.tsx";
+import { MOVE, popIn } from "../motion.tsx";
 import { RequireSession, useSession } from "../session.tsx";
 import { Toaster, useLoading, useWb, WbDataProvider } from "./data.tsx";
 import { DrawerProvider, FloatingDrawer } from "./drawer.tsx";
@@ -77,9 +77,6 @@ function UserMenu() {
   );
 }
 
-const tab = ({ isActive }: { isActive: boolean }) =>
-  `relative whitespace-nowrap rounded-full px-3 py-1.5 text-[14px] transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent md:px-4 md:text-[15px] ${isActive ? "font-medium text-ink" : "text-muted hover:text-ink"}`;
-
 function Header({ progress }: { progress: WbProgress | undefined }) {
   // Practice vs Final must be unmistakable: a red badge on the Final, on every screen.
   const config = useWb("/api/config", ConfigResponse);
@@ -100,28 +97,19 @@ function Header({ progress }: { progress: WbProgress | undefined }) {
         transition={MOVE}
         aria-label="Main"
         // Inside the white case card the pill lies flat (border only); over the grey pages it floats with a shadow.
-        className={`pointer-events-auto flex max-w-full items-center gap-1 rounded-full border border-line bg-panel p-1.5 transition-shadow duration-200 ${inCard ? "" : "shadow-[0_10px_30px_-12px_rgba(14,15,17,0.22)]"}`}
+        className={`pointer-events-auto flex max-w-full items-center gap-2 rounded-full border border-line bg-panel p-1.5 transition-shadow duration-200 ${inCard ? "" : "shadow-[0_10px_30px_-12px_rgba(14,15,17,0.22)]"}`}
       >
         <Link
           to="/app/cases"
           title={progress?.engagement}
           aria-label={`${progress?.engagement ?? "Audit Clue"}: Analyst`}
-          className="mx-1 grid h-8 w-8 shrink-0 place-items-center rounded-full focus-visible:outline-2 focus-visible:outline-accent"
+          className="ml-1 grid h-8 w-8 shrink-0 place-items-center rounded-full focus-visible:outline-2 focus-visible:outline-accent"
         >
           <Mark className="h-6 w-6" />
         </Link>
-        <NavLink to="/app/cases" className={tab} title="The people the evidence points at">
-          {({ isActive }) => (
-            <>
-              {isActive && <TabIndicator id="main-tab" className="inset-0 rounded-full bg-bg" />}
-              <span className="relative z-10">Analyst</span>
-            </>
-          )}
-        </NavLink>
-        <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-line-2" />
         {config.data && (
           <span
-            className={`whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-bold tracking-[0.08em] ${final && !synthetic ? "bg-fraud text-white" : "hidden bg-bg text-ink-2 sm:inline"}`}
+            className={`whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-bold tracking-[0.08em] ${final && !synthetic ? "bg-fraud text-white" : "bg-bg text-ink-2"}`}
             title={
               synthetic
                 ? "Simulated ledger and documents"
