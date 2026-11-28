@@ -110,7 +110,7 @@ export function AuditReplay({ caseId }: { caseId: string }) {
         kind: "explanation",
         text: e.reason,
         title: `${EXPLANATION[e.status]?.word ?? e.status}: ${e.question}`,
-        body: e.reason,
+        body: e.reason.charAt(0).toUpperCase() + e.reason.slice(1),
         source: e.source,
         tone: EXPLANATION[e.status]?.tone,
       });
@@ -193,8 +193,12 @@ export function AuditReplay({ caseId }: { caseId: string }) {
               <span>{s.title}</span>
               <StepInfo open={info.has(i)} onToggle={() => toggleInfo(i)} title={s.title} />
             </p>
-            <div className="mt-0.5 text-[14px] leading-relaxed text-ink-2">{s.body}</div>
-            {s.source && <SourceChip source={s.source} className="mt-1.5" />}
+            {/* Every step's chip sits in one right-aligned column, beside the first line of what it proves (the
+                warning signs carry one chip per sign, in the same column). */}
+            <div className="mt-0.5 flex items-baseline justify-between gap-4">
+              <div className="min-w-0 flex-1 text-[14px] leading-relaxed text-ink-2">{s.body}</div>
+              {s.source && <SourceChip source={s.source} />}
+            </div>
             {info.has(i) && f && (
               <StepExplanation
                 kind={s.kind}
