@@ -28,12 +28,13 @@ free data (ledger + records zip) ──► detectors in ClickHouse (chDB) ──
 
 ## Partner technologies
 
-| Partner | Used for |
+| Partner / tool | Used for |
 |---|---|
 | **ClickHouse** (chDB) | ledger, records, detector SQL, trail of every request, model call and accusation |
 | **Google DeepMind — Gemini** | document reading (incl. scans/photos), hypothesis generation, reasoning drafts |
 | **Vonage** Verify | second factor on the accusation gate |
 | **Aikido** | security scanning of this repository |
+| Docling (open source) | PDF and scan parsing with page/bbox provenance |
 
 Details: [PARTNERS.md](PARTNERS.md).
 
