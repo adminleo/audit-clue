@@ -22,7 +22,15 @@ type Accusation = {
   reasoning: string;
 };
 
-export type GoldenRow = { name: string; correct: boolean | null; verdict: ProofVerdict };
+export type GoldenRow = {
+  name: string;
+  correct: boolean | null;
+  verdict: ProofVerdict;
+  /** What the accusation said and cited, for a second reader (eval/llm-review.ts). */
+  reasoning: string;
+  transaction_ids: string[];
+  documents: { document_id: string; filename: string; text: string }[];
+};
 
 export const goldenDir = (cfg: Config) => join(cfg.stateDir, "golden");
 
@@ -88,7 +96,14 @@ export async function replayGolden(cfg: Config, db: Db): Promise<GoldenRow[]> {
         delegations,
       },
     );
-    rows.push({ name: a.name, correct: a.correct, verdict });
+    rows.push({
+      name: a.name,
+      correct: a.correct,
+      verdict,
+      reasoning: a.reasoning,
+      transaction_ids: a.transaction_ids,
+      documents: docs.map((d) => ({ document_id: d.ref.document_id!, filename: d.ref.filename, text: d.text })),
+    });
   }
   return rows;
 }
