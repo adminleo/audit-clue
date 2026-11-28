@@ -56,14 +56,12 @@ function fixture() {
     source: "Cortea Practice checker GET /api/practice/team (2/2 verified, 2/2 matched entries)",
     ledgerSha256: hash("ledger"),
     recordsSha256: hash("records"),
-    culprits: staff
-      .slice(0, 2)
-      .map((p) => ({
-        personId: p.person_id,
-        employeeNo: p.employee_no,
-        guiltyTxIds: [entry.tx_id],
-        explanationTags: ["Payroll diversion"],
-      })),
+    culprits: staff.slice(0, 2).map((p) => ({
+      personId: p.person_id,
+      employeeNo: p.employee_no,
+      guiltyTxIds: [entry.tx_id],
+      explanationTags: ["Payroll diversion"],
+    })),
   };
   return { cfg, raw, result, path: join(labels, "verified-results.json") };
 }
