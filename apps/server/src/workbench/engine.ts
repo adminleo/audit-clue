@@ -449,6 +449,7 @@ export class Workbench {
       const call = this.decisions.latest({ kind: "test", id: run.test_id }, ["pursue", "dismiss", "reopen"], live);
       const effective = calls.get(run.test_id);
       const ids = [...new Set(open.flatMap((h) => [...h.actors, ...h.keyed]))];
+      const actors = new Set(open.flatMap((h) => h.actors));
       const reasons = [
         ...new Set(run.hits.flatMap((h) => (h.explained ? [h.explained.replace(/\s*\(.*\)$/, "")] : []))),
       ];
@@ -462,7 +463,11 @@ export class Workbench {
         unexplained: lines(open),
         explanation: reasons.length ? reasons.slice(0, 3).join("; ") : null,
         amount: money(open.reduce((s, h) => s + h.amount, 0)),
-        people: ids.map((p) => ({ person_id: p, name: a.facts.people.get(p)?.name ?? p })),
+        people: ids.map((p) => ({
+          person_id: p,
+          name: a.facts.people.get(p)?.name ?? p,
+          role: actors.has(p) ? ("actor" as const) : ("keyed" as const),
+        })),
         status: effective?.action === "pursue" ? "pursued" : effective?.action === "dismiss" ? "dismissed" : "open",
         decided: decided(effective ?? call),
         notes: live
@@ -517,7 +522,7 @@ export class Workbench {
     const live = this.decisions.live();
     const cards = new Map((await this.cases()).map((c) => [c.case_id, c]));
     const suggestions = this.suggestions(a)
-      .filter((s) => s.settles.some((c) => cards.has(c)))
+      .filter((s) => !s.settles.length || s.settles.some((c) => cards.has(c)))
       .map((s, i) => {
         const skip = this.decisions.latest({ kind: "suggestion", id: s.suggestion_id }, ["skip"], live);
         const done = s.tx_ids.every((t) => sent.has(t));
@@ -548,16 +553,19 @@ export class Workbench {
     const a = await this.analysis();
     const s = this.suggestions(a).find((x) => x.suggestion_id === suggestionId);
     if (!s) throw new WbError(404, `no suggestion ${suggestionId}`);
-    const entry = await this.pbc.request(s.tx_ids, s.purpose, s.settles[0] ?? null);
+    const entry = await this.pbc.request(s.tx_ids, s.purpose, s.lead_id ?? s.settles[0] ?? null);
     this.decisions.add(
       { target: { kind: "suggestion", id: suggestionId }, action: "send", reason: s.purpose, value: entry.mode },
       actor,
     );
     // Read what came back so the returned view shows its checks; the units are spent either way.
-    if (entry.mode === "live")
+    if (entry.mode === "live") {
       await readReceived(this.cfg, this.db, this.pbc, { download: true }).catch((err) =>
         console.warn(`[wb] reading returned documents failed: ${err instanceof Error ? err.message : err}`),
       );
+      // The documents may name who acted on a scheme (leads.json) or prove a case: weigh the cases again.
+      this.analysisP = null;
+    }
     return this.sentList()[0]!;
   }
 

@@ -4,6 +4,7 @@
  * and carries who decided and when. Money is a decimal string; counts always come with their total.
  */
 import { z } from "zod";
+import { criterionOf } from "./criteria.ts";
 
 const timestamp = () => z.iso.datetime({ offset: true });
 const money = () => z.string().regex(/^-?\d+(\.\d+)?$/);
@@ -245,7 +246,8 @@ export const WbTest = z.object({
   unexplained: z.int(),
   explanation: z.string().nullable(),
   amount: money(),
-  people: z.array(z.object({ person_id: z.string(), name: z.string() })),
+  /** `keyed`: only keyed or approved someone else's flagged entry; it is never that person's red flag. */
+  people: z.array(z.object({ person_id: z.string(), name: z.string(), role: z.enum(["actor", "keyed"]).optional() })),
   status: WbTestStatus,
   decided: WbDecided.nullable(),
   notes: z.array(z.object({ text: z.string(), by: z.string(), at: timestamp() })),
@@ -273,14 +275,33 @@ export const WbCaseCard = z.object({
   decided: WbDecided.nullable(),
 });
 
-/** Open red flags per person: tests with unexplained lines the auditor has not dismissed, by title. */
-export function flagsByPerson(tests: readonly WbTest[]): Map<string, string[]> {
-  const m = new Map<string, string[]>();
-  for (const t of tests)
-    if (t.unexplained > 0 && t.status !== "dismissed")
-      for (const p of t.people) m.set(p.person_id, [...new Set([...(m.get(p.person_id) ?? []), t.title])]);
+/** One criterion a person trips (its short tag) and the red flags behind it (test titles). */
+export type PersonFlag = { criterion: string; tag: string; counts: boolean; titles: string[] };
+
+/**
+ * Open red flags per person, one per criterion: tests with unexplained lines the auditor has not dismissed, on the
+ * people who acted. Whoever only keyed or approved someone else's entry is not flagged by it.
+ */
+export function flagsByPerson(tests: readonly WbTest[]): Map<string, PersonFlag[]> {
+  const m = new Map<string, PersonFlag[]>();
+  for (const t of tests) {
+    if (t.unexplained === 0 || t.status === "dismissed") continue;
+    const c = criterionOf(t);
+    for (const p of t.people) {
+      if (p.role === "keyed") continue;
+      const flags = m.get(p.person_id) ?? [];
+      const same = flags.find((f) => f.criterion === c.id);
+      if (!same) flags.push({ criterion: c.id, tag: c.tag, counts: c.counts, titles: [t.title] });
+      else if (!same.titles.includes(t.title)) same.titles.push(t.title);
+      m.set(p.person_id, flags);
+    }
+  }
   return m;
 }
+
+/** How many independent warning signs a person has: context criteria are shown, never counted. */
+export const countedFlags = (flags: readonly PersonFlag[] | undefined): number =>
+  (flags ?? []).filter((f) => f.counts).length;
 
 /**
  * A person counts as detected when the evidence points at them, not just one rule: two or more independent red
@@ -304,9 +325,9 @@ export function orderedCases(cards: readonly WbCaseCard[]): WbCaseCard[] {
   return [...cards].sort((a, b) => STATE_ORDER[a.state] - STATE_ORDER[b.state] || Number(b.amount) - Number(a.amount));
 }
 
-/** The Detected page in its order: most red flags first, then money at stake. */
-export function detectedCases(cards: readonly WbCaseCard[], flags: Map<string, string[]>): WbCaseCard[] {
-  const count = (c: WbCaseCard) => (flags.get(c.person_id) ?? []).length;
+/** The Detected page in its order: most independent warning signs first, then money at stake. */
+export function detectedCases(cards: readonly WbCaseCard[], flags: Map<string, PersonFlag[]>): WbCaseCard[] {
+  const count = (c: WbCaseCard) => countedFlags(flags.get(c.person_id));
   return orderedCases(cards)
     .filter((c) => isDetected(c, count(c)))
     .sort((a, b) => count(b) - count(a) || Number(b.amount) - Number(a.amount));

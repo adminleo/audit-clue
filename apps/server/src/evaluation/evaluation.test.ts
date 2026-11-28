@@ -56,6 +56,7 @@ const input = (team: TeamResults, over: Partial<EvalInput> = {}): EvalInput => (
     flagTest("Keyed late", ["p-5"]),
   ],
   explained: new Map([["p-3", [{ test: "Over limit", reason: "covered by a delegation" }]]]),
+  schemes: [],
   cloud: null,
   ...over,
 });
@@ -126,5 +127,21 @@ describe("evaluate", () => {
   test("a name outside the staff records is reported, not guessed", () => {
     const odd = evaluate(input({ results: { found: [{ name: "Zed Unknown" }], missed_count: 0 } }));
     expect(odd.culprits[0]).toMatchObject({ status: "unknown", person_id: null });
+  });
+
+  test("a culprit whose scheme is on the request plan, with no person named yet, is scheme_found", () => {
+    const schemes = [{ label: "Lumen Supplies Ltd", kind: "supplier", tag: "Paid twice", suspicion_score: 0.7 }];
+    const found = { name: "Fay Rossi", what: "Had Lumen Supplies Ltd invoices paid twice into her account." };
+    const s = evaluate(input({ results: { found: [found], missed_count: 0 } }, { schemes }));
+    expect(s.culprits[0]).toMatchObject({ person_id: "p-6", status: "scheme_found", rank: null });
+    expect(s.schemes).toEqual(schemes);
+  });
+
+  test("whoever only keyed flagged entries is not flagged by them, but stays on the red flags", () => {
+    const tests = [
+      flagTest("Keyed late", ["p-5"], { people: [{ person_id: "p-5", name: "Eli Park", role: "keyed" }] }),
+    ];
+    const k = evaluate(input(team, { tests }));
+    expect(k.culprits.find((c) => c.name === "Eli Park")).toMatchObject({ status: "keyed_only", flags: [] });
   });
 });

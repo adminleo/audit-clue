@@ -32,7 +32,7 @@ afterAll(() => db?.close());
 
 test("an unusual pay month makes a case; the top seller's plain January rules out commission", async () => {
   const file = await wb.caseFile("c-p-00001");
-  expect(file.card.reason).toBe("Account exec · Jan pay 12×");
+  expect(file.card.reason).toBe("Account exec · Pay spike · Jan pay 12×");
   expect(file.gain.finding).toBe("Paid $55,000 above their usual month");
   const commission = file.explanations.find((e) => e.question === "Annual commission?");
   expect(commission).toMatchObject({ status: "unlikely", reason: "top seller ($54,000) got none" });

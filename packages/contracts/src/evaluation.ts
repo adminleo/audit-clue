@@ -11,6 +11,8 @@ import { WbCaseState, WbStrength } from "./workbench.ts";
  * - `detected`: on the Detected page (`rank` is the position);
  * - `single_flag`: a case, but one warning sign only, so not on the Detected page;
  * - `cleared`: a case the auditor cleared or concluded as no fraud;
+ * - `scheme_found`: no case yet, but their scheme's supplier or payee is on the request plan, waiting for the
+ *   document that names who acted;
  * - `keyed_only`: on open red flags only as the person who keyed the entry, never a case;
  * - `dismissed`: flagged only by tests the auditor dismissed;
  * - `explained`: flagged, but every hit was explained away by a record;
@@ -21,6 +23,7 @@ export const EvalStatus = z.enum([
   "detected",
   "single_flag",
   "cleared",
+  "scheme_found",
   "keyed_only",
   "dismissed",
   "explained",
@@ -50,7 +53,7 @@ export const EvalCulprit = z.object({
   case_id: z.string().nullable(),
   strength: WbStrength.nullable(),
   state: WbCaseState.nullable(),
-  /** Open red flags on them, by test title. */
+  /** Open red flags on them, by criterion tag (packages/contracts/src/criteria.ts). */
   flags: z.array(z.string()),
   /** Tests that hit them but were explained away, with the record that explained it. */
   explained: z.array(z.object({ test: z.string(), reason: z.string() })),
@@ -66,6 +69,15 @@ export const EvalDetectedRow = z.object({
   reason: z.string(),
   flags: z.array(z.string()),
   culprit: z.boolean(),
+});
+
+/** A scheme found on a supplier, payee or employee record that no received document has tied to a person yet. */
+export const EvalScheme = z.object({
+  label: z.string(),
+  kind: z.string(),
+  /** Criterion tag of the red flag that found it. */
+  tag: z.string(),
+  suspicion_score: z.number(),
 });
 
 /** The figures one evaluation run is judged by (stored per run once runs are kept). */
@@ -100,6 +112,8 @@ export const Evaluation = z.object({
   detected: z.array(EvalDetectedRow),
   /** Cases not on the Detected page: one warning sign only, or cleared by the auditor. */
   other_cases: z.int(),
+  /** Schemes waiting for the document that names who acted (scheme-first leads without a person). */
+  schemes: z.array(EvalScheme),
   accusations: z.array(EvalAccusation),
   units: z.object({ metered: z.int(), transaction: z.int(), question_documents: z.int() }),
   /** Shared ClickHouse Cloud service (CLICKHOUSE_URL): null when not configured. */
@@ -119,6 +133,7 @@ export const Evaluation = z.object({
 export type EvalStatus = z.infer<typeof EvalStatus>;
 export type EvalAccusation = z.infer<typeof EvalAccusation>;
 export type EvalCulprit = z.infer<typeof EvalCulprit>;
+export type EvalScheme = z.infer<typeof EvalScheme>;
 export type EvalDetectedRow = z.infer<typeof EvalDetectedRow>;
 export type EvalScore = z.infer<typeof EvalScore>;
 export type Evaluation = z.infer<typeof Evaluation>;

@@ -13,6 +13,8 @@ const COVERED: Record<string, string> = {
   expense_near_limit: "expense_near_limit",
   self_approval: "self_approval",
   approval_over_limit: "over_limit",
+  // The journal-payee test weighs each payee against what is usual for its preparer; the raw wire list does not.
+  manual_wires: "payee_not_in_master",
 };
 
 /** Plain names for known detectors; any other id is turned into words ("ghost_employee" → "Ghost employee"). */

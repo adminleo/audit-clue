@@ -10,6 +10,7 @@ import {
   detectedCases,
   flagsByPerson,
   orderedCases,
+  type PersonFlag,
   type WbCaseCard,
   type WbCaseFile,
   WbCaseCard as WbCaseCardSchema,
@@ -62,14 +63,14 @@ function CaseRow({
   onOpen,
 }: {
   c: WbCaseCard;
-  /** The red flags that caught this person (plain titles). */
-  flags: string[];
+  /** The criteria that caught this person, one short tag each. */
+  flags: PersonFlag[];
   cursor: boolean;
   onOpen: () => void;
 }) {
   const fraud = c.state === "concluded" && c.conclusion === "fraud";
-  // The reason line already names one flag; the chips add the others, each once.
-  const shown = [...new Set(flags)].filter((f) => !c.reason.includes(f));
+  // The reason line already names the main finding; the chips add the other criteria, each once.
+  const shown = flags.filter((f) => !c.reason.includes(f.tag) && !f.titles.some((t) => c.reason.includes(t)));
   const ref = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (cursor) ref.current?.scrollIntoView({ block: "nearest" });
@@ -89,8 +90,12 @@ function CaseRow({
         {shown.length > 0 && (
           <span className="mt-1 flex flex-wrap gap-1">
             {shown.slice(0, 3).map((f) => (
-              <span key={f} className="rounded border border-line-2 bg-bg px-1.5 py-px text-[11px] text-ink-2">
-                {f}
+              <span
+                key={f.criterion}
+                title={f.counts ? f.titles.join(" · ") : `${f.titles.join(" · ")} (context: not counted)`}
+                className={`rounded border bg-bg px-1.5 py-px text-[11px] ${f.counts ? "border-line-2 text-ink-2" : "border-dashed border-line-2 text-muted"}`}
+              >
+                {f.tag}
               </span>
             ))}
             {shown.length > 3 && <span className="text-[11px] text-muted">+{shown.length - 3}</span>}

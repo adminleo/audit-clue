@@ -650,6 +650,7 @@ export * from "./workbench.ts";
 export * from "./evaluation.ts";
 export * from "./synthetic-evaluation.ts";
 export * from "./practice-results.ts";
+export * from "./criteria.ts";
 
 /** Schemas written to contracts/*.schema.json. */
 export const SCHEMAS = {
