@@ -41,6 +41,7 @@ Transitions belong to the planner (B). The detectors (A) only create `open` lead
 
 One fact read from one document, tied to one field.
 `evidence_id, dataset, lead_id|null, person_id|null, source ("pbc"|"zip"), document_id|null, zip_path|null, tx_id|null, field (e.g. "registry.owner", "invoice.payment_terms", "bank_account"), extracted_value, compared_to {source, value}|null, stance ("supports"|"refutes"|"neutral"), quote (verbatim text from the document, ≤500 chars), extractor ("rule"|"llm"|"human"), confidence (0..1), page|null`.
+Optional `bbox {l, t, r, b}|null`: where the quote sits on `page`, in PDF points with a top-left origin (set when the reader knew the layout, e.g. Docling), for the document viewer's highlight.
 Rule: an LLM-extracted item with `confidence < 0.7` cannot by itself move a lead to `proven`.
 
 ### Document (cache record) — `document.schema.json`
@@ -128,5 +129,6 @@ logs/{dataset}/pbc.jsonl, accusations.jsonl
   Admin only: `GET/POST /api/admin/users` (`UsersResponse` / new user `{email, name, role: admin|auditor|viewer, phone (E.164), password ≥ 12}`), `PATCH /api/admin/users/:user_id {active}`, `GET /api/admin/events` (`AuthEventsResponse`).
   Users live in `state/auth.sqlite` (bun:sqlite, scrypt hashes, hashed session tokens). `bun run user:bootstrap` creates the first admin; `bun run user:dev-admin` a local test admin.
 - **People**: `GET /api/people` → `PeopleResponse` (person_id, name, title, department) for labels.
-- **Graph**: `PersonCase.graph` is the aggregated ego graph (`graph/index.ts egoGraph`). `GraphNode` gains optional `title`, `focus`; `GraphEdge` gains optional `tx_ids` (sample of entries behind an aggregated edge), `zip_path`, `count`, `amount`, `detail`, `stance` (`refutes` = exculpating, e.g. a declared interest). All optional: existing producers and consumers stay valid.
+- **Graph**: `PersonCase.graph` is the person's neighbourhood in the stored graph. `GraphNode` gains optional `title`, `focus`; `GraphEdge` gains optional `tx_ids` (sample of entries behind an aggregated edge), `zip_path`, `count`, `amount`, `detail`, `stance` (`refutes` = exculpating, e.g. a declared interest). All optional: existing producers and consumers stay valid.
+- **Evidence graph v1** (`apps/server/src/graph/`): `GraphEdge` gains optional `document_id`, `quote` (verbatim, ≤ 500 chars) and `origin` (`ledger|records|document|human`); `GraphNode.type` gains `registry`. Served from the stored graph by `/api/graph/person/:id`, `/node/:id`, `/path?from&to`, `/shared`, `/clusters`; writers use `addEdges()` (graph README).
 - **Detectors v0**: `bun run detect` writes `state/{dataset}/leads.json` (expense claims near the second-approval limit, self-approval outside delegations, approvals above the role limit), each signal with a peer base rate by job title.

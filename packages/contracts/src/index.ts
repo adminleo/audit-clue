@@ -94,6 +94,9 @@ export const Lead = z.object({
 
 export const ComparedTo = z.object({ source: z.string(), value: z.string() });
 
+/** Where a quote sits on its page: PDF points, origin top-left (as a viewer draws the highlight). */
+export const Bbox = z.object({ l: z.number(), t: z.number(), r: z.number(), b: z.number() });
+
 export const EvidenceItem = z.object({
   evidence_id: z.string(),
   dataset: Dataset,
@@ -111,6 +114,8 @@ export const EvidenceItem = z.object({
   extractor: z.enum(["rule", "llm", "human"]),
   confidence: unit(),
   page: z.int().nullable().default(null),
+  /** Quote position on `page`, when the reader knew the layout (Docling). */
+  bbox: Bbox.nullable().optional(),
 });
 
 export const Document = z.object({
@@ -232,9 +237,12 @@ export const LedgerEntry = z.object({
   document_ids: z.array(z.string()),
 });
 
+/** Where a graph edge comes from: aggregated ledger entries, a records-zip file, a PBC document, or a person. */
+export const GraphOrigin = z.enum(["ledger", "records", "document", "human"]);
 export const GraphNode = z.object({
   id: z.string(),
-  type: z.enum(["person", "supplier", "customer", "entry", "document", "bank_account", "address"]),
+  /** `registry` = company registry no. (`REG-…`). */
+  type: z.enum(["person", "supplier", "customer", "entry", "document", "bank_account", "address", "registry"]),
   label: z.string(),
   /** Job title for people. */
   title: z.string().optional(),
@@ -256,6 +264,10 @@ export const GraphEdge = z.object({
   detail: z.string().optional(),
   /** `refutes` marks an exculpating link, e.g. a declared interest. */
   stance: Stance.optional(),
+  /** Edge read from a PBC document: its ID and the verbatim text (≤ 500 chars) that states the link. */
+  document_id: z.string().nullable().optional(),
+  quote: z.string().max(500).nullable().optional(),
+  origin: GraphOrigin.optional(),
 });
 export const Graph = z.object({ nodes: z.array(GraphNode), edges: z.array(GraphEdge) });
 
@@ -484,6 +496,7 @@ export type Person = z.infer<typeof Person>;
 export type Signal = z.infer<typeof Signal>;
 export type Lead = z.infer<typeof Lead>;
 export type EvidenceItem = z.infer<typeof EvidenceItem>;
+export type Bbox = z.infer<typeof Bbox>;
 export type Document = z.infer<typeof Document>;
 export type Unavailable = z.infer<typeof Unavailable>;
 export type PbcLogEntry = z.infer<typeof PbcLogEntry>;
@@ -496,6 +509,7 @@ export type AuthEvent = z.infer<typeof AuthEvent>;
 export type PersonSummary = z.infer<typeof PersonSummary>;
 export type LedgerEntry = z.infer<typeof LedgerEntry>;
 export type Graph = z.infer<typeof Graph>;
+export type GraphOrigin = z.infer<typeof GraphOrigin>;
 export type GraphNode = z.infer<typeof GraphNode>;
 export type GraphEdge = z.infer<typeof GraphEdge>;
 export type PersonCase = z.infer<typeof PersonCase>;
