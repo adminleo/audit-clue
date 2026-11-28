@@ -21,6 +21,7 @@ import { api } from "../api.ts";
 import { useDecide, useWb, useWbCtx } from "./data.tsx";
 import { DrawerContent, useDrawer } from "./drawer.tsx";
 import { caseEvidencePack, download, StoryView } from "./guide.tsx";
+import { ScanButton } from "./scan.tsx";
 import { n, of, usd } from "./format.ts";
 import {
   Btn,
@@ -58,8 +59,21 @@ function ordered(cards: WbCaseCard[]) {
   );
 }
 
-function CaseRow({ c, cursor, onOpen }: { c: WbCaseCard; cursor: boolean; onOpen: () => void }) {
+function CaseRow({
+  c,
+  flags,
+  cursor,
+  onOpen,
+}: {
+  c: WbCaseCard;
+  /** The red flags that caught this person (plain titles). */
+  flags: string[];
+  cursor: boolean;
+  onOpen: () => void;
+}) {
   const fraud = c.state === "concluded" && c.conclusion === "fraud";
+  // The reason line already names one flag; the chips add the others, each once.
+  const shown = [...new Set(flags)].filter((f) => !c.reason.includes(f));
   const ref = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (cursor) ref.current?.scrollIntoView({ block: "nearest" });
@@ -75,13 +89,24 @@ function CaseRow({ c, cursor, onOpen }: { c: WbCaseCard; cursor: boolean; onOpen
     >
       <span className="min-w-0">
         <span className={`block truncate text-[15px] font-semibold ${fraud ? "text-fraud" : ""}`}>{c.name}</span>
-        <span className="block truncate text-[13px] text-ink-2 md:hidden">{c.reason}</span>
         <span className="block text-[12px] text-muted">
           {STATE_LABEL[c.state]}
           {c.decided ? "" : " · placed by the AI"}
         </span>
       </span>
-      <span className="hidden truncate text-[14px] text-ink-2 md:block">{c.reason}</span>
+      <span className="col-span-1 row-start-2 min-w-0 md:col-auto md:row-auto">
+        <span className="block truncate text-[14px] text-ink-2">{c.reason}</span>
+        {shown.length > 0 && (
+          <span className="mt-1 flex flex-wrap gap-1">
+            {shown.slice(0, 3).map((f) => (
+              <span key={f} className="rounded border border-line-2 bg-bg px-1.5 py-px text-[11px] text-ink-2">
+                {f}
+              </span>
+            ))}
+            {shown.length > 3 && <span className="text-[11px] text-muted">+{shown.length - 3}</span>}
+          </span>
+        )}
+      </span>
       <span className="flex flex-col items-end gap-1.5 md:contents">
         <span className="num whitespace-nowrap text-right text-[13px] text-ink-2">{usd(c.amount)}</span>
         <Dots strength={c.strength} />
@@ -98,7 +123,15 @@ function CasesOverview({ list }: { list: WbCaseCard[] }) {
   const navigate = useNavigate();
   const progress = useWb("/api/wb/progress", WbProgress);
   const tests = useWb("/api/wb/tests", Tests);
-  const flags = (tests.data ?? []).filter((t) => t.exceptions > 0).length;
+  const flags = (tests.data ?? []).filter((t) => t.unexplained > 0).length;
+  // Who each red flag caught: the chips on every row say which flags put the person here.
+  const flagsOf = useMemo(() => {
+    const m = new Map<string, string[]>();
+    for (const t of tests.data ?? [])
+      if (t.unexplained > 0 && t.status !== "dismissed")
+        for (const p of t.people) m.set(p.person_id, [...(m.get(p.person_id) ?? []), t.title]);
+    return m;
+  }, [tests.data]);
   const [cursor, setCursor] = useState(0);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -117,23 +150,24 @@ function CasesOverview({ list }: { list: WbCaseCard[] }) {
     <div className="mx-auto w-full max-w-5xl px-4 py-6 md:px-8 md:py-8">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Cases</h1>
+          <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Detected</h1>
           {p && (
             <p className="mt-1 text-[14px] text-muted">
-              From <span className="num text-ink-2">{n(p.ledger_lines)}</span> ledger lines and{" "}
-              <span className="num text-ink-2">{n(p.record_files)}</span> record files ·{" "}
-              <span className="num text-ink-2">{list.length}</span> cases, found by{" "}
+              <span className="num text-ink-2">{list.length}</span> people flagged by{" "}
               <Link
                 to="/app/tests"
                 className="text-ink-2 underline decoration-line-2 underline-offset-2 hover:decoration-ink"
               >
                 {flags} red flags
-              </Link>
+              </Link>{" "}
+              over <span className="num text-ink-2">{n(p.ledger_lines)}</span> ledger lines and{" "}
+              <span className="num text-ink-2">{n(p.record_files)}</span> record files. Each row says why.
             </p>
           )}
         </div>
         <div className="flex items-center gap-3">
           <span className="hidden text-[12px] text-faint md:inline">↑ ↓ move · Enter opens</span>
+          <ScanButton />
           <Btn size="sm" kind="primary" onClick={() => void navigate("/app/chat")}>
             Walk me through them
           </Btn>
@@ -155,6 +189,7 @@ function CasesOverview({ list }: { list: WbCaseCard[] }) {
                   <CaseRow
                     key={c.case_id}
                     c={c}
+                    flags={flagsOf.get(c.person_id) ?? []}
                     cursor={list[cursor]?.case_id === c.case_id}
                     onOpen={() => void navigate(`/app/cases/${c.case_id}`)}
                   />
@@ -642,11 +677,15 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
         aria-label="Breadcrumb"
         className="flex items-center gap-2 border-b border-line bg-panel px-4 py-2.5 text-[14px] md:gap-3 md:px-8"
       >
-        <Link to="/app/cases" className="text-[18px] leading-none text-muted hover:text-ink" aria-label="Back to cases">
+        <Link
+          to="/app/cases"
+          className="text-[18px] leading-none text-muted hover:text-ink"
+          aria-label="Back to Detected"
+        >
           ←
         </Link>
         <Link to="/app/cases" className="hidden text-muted hover:text-ink sm:inline">
-          Cases
+          Detected
         </Link>
         <span className="hidden text-faint sm:inline">/</span>
         <span className="min-w-0 truncate font-medium">{name}</span>

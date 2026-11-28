@@ -89,8 +89,8 @@ function Header({ progress, onJump }: { progress: WbProgress | undefined; onJump
         </span>
       </Link>
       <nav aria-label="Main" className="flex shrink-0">
-        <NavLink to="/app/cases" className={tab}>
-          Cases
+        <NavLink to="/app/cases" className={tab} title="Everyone the red flags caught, and why">
+          Detected
         </NavLink>
         <NavLink to="/app/tests" className={tab} title="The rules we ran over the whole ledger, and who they point at">
           Red flags
@@ -100,7 +100,10 @@ function Header({ progress, onJump }: { progress: WbProgress | undefined; onJump
         </NavLink>
       </nav>
       <div className="ml-auto flex items-center gap-2 md:gap-4">
-        <JumpButton onOpen={onJump} />
+        {/* Phones: the header has no room; ⌘K still opens it from a keyboard. */}
+        <span className="hidden sm:contents">
+          <JumpButton onOpen={onJump} />
+        </span>
         {config.data && (
           <span
             className={`whitespace-nowrap rounded px-2 py-0.5 text-[11px] font-bold tracking-[0.08em] ${final ? "bg-fraud text-white" : "hidden bg-bg text-ink-2 sm:inline"}`}

@@ -6,7 +6,7 @@
 import { type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { z } from "zod";
-import { WbCaseCard, WbCaseFile, WbProgress } from "@audit-clue/contracts";
+import { WbCaseCard, WbCaseFile, WbProgress, WbTest } from "@audit-clue/contracts";
 import { api } from "../api.ts";
 import { useLlmEnabled } from "../components/llm.ts";
 import { useWb } from "./data.tsx";
@@ -16,6 +16,7 @@ import { sourceOf, storySteps } from "./guide.tsx";
 import { Btn, Dots, SourceChip, STATE_LABEL, STRENGTH_LABEL, useWide, Working } from "./ui.tsx";
 
 const Cards = z.array(WbCaseCard);
+const Tests = z.array(WbTest);
 const ORDER: Record<string, number> = { investigating: 0, supported: 0, lead: 1, concluded: 2, cleared: 2 };
 const AskSource = z.union([
   z.object({ tx_id: z.string() }),
@@ -38,12 +39,15 @@ function CaseIntro({
   caseId,
   pos,
   total,
+  scope,
   onStory,
   onNext,
 }: {
   caseId: string;
   pos: number;
   total: number;
+  /** "for this red flag" in a red-flag walk. */
+  scope?: string;
   onStory: () => void;
   onNext: (() => void) | null;
 }) {
@@ -55,7 +59,7 @@ function CaseIntro({
   return (
     <div className="rounded-xl border border-line bg-panel p-4 md:p-5">
       <p className="num text-[12px] text-faint">
-        Case {pos} of {total}
+        {scope ? `Person ${pos} of ${total} ${scope}` : `Case ${pos} of ${total}`}
       </p>
       <div className="mt-1 flex items-start justify-between gap-4">
         <div>
@@ -116,6 +120,17 @@ export function ChatScreen() {
   const { open, stack, setDocked, close } = useDrawer();
   const wide = useWide();
   const cards = useWb("/api/wb/cases", Cards);
+  const tests = useWb("/api/wb/tests", Tests);
+  // Which red flags caught each person: the guide always says who is flagged and why.
+  const flagsOf = useMemo(() => {
+    const m = new Map<string, string[]>();
+    for (const t of tests.data ?? [])
+      if (t.unexplained > 0 && t.status !== "dismissed")
+        for (const p of t.people) m.set(p.person_id, [...(m.get(p.person_id) ?? []), t.title]);
+    return m;
+  }, [tests.data]);
+  /** When the walk follows one red flag (?flag=…), only its people, in case order. */
+  const [walk, setWalk] = useState<string[] | null>(null);
   const progress = useWb("/api/wb/progress", WbProgress);
   const list = useMemo(
     () =>
@@ -135,6 +150,37 @@ export function ChatScreen() {
   const add = (m: NewMsg) => setMsgs((xs) => [...xs, { ...m, id: xs.length + 1 }]);
 
   // Opened from a case page (?case=…): start the walk there.
+  // Opened from a red flag (Investigate / Explain in Chat): explain the flag, then walk its people.
+  const fromFlag = params.get("flag");
+  const flag = tests.data?.find((t) => t.test_id === fromFlag);
+  if (fromFlag && flag && list.length && started !== `flag:${fromFlag}`) {
+    const ids = new Set(flag.people.map((p) => p.person_id));
+    const people = list.filter((c) => ids.has(c.person_id)).map((c) => c.case_id);
+    setStarted(`flag:${fromFlag}`);
+    setWalk(people);
+    setCurrent(people[0] ?? null);
+    add({
+      kind: "guide",
+      body: (
+        <div>
+          <p>
+            <span className="font-semibold">Red flag: {flag.title}.</span> It ran over{" "}
+            <span className="num">{n(flag.population.total)}</span> {flag.population.unit} and{" "}
+            <span className="num">{n(flag.unexplained)}</span> lines have no innocent reason in the data
+            {flag.explained
+              ? ` (${n(flag.explained)} more are explained${flag.explanation ? `: ${flag.explanation}` : ""})`
+              : ""}
+            .
+          </p>
+          <p className="mt-2 text-ink-2">
+            It points at {people.length === 1 ? "one person" : `${people.length} people`}:{" "}
+            {flag.people.map((p) => p.name).join(", ")}. I take them one by one; their proof opens beside the chat.
+          </p>
+        </div>
+      ),
+    });
+    if (people[0]) add({ kind: "case", caseId: people[0] });
+  }
   const fromCase = params.get("case");
   if (fromCase && list.length && started !== fromCase) {
     setStarted(fromCase);
@@ -166,6 +212,11 @@ export function ChatScreen() {
     add({ kind: "case", caseId: id });
   };
   const nextOf = (id: string) => {
+    if (walk) {
+      const i = walk.indexOf(id);
+      const nx = i >= 0 ? walk[i + 1] : undefined;
+      return nx ? list.find((c) => c.case_id === nx) : undefined;
+    }
     const i = list.findIndex((c) => c.case_id === id);
     return i >= 0 ? list[i + 1] : undefined;
   };
@@ -276,7 +327,7 @@ export function ChatScreen() {
           <div className="mx-auto flex max-w-[760px] flex-col gap-5 px-4 py-6 md:px-6 md:py-8">
             <div className="text-[15px] leading-relaxed text-ink">
               <p>
-                I weighed the free data into <span className="font-semibold">{list.length} cases</span>:{" "}
+                The red flags caught <span className="font-semibold">{list.length} people</span>:{" "}
                 {count(["investigating", "supported"])} under investigation, {count(["lead"])} leads,{" "}
                 {count(["concluded", "cleared"])} concluded or cleared.
                 {p && (
@@ -287,14 +338,36 @@ export function ChatScreen() {
                   </>
                 )}
               </p>
-              <p className="mt-2 text-ink-2">
-                They come from the{" "}
-                <Link to="/app/tests" className="underline decoration-line-2 underline-offset-2">
-                  red flags
-                </Link>{" "}
-                we ran over the whole ledger. I walk you through them, strongest first. Each case shows its proof next
-                to the chat; you decide on the case page.
-              </p>
+              {!fromFlag && (
+                <p className="mt-2 text-ink-2">
+                  Each comes from a{" "}
+                  <Link to="/app/tests" className="underline decoration-line-2 underline-offset-2">
+                    red flag
+                  </Link>{" "}
+                  we ran over the whole ledger. The five most pressing, and why; pick one, or I walk you through them
+                  strongest first. Each case shows its proof next to the chat; you decide on the case page.
+                </p>
+              )}
+              {!current && (
+                <ul className="mt-3 divide-y divide-line rounded-xl border border-line bg-panel">
+                  {list.slice(0, 5).map((c) => (
+                    <li key={c.case_id}>
+                      <button
+                        type="button"
+                        onClick={() => showCase(c.case_id)}
+                        className="w-full px-4 py-2.5 text-left hover:bg-bg"
+                      >
+                        <span className="font-medium">{c.name}</span> <span className="text-ink-2">· {c.reason}</span>
+                        {(flagsOf.get(c.person_id) ?? []).length > 0 && (
+                          <span className="mt-0.5 block text-[12px] text-muted">
+                            Flagged by {(flagsOf.get(c.person_id) ?? []).join(" · ")}
+                          </span>
+                        )}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
               {first && !current && (
                 <div className="mt-3 flex flex-wrap gap-2">
                   <Btn size="sm" kind="primary" onClick={() => showCase(first.case_id)}>
@@ -318,14 +391,16 @@ export function ChatScreen() {
                   </p>
                 );
               if (m.kind === "case") {
-                const i = list.findIndex((c) => c.case_id === m.caseId);
+                // In a red-flag walk the count is within that flag's people.
+                const i = walk ? walk.indexOf(m.caseId) : list.findIndex((c) => c.case_id === m.caseId);
                 const nx = nextOf(m.caseId);
                 return (
                   <CaseIntro
                     key={m.id}
                     caseId={m.caseId}
                     pos={i + 1}
-                    total={list.length}
+                    total={walk ? walk.length : list.length}
+                    scope={walk ? "for this red flag" : undefined}
                     onStory={() => void story(m.caseId)}
                     onNext={nx ? () => showCase(nx.case_id) : null}
                   />

@@ -1,0 +1,89 @@
+/**
+ * Every detector's findings as red flags. Detectors (`apps/server/src/detectors`, whoever wrote them) write their
+ * leads to state/{dataset}/leads.json; each detector becomes one red flag here, each lead's entries its hits, the
+ * lead's person the actor. Detectors the workbench already runs as its own test are left out, so nothing shows
+ * twice. A new detector shows up on the next scan without touching the workbench.
+ */
+import type { Lead } from "@audit-clue/contracts";
+import type { Facts } from "./facts.ts";
+import type { Hit, TestRun } from "./tests.ts";
+
+/** Detector ids the workbench covers with its own test (same rule, same people). */
+const COVERED: Record<string, string> = {
+  expense_near_limit: "expense_near_limit",
+  self_approval: "self_approval",
+  approval_over_limit: "over_limit",
+};
+
+/** Plain names for known detectors; any other id is turned into words ("ghost_employee" → "Ghost employee"). */
+const TITLES: Record<string, string> = {
+  year_end_credit: "Sales reversed right after the year-end close",
+  duplicate_net_payment: "The same invoice paid twice",
+  duplicate_invoice: "The same supplier billed the same amount twice",
+  ghost_employee: "Someone on payroll who never worked here",
+  forged_approval: "Approvals recorded in someone else's name",
+  three_way_match_bypass: "Goods paid without order, delivery and invoice matching",
+  revenue_cutoff: "Sales booked before the goods shipped",
+};
+const words = (id: string) => {
+  const s = id
+    .replace(/^v\d+[_-]/, "")
+    .replace(/[_-]+/g, " ")
+    .trim();
+  return s.charAt(0).toUpperCase() + s.slice(1);
+};
+export const detectorTitle = (id: string) => TITLES[id] ?? words(id);
+
+const TX_SQL = (ids: string[]) =>
+  `SELECT tx_id AS tx, toString(min(posting_date)) AS day, toUInt32(count()) AS lines,
+     sum(toFloat64(ifNull(debit, 0))) AS amt, any(memo) AS memo
+   FROM ledger WHERE tx_id IN (${ids.map((t) => `'${t.replace(/'/g, "")}'`).join(",")}) GROUP BY tx_id`;
+
+export async function detectorRuns(f: Facts, leads: Lead[]): Promise<TestRun[]> {
+  const byDetector = new Map<string, { lead: Lead; summary: string; tx_ids: string[] }[]>();
+  for (const lead of leads)
+    for (const s of lead.signals) {
+      if (COVERED[s.detector_id]) continue;
+      byDetector.set(s.detector_id, [
+        ...(byDetector.get(s.detector_id) ?? []),
+        { lead, summary: s.summary, tx_ids: s.tx_ids },
+      ]);
+    }
+  const allTx = [...new Set([...byDetector.values()].flat().flatMap((x) => x.tx_ids))];
+  const tx = new Map(
+    allTx.length
+      ? (await f.db.rows<{ tx: string; day: string; lines: number; amt: number; memo: string }>(TX_SQL(allTx))).map(
+          (r) => [r.tx, r],
+        )
+      : [],
+  );
+  return [...byDetector.entries()].map(([id, found]) => {
+    const hits: Hit[] = found.flatMap(({ lead, summary, tx_ids }) =>
+      (tx_ids.length ? tx_ids : [lead.lead_id]).map((t) => {
+        const r = tx.get(t);
+        return {
+          key: `${lead.lead_id}:${t}`,
+          tx_ids: r ? [t] : [],
+          lines: r?.lines ?? 0,
+          day: r?.day ?? "",
+          amount: r?.amt ?? 0,
+          actors: [lead.person_id],
+          keyed: [],
+          explained: lead.status === "cleared" ? "cleared by the detector" : null,
+          detail: summary,
+          meta: { lead_id: lead.lead_id, detector: id },
+        };
+      }),
+    );
+    return {
+      test_id: `det_${id}`,
+      rule_id: `detector:${id}`,
+      title: detectorTitle(id),
+      population: f.ledgerLines,
+      unit: "ledger lines",
+      hits: hits.sort((a, b) => b.amount - a.amount),
+      rule: `Detector “${id}” (apps/server/src/detectors). ${found[0]?.lead.hypothesis ?? ""}`.trim(),
+      query: `state/${f.dataset}/leads.json · detector_id = '${id}' · ${found.length} finding${found.length === 1 ? "" : "s"}`,
+    };
+  });
+}
