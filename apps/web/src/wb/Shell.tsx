@@ -9,7 +9,7 @@ import { ConfigResponse, WbProgress } from "@audit-clue/contracts";
 import { Avatar } from "../components/Avatar.tsx";
 import { Mark } from "../components/Brand.tsx";
 import { PreviewRevision } from "../components/PreviewRevision.tsx";
-import { popIn, TabIndicator } from "../motion.tsx";
+import { MOVE, popIn, TabIndicator } from "../motion.tsx";
 import { RequireSession, useSession } from "../session.tsx";
 import { Toaster, useLoading, useWb, WbDataProvider } from "./data.tsx";
 import { DrawerProvider, FloatingDrawer } from "./drawer.tsx";
@@ -87,12 +87,20 @@ function Header({ progress }: { progress: WbProgress | undefined }) {
   const synthetic =
     location.pathname.replace(/\/$/, "") === "/app/cases" && !!new URLSearchParams(location.search).get("example");
   const final = config.data?.dataset === "final";
+  // A case page is one card 12px in from the window; the pill sits 12px inside its top edge.
+  const inCard = /^\/app\/cases\/[^/]+$/.test(location.pathname);
   return (
     // No strip of its own: the pill floats over the page, which scrolls underneath it.
-    <header className="pointer-events-none absolute inset-x-0 top-0 z-30 flex justify-center px-3 pt-3">
-      <nav
+    <header
+      className={`pointer-events-none absolute inset-x-0 top-0 z-30 flex justify-center px-3 ${inCard ? "pt-6" : "pt-3"}`}
+    >
+      {/* The pill glides the 12px between a case card and the other pages, and its shadow fades with it. */}
+      <motion.nav
+        layout="position"
+        transition={MOVE}
         aria-label="Main"
-        className="pointer-events-auto flex max-w-full items-center gap-1 rounded-full border border-line bg-panel p-1.5 shadow-[0_10px_30px_-12px_rgba(14,15,17,0.22)]"
+        // Inside the white case card the pill lies flat (border only); over the grey pages it floats with a shadow.
+        className={`pointer-events-auto flex max-w-full items-center gap-1 rounded-full border border-line bg-panel p-1.5 transition-shadow duration-200 ${inCard ? "" : "shadow-[0_10px_30px_-12px_rgba(14,15,17,0.22)]"}`}
       >
         <Link
           to="/app/cases"
@@ -127,7 +135,7 @@ function Header({ progress }: { progress: WbProgress | undefined }) {
         )}
         <PreviewRevision />
         <UserMenu />
-      </nav>
+      </motion.nav>
     </header>
   );
 }
@@ -146,7 +154,8 @@ function Frame() {
       {loading && <div aria-hidden className="wb-loading absolute inset-x-0 top-0 z-40 h-[2px]" />}
       <motion.main
         layoutScroll
-        className="flex min-h-0 flex-1 flex-col overflow-x-auto overflow-y-auto pt-[68px]"
+        // The pill's band: 12px above it (header pt-3), the 50px pill, 12px below it.
+        className="flex min-h-0 flex-1 flex-col overflow-x-auto overflow-y-auto pt-[74px]"
         aria-busy={loading}
       >
         <div key={pageKey(pathname)} className="flex min-h-0 flex-1 flex-col">
