@@ -9,11 +9,8 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig } from "../config.ts";
 import type { Db } from "../db.ts";
-import { computePairPMI, type WorkflowPair } from "../graph/analytics.ts";
-import { runPeerAnomalyDetection } from "./anomaly.ts";
 import { coversEntry, readControls, type Delegation, type EntryControl } from "./controls.ts";
 import { reconciliationLeads } from "./reconciliation.ts";
-import { type DetectorV1Switches, findingsToLeads, loadFreeRecordsFromDb, runDetectorsV1OnFree } from "./v1.ts";
 
 const NEAR_BAND = 0.9; // "just below" = within 10 % under a limit
 
@@ -248,126 +245,15 @@ async function approvalOverLimit(ctx: Ctx): Promise<Lead[]> {
 
 export const DETECTORS = [expenseNearLimit, selfApproval, approvalOverLimit];
 
-/** Independent switches for every detection layer wired into `runDetectors` (omitted flags default to `true`). */
-export type DetectorStackSwitches = {
-  v0?: boolean;
-  reconciliation?: boolean;
-  v1?: boolean;
-  v1Sub?: DetectorV1Switches;
-  peerAnomaly?: boolean;
-  graphPmi?: boolean;
-};
-
 export async function runDetectors(
   ds: Dataset,
   db: Db,
   recordsDir = join(loadConfig(ds).dataDir, "records"),
-  switches: DetectorStackSwitches = {},
 ): Promise<Lead[]> {
   if (!(await db.hasTable("persons"))) return [];
   const ctx = await context(ds, db, recordsDir);
-  const leads: Lead[] = [];
-
-  if (switches.v0 !== false) {
-    leads.push(...(await Promise.all(DETECTORS.map((d) => d(ctx)))).flat());
-  }
-  if (switches.reconciliation !== false) {
-    const employees = new Map([...ctx.people].map(([id, person]) => [person.employee_no, id]));
-    leads.push(...(await reconciliationLeads(ds, db, ctx.controls.closes, employees)));
-  }
-
-  // Components 1–3 on the same single-pass FreeRecords load (all strictly free data, 0 units).
-  if (switches.v1 !== false || switches.peerAnomaly !== false || switches.graphPmi !== false) {
-    const fyEnd = ctx.controls.closes[0]?.day;
-    const free = await loadFreeRecordsFromDb(ds, db, { recordsDir, fiscalYearEnd: fyEnd });
-    if (free) {
-      if (switches.v1 !== false) {
-        const v1Results = runDetectorsV1OnFree(free, { switches: switches.v1Sub, fiscalYearEnd: fyEnd });
-        leads.push(...findingsToLeads(ds, v1Results));
-      }
-      if (switches.peerAnomaly !== false && free.staff.length >= 6) {
-        const anom = runPeerAnomalyDetection(free, { seed: 42, entityTypes: ["person"] });
-        for (const row of anom.flaggedRows.filter((r) => r.ensembleP <= 0.05 && r.sampleTxIds.length > 0).slice(0, 5)) {
-          const score = round(clamp((1 - row.ensembleP) * 0.85));
-          leads.push(
-            Lead.parse({
-              lead_id: `anom-person-${row.entityId}`,
-              dataset: ds,
-              person_id: row.entityId,
-              pattern_id: "PX",
-              hypothesis: `Statistical peer outlier across ledger activity (conformal p=${row.ensembleP}, BH q=${row.ensembleBhQ}).`,
-              signals: [
-                {
-                  detector_id: "peer_anomaly",
-                  pattern_id: "PX",
-                  summary: `Peer anomaly: conformal p=${row.ensembleP}, BH q=${row.ensembleBhQ}, cal=${row.calibrationSize} (${row.peerGroup})`,
-                  tx_ids: row.sampleTxIds.slice(0, 3),
-                  zip_paths: [],
-                  weight: score,
-                  base_rate: round(clamp(row.ensembleP)),
-                },
-              ],
-              suspicion_score: score,
-              candidate_tx: row.sampleTxIds.slice(0, 2).map((tx_id) => ({
-                tx_id,
-                reason: "Verify supporting documents for this peer-group statistical outlier.",
-                expected_value: score,
-              })),
-            }),
-          );
-        }
-      }
-      if (switches.graphPmi !== false && leads.length > 0) {
-        const riskyTx = new Set(leads.flatMap((l) => l.signals.flatMap((s) => s.tx_ids)));
-        const pairs: WorkflowPair[] = [];
-        const seenEntry = new Set<string>();
-        for (const l of free.ledger) {
-          if (seenEntry.has(l.entryNumber)) continue;
-          seenEntry.add(l.entryNumber);
-          if (l.preparerId && l.approverId && l.preparerId !== l.approverId) {
-            pairs.push({
-              leftId: l.preparerId,
-              rightId: l.approverId,
-              highRisk: riskyTx.has(l.entryNumber),
-              txId: l.entryNumber,
-            });
-          }
-        }
-        const pmiHits = computePairPMI(pairs, "preparer_approver", { minHighRiskCount: 2 }).filter((p) => p.pmi > 1.5);
-        for (const hit of pmiHits.slice(0, 3)) {
-          const score = round(clamp(0.5 + hit.pmi * 0.08));
-          leads.push(
-            Lead.parse({
-              lead_id: `pmi-${hit.leftId}-${hit.rightId}`,
-              dataset: ds,
-              person_id: hit.leftId,
-              pattern_id: "PX",
-              hypothesis: `Preparer ${hit.leftId} and approver ${hit.rightId} co-occur on high-risk entries far above baseline workflow (PMI=${hit.pmi}).`,
-              signals: [
-                {
-                  detector_id: "graph_pmi",
-                  pattern_id: "PX",
-                  summary: `High-risk pair with ${hit.rightId}: PMI=${hit.pmi}, lift=${hit.lift}× (${hit.highRiskCount} risky vs ${hit.normalCount} normal)`,
-                  tx_ids: hit.sampleTxIds.slice(0, 3),
-                  zip_paths: [],
-                  weight: score,
-                  base_rate: 0.05,
-                },
-              ],
-              suspicion_score: score,
-              candidate_tx: hit.sampleTxIds.slice(0, 2).map((tx_id) => ({
-                tx_id,
-                reason: `Check correspondence and approvals between ${hit.leftId} and ${hit.rightId} on this entry.`,
-                expected_value: score,
-              })),
-            }),
-          );
-        }
-      }
-    }
-  }
-
-  const dedup = new Map<string, Lead>();
-  for (const l of leads) if (!dedup.has(l.lead_id)) dedup.set(l.lead_id, l);
-  return [...dedup.values()].sort((a, b) => b.suspicion_score - a.suspicion_score);
+  const leads = (await Promise.all(DETECTORS.map((d) => d(ctx)))).flat();
+  const employees = new Map([...ctx.people].map(([id, person]) => [person.employee_no, id]));
+  leads.push(...(await reconciliationLeads(ds, db, ctx.controls.closes, employees)));
+  return leads.sort((a, b) => b.suspicion_score - a.suspicion_score);
 }

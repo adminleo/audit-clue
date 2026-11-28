@@ -113,6 +113,24 @@ function Header({ progress, onJump }: { progress: WbProgress | undefined; onJump
           </span>
         )}
         {progress && (
+          // Efficiency, as judged: requests used per person proven (last proof check "proven"). Desktop only.
+          <span
+            className="hidden whitespace-nowrap text-[13px] text-ink-2 lg:inline"
+            title="Requests used ÷ people whose accusation the proof check calls proven. Fewer is better."
+          >
+            {progress.proven_people ? (
+              <>
+                <span className="num font-semibold">
+                  {(progress.requests_used / progress.proven_people).toFixed(1).replace(/\.0$/, "")}
+                </span>{" "}
+                requests per proven person
+              </>
+            ) : (
+              "No one proven yet"
+            )}
+          </span>
+        )}
+        {progress && (
           <Link
             to="/app/requests"
             className="whitespace-nowrap rounded-full border border-accent px-2 py-0.5 text-[13px] font-medium text-accent sm:px-3"

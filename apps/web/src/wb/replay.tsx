@@ -9,6 +9,7 @@ import { Link } from "react-router";
 import { z } from "zod";
 import { WbCaseFile, WbProgress, type WbSourceRef, WbSourceView, WbTest } from "@audit-clue/contracts";
 import { useWb } from "./data.tsx";
+import { RelatedReviews } from "../pages/ExpenseReviews.tsx";
 import { useDrawer } from "./drawer.tsx";
 import { n, usd } from "./format.ts";
 import { Btn, SourceChip, STATE_LABEL, STRENGTH_LABEL, Working } from "./ui.tsx";
@@ -23,6 +24,39 @@ const EXPLANATION: Record<string, { word: string; tone: Step["tone"] }> = {
   open: { word: "Still open", tone: "open" },
   explains: { word: "Explains it", tone: "clear" },
 };
+
+const VERDICT: Record<string, { word: string; tone: string }> = {
+  proven: { word: "Proven", tone: "text-checked" },
+  strong: { word: "Strong, not proven", tone: "text-[#b45309]" },
+  insufficient: { word: "Not enough yet", tone: "text-fraud" },
+};
+
+/**
+ * The proof check (#26) for this person's accusation drafts, with the way on to the draft and Freigeben. Only
+ * "proven" unlocks Freigeben.
+ */
+function ProofLine({ personId, proof }: { personId: string; proof: WbProgress["proof"] }) {
+  const mine = proof.filter((d) => d.person_id === personId);
+  if (!mine.length) return <p className="mt-2 text-[13px] text-muted">No accusation drafted for this person yet.</p>;
+  return (
+    <ul className="mt-2 space-y-1 text-[14px]">
+      {mine.map((d) => {
+        const v = d.verdict ? VERDICT[d.verdict] : null;
+        return (
+          <li key={d.draft_id}>
+            Proof check: <span className={`font-medium ${v?.tone ?? "text-muted"}`}>{v?.word ?? "not run yet"}</span> ·{" "}
+            <Link
+              to={`/app/report/accusations/${encodeURIComponent(d.draft_id)}`}
+              className="font-medium underline decoration-faint underline-offset-[3px]"
+            >
+              {d.verdict === "proven" ? "Review the accusation and Freigeben →" : "Check the accusation →"}
+            </Link>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
 export function AuditReplay({ caseId, onDecide }: { caseId: string; onDecide: () => void }) {
   const state = useWb(`/api/wb/cases/${caseId}`, WbCaseFile);
@@ -104,6 +138,8 @@ export function AuditReplay({ caseId, onDecide }: { caseId: string; onDecide: ()
           <p className="mt-1">
             Next: <span className="font-medium">{f.your_call.label}</span>. {f.your_call.consequence}
           </p>
+          <ProofLine personId={f.card.person_id} proof={p?.proof ?? []} />
+          <RelatedReviews personId={f.card.person_id} />
           <div className="mt-3">
             <Btn size="sm" kind="primary" onClick={onDecide}>
               Make the call

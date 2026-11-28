@@ -34,6 +34,8 @@ const TITLES: Record<string, string> = {
   capitalized_opex: "Operating spend or year-end journals capitalized to assets",
   stock_count_outliers: "Stock-count write-off outliers far above peer median",
   parent_line_splits: "Non-reversal journal entries split across parent lines",
+  payroll_peer_outlier: "Pay far above title peers or mid-year hire with no other footprint",
+  year_end_reclass: "Self-approved year-end journals reclassifying expenses to assets",
   peer_anomaly: "Peer-conditioned statistical outliers (Isolation Forest + Mahalanobis)",
   graph_pmi: "High-risk preparer–approver pairs far above routine workflow (PMI)",
   policy_sql: "Policy-to-SQL rule exceptions",

@@ -16,7 +16,7 @@ Demo path (target < 60 s): **Cases → a case (breadcrumbs) → its evidence bes
 
 ## Shell (every `/app` screen)
 
-- **Header:** engagement ("Anron Manufacturing · FY2025"), tabs **Detected · Chat**, ⌘K "Jump to…" (hidden on phones), the dataset badge (PRACTICE grey, **FINAL red**, "· dry run" when nothing is sent), the pill "N of 60 requests" (links to Requests), user menu (Intake, How it should work, Requests, Report and accusations, Evidence graph, Your account and passkeys, Admin dashboard, Log out). No stepper, no header search: questions go to Chat.
+- **Header:** engagement ("Anron Manufacturing · FY2025"), tabs **Detected · Chat**, ⌘K "Jump to…" (hidden on phones), the dataset badge (PRACTICE grey, **FINAL red**, "· dry run" when nothing is sent), on wide screens the efficiency figure "N requests per proven person" (requests used ÷ people whose accusation draft's last proof check is "proven"; "No one proven yet" before that), the pill "N of 60 requests" (links to Requests), user menu (Intake, How it should work, Requests, Report and accusations, Evidence graph, Your account and passkeys, Admin dashboard, Log out). No stepper, no header search: questions go to Chat.
 - **Evidence drawer:** every source chip and every clickable number opens it: the exact ledger rows or the document passage, highlighted, a small chart only where the shape is the story (pay over time, claims bunching under a limit), and a collapsed "How this was computed" (the rule + the query). Slides in from the right (≈200 ms), a third of the width; Esc closes it.
 - **Leaving a page closes its evidence**, so it never floats over the next screen. On Cases and Chat the evidence is docked as a column beside the content, never over it.
 - **Reads:** `GET /api/wb/progress`, `GET /api/config`, `GET /api/wb/source?id=`.
@@ -73,12 +73,12 @@ Demo path (target < 60 s): **Cases → a case (breadcrumbs) → its evidence bes
 
 ## (5) Requests — `/app/requests`, `/app/requests/sent/{key}`
 
-- **Shows:** ranked suggestions (purpose, the cases each settles, what each possible answer would mean); sent requests. Returned documents open side by side with their checks and ledger lines; checks tick in one by one, contradictions flagged; hovering a check marks its quote on the page.
+- **Shows:** ranked suggestions, each with its expected value "1 request · settles 2 cases" (highlighted, "several people at once", when it can settle two or more; the same badge is in both request dialogs) (purpose, the cases each settles, what each possible answer would mean); sent requests. Returned documents open side by side with their checks and ledger lines; checks tick in one by one, contradictions flagged; hovering a check marks its quote on the page.
 - **Actions:** Request (confirmation dialog with the count after this request), Skip (with reason). **Reads:** `GET /api/wb/requests`, `POST /api/wb/requests/{id}/send`, `GET /api/wb/requests/returned/{key}`.
 
 ## (6) Report — `/app/report`
 
-- **Shows:** table of cases: person, conclusion, severity, amount, evidence strength, requests used; rows link back to the case file. Below it, **Accusations to release** (`GET /api/drafts`): each draft opens at `/app/report/accusations/{draft_id}` with its entries and documents (drawer chips), reasoning, cleared neighbours and the release gate ("Freigeben" + phone step-up bound to that draft).
+- **Shows:** table of cases: person, conclusion, severity, amount, evidence strength, requests used; rows link back to the case file. Below it, **Accusations to release** (`GET /api/drafts`): each draft opens at `/app/report/accusations/{draft_id}` with its entries and documents (drawer chips), reasoning, cleared neighbours, the proof check (#26) and the release gate ("Freigeben" + phone step-up bound to that draft). **Freigeben is enabled only when the draft's last proof check says "proven"**; "strong" or "insufficient" shows it locked with the reason, and the server refuses the step-up with 409 too (a wrong accusation costs points). An override reason can still unlock copying the payload, never Freigeben. The case replay's last step shows each draft's proof check with "Check the accusation →" / "Review the accusation and Freigeben →", plus the person's expense reviews (#20); an expense review ends with "Next: the accusation and Freigeben →".
 - **Actions:** export the workpaper (HTML) and the decision log (CSV). **Reads:** `GET /api/wb/report`, `/api/wb/report/workpaper.html`, `/api/wb/report/decisions.csv`.
 
 ## PDFs

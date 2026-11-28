@@ -11,6 +11,8 @@ import { buildEvidence, type Directory, type EntryOwner } from "../evidence/buil
 import { readBundle } from "../evidence/index.ts";
 import { checkProof, type ProofVerdict } from "../evidence/proof.ts";
 import type { DocFacts } from "../evidence/types.ts";
+import { runPeerAnomalyDetection } from "../detectors/anomaly.ts";
+import { runDetectorsV1OnFree } from "../detectors/v1.ts";
 import { type CandidateLead, type Investigator, parsePolicyExpenseLimit, runBaselineV0Detectors } from "./runner.ts";
 import type { BenchmarkOracle, FreeRecords, InvestigatorResult, ProposedAccusation, RequestTrace } from "./types.ts";
 
@@ -383,6 +385,48 @@ export function detectorFamilies(
   return { byName, families: Object.values(byName), dressing: byName.dressing! };
 }
 
+/**
+ * Candidate leads from the shipped `bun run detect` pipeline (v0 controls, the 13 switchable v1 rules, the peer
+ * anomaly model), one family per detector. An entry that is a candidate for several people comes first in its lead
+ * and lifts the lead's score: one request can settle two cases.
+ */
+export function pipelineFamilies(free: FreeRecords): { families: CandidateLead[][]; dressing: CandidateLead[] } {
+  const byDetector = new Map<string, CandidateLead[]>();
+  const add = (k: string, l: CandidateLead) => byDetector.set(k, [...(byDetector.get(k) ?? []), l]);
+  for (const l of runBaselineV0Detectors(free)) add("v0", l);
+  for (const r of runDetectorsV1OnFree(free))
+    for (const f of r.findings)
+      add(f.detectorId, {
+        leadId: `v1-${f.detectorId}-${f.personId}-${f.txId}`,
+        personId: f.personId,
+        patternId: f.patternId,
+        score: f.weight * (1 - f.baseRate),
+        reason: `${f.reason} [settle: ${f.settlingDocument}]`,
+        candidateTxIds: [f.txId, ...(f.additionalTxIds ?? [])].slice(0, 3),
+      });
+  for (const row of runPeerAnomalyDetection(free, { seed: 42, entityTypes: ["person"] }).flaggedRows.slice(0, 8))
+    if (row.sampleTxIds.length)
+      add("peer_anomaly", {
+        leadId: `anom-${row.entityId}`,
+        personId: row.entityId,
+        patternId: "PX",
+        score: (1 - row.ensembleP) * 0.85,
+        reason: `Peer anomaly (p=${row.ensembleP}, q=${row.ensembleBhQ})`,
+        candidateTxIds: row.sampleTxIds.slice(0, 2),
+      });
+  const peopleOfTx = new Map<string, Set<string>>();
+  for (const l of [...byDetector.values()].flat())
+    for (const tx of l.candidateTxIds) peopleOfTx.set(tx, (peopleOfTx.get(tx) ?? new Set()).add(l.personId));
+  const shared = (tx: string) => (peopleOfTx.get(tx)?.size ?? 1) - 1;
+  const families = [...byDetector.values()].map((ls) =>
+    ls.map((l) => {
+      const txs = [...l.candidateTxIds].sort((a, b) => shared(b) - shared(a));
+      return { ...l, candidateTxIds: txs, score: Math.min(1, l.score * (1 + 0.25 * shared(txs[0]!))) };
+    }),
+  );
+  return { families, dressing: byDetector.get("year_end_reclass") ?? [] };
+}
+
 /** Leads of one family after another (best first in each), so one noisy detector cannot spend the whole budget. */
 export function planRequests(families: CandidateLead[][]): { txId: string; lead: CandidateLead }[] {
   const queues = families.map((f) => [...f].sort((a, b) => b.score - a.score));
@@ -402,14 +446,22 @@ export function planRequests(families: CandidateLead[][]): { txId: string; lead:
   return out;
 }
 
-export function makeInvestigator(gate: "proven" | "strong"): Investigator {
+/**
+ * `source: "families"` plans from this file's detector families; `"pipeline"` from the shipped detect pipeline,
+ * and then also stops requesting a person's entries once the proof check calls them proven.
+ */
+export function makeInvestigator(
+  gate: "proven" | "strong",
+  source: "families" | "pipeline" = "families",
+): Investigator {
   return {
-    name: `answer-key-v1 (${gate})`,
+    name: source === "pipeline" ? `detect-pipeline (${gate})` : `answer-key-v1 (${gate})`,
     async run(free: FreeRecords, oracle: BenchmarkOracle, budget: number): Promise<InvestigatorResult> {
       const all = entries(free);
       const personByEmp = new Map(free.staff.map((p) => [p.employeeNo, p.personId]));
       const windows = delegationWindows(free);
-      const { families, dressing } = detectorFamilies(free, all, windows);
+      const { families, dressing } =
+        source === "pipeline" ? pipelineFamilies(free) : detectorFamilies(free, all, windows);
       const directory: Directory = {
         persons: free.staff.map((p) => ({ person_id: p.personId, name: p.name, title: p.title })),
         suppliers: free.suppliers.map((s) => ({ supplier_id: s.supplierId, name: s.name })),
@@ -427,8 +479,21 @@ export function makeInvestigator(gate: "proven" | "strong"): Investigator {
       const txOfDoc = new Map<string, Set<string>>();
       const traces: RequestTrace[] = [];
       const proposedTxIds: string[] = [];
-      for (const { txId, lead } of planRequests(families)) {
+      const plan = planRequests(families);
+      /** People the documents so far prove; their remaining candidates are not worth a unit. */
+      const proved = new Set<string>();
+      const wanters = new Map<string, Set<string>>();
+      for (const l of families.flat())
+        for (const tx of l.candidateTxIds) wanters.set(tx, (wanters.get(tx) ?? new Set()).add(l.personId));
+      for (const { txId, lead } of plan) {
         if (oracle.unitsUsed() >= budget) break;
+        // Stop on a proven person unless someone not yet proven is also a candidate on this entry.
+        if (
+          source === "pipeline" &&
+          proved.has(lead.personId) &&
+          ![...(wanters.get(txId) ?? [])].some((p) => !proved.has(p))
+        )
+          continue;
         proposedTxIds.push(txId);
         const res = oracle.request(txId, lead.reason, lead.leadId);
         const { docs: read } = res.docs.length
@@ -449,6 +514,11 @@ export function makeInvestigator(gate: "proven" | "strong"): Investigator {
           refutingItems: single.evidence.filter((e) => e.stance === "refutes").length,
           graphEdges: single.edges.length,
         });
+        if (source === "pipeline" && read.length) {
+          const sofar = buildEvidence(docs, { dataset: "practice", directory, entryOwners });
+          for (const v of proveEveryone(sofar.evidence, sofar, docs, txOfDoc, all, windows))
+            if (v.verdict.verdict === "proven") proved.add(v.personId);
+        }
       }
 
       const built = buildEvidence(docs, { dataset: "practice", directory, entryOwners });
@@ -567,3 +637,4 @@ function proveEveryone(
 
 export const answerKeyV1Proven = makeInvestigator("proven");
 export const answerKeyV1Strong = makeInvestigator("strong");
+export const detectPipelineProven = makeInvestigator("proven", "pipeline");
