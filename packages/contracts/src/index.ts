@@ -651,6 +651,7 @@ export * from "./evaluation.ts";
 export * from "./synthetic-evaluation.ts";
 export * from "./practice-results.ts";
 export * from "./criteria.ts";
+export * from "./second-opinion.ts";
 
 /** Schemas written to contracts/*.schema.json. */
 export const SCHEMAS = {

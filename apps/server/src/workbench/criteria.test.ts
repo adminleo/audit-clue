@@ -15,6 +15,8 @@ import { PbcClient } from "../pbc/client.ts";
 import { inside } from "../safe-path.ts";
 import { Store } from "../store.ts";
 import { Workbench } from "./engine.ts";
+import type { Model } from "../llm/model.ts";
+import { secondOpinion } from "../llm/second_opinion.ts";
 
 const HEAD =
   "Entry number,Line,Line ID,Parent line ID,Posting date,Source,Document number,Memo,Account,Debit,Credit,Preparer,Approver,Status,Company,Company code,Preparer ID,Approver ID";
@@ -142,6 +144,7 @@ function writeCompany(dataDir: string) {
 }
 
 let db: Db;
+let wb: Workbench;
 let tests: WbTest[];
 const red = (id: string) => tests.find((t) => t.test_id === id)!;
 
@@ -150,7 +153,8 @@ beforeAll(async () => {
   writeCompany(cfg.dataDir);
   db = await openDb(cfg);
   await ingestLocalFiles(cfg, db);
-  tests = await new Workbench(cfg, db, new PbcClient(cfg), new Store(cfg)).tests();
+  wb = new Workbench(cfg, db, new PbcClient(cfg), new Store(cfg));
+  tests = await wb.tests();
 });
 
 afterAll(() => db?.close());
@@ -182,4 +186,66 @@ test("a pay month most of a job title shares is a company pay run, not a red fla
   expect(pay.exceptions).toBe(6); // three January bonuses
   expect(pay.unexplained).toBe(0);
   expect(pay.explanation).toContain("company pay run");
+});
+
+test("the evidence packet carries the job baseline, and the sources it builds open in the drawer", async () => {
+  const packet = await wb.packet("c-p-00001");
+  expect(packet.baseline.find((b) => b.test_id === "payee_not_in_master")).toMatchObject({
+    title: "General ledger accountant",
+    peers: 1,
+    peers_flagged: 1,
+    role: "actor",
+  });
+  expect(packet.sources.has("activity:p-00001")).toBe(true);
+  // Sources the case file already shows (an explanation's records folder) are its own; these are the packet's.
+  const built = [...packet.sources.keys()].filter((id) => /^(tx|hits|test|activity|person|rights):/.test(id));
+  expect(built.length).toBeGreaterThan(5);
+  for (const id of built) expect((await wb.source(id)).source_id).toBe(id);
+});
+
+test("a second opinion keeps only points with packet sources; free data alone never earns high confidence", async () => {
+  const answer =
+    (draft: object): Model =>
+    async () => ({
+      parts: [{ text: JSON.stringify(draft) }],
+      inputTokens: 0,
+      outputTokens: 0,
+    });
+  const base = {
+    deciding: "Four payments to one unlisted payee",
+    summary: "Leans knowing involvement",
+    would_change: "An engagement letter",
+    settle_suggestion_id: "s-not-on-the-plan",
+    settle_why: "It would show the work",
+  };
+  const opinion = await wb.askSecondOpinion("c-p-00001", (packet) =>
+    secondOpinion(
+      answer({
+        ...base,
+        knowing: [
+          { text: "Paid Quiet Counsel four times.", source_ids: ["hits:payee_not_in_master:p-00001"] },
+          { text: "An invented entry.", source_ids: ["tx:GJ-2099-0000001"] },
+        ],
+        doing_their_job: [],
+        verdict: "knowing",
+        confidence: "high",
+      }),
+      "fake",
+      packet,
+    ),
+  );
+  expect(opinion.knowing.map((p) => p.text)).toEqual(["Paid Quiet Counsel four times."]);
+  expect(opinion.dropped).toBe(1);
+  expect(opinion.confidence).toBe("medium");
+  expect(opinion.settle).toBeNull();
+  expect((await wb.secondOpinion("c-p-00001")).opinion).toMatchObject({ verdict: "knowing", stale: false });
+
+  const empty = await wb.askSecondOpinion("c-p-00001", (packet) =>
+    secondOpinion(
+      answer({ ...base, knowing: [], doing_their_job: [], verdict: "doing_their_job", confidence: "medium" }),
+      "fake",
+      packet,
+    ),
+  );
+  expect(empty).toMatchObject({ verdict: "undecided", confidence: "low" });
 });

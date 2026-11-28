@@ -33,6 +33,7 @@ import { ExpectedValue } from "./RequestsScreen.tsx";
 import { n, usd } from "./format.ts";
 import { CriterionTag, TagLegend } from "./tags.tsx";
 import { ScanButton } from "./scan.tsx";
+import { SecondOpinion } from "./opinion.tsx";
 import {
   Btn,
   ConfirmDialog,
@@ -752,6 +753,9 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
                 setTimeout(() => fileRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
               }}
             />
+            <div className="mt-10">
+              <SecondOpinion caseId={caseId} />
+            </div>
             {!wide && (
               <div className="mt-6 overflow-hidden rounded-xl border border-line">
                 <AskInChat caseId={caseId} />

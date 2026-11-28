@@ -470,6 +470,34 @@ function personView(a: Analysis, personId: string, id: string): WbSourceView {
   });
 }
 
+const ACTIVITY_SQL = `SELECT source, toUInt32(uniqExactIf(tx_id, preparer_id = {p:String})) AS prepared,
+  toUInt32(uniqExactIf(tx_id, approver_id = {p:String})) AS approved
+FROM ledger WHERE preparer_id = {p:String} OR approver_id = {p:String}
+GROUP BY source ORDER BY prepared + approved DESC, source`;
+
+export type Activity = { source: string; prepared: number; approved: number };
+
+/** Every entry a person prepared or approved, by ledger source: the work they do every day. */
+export function personActivity(a: Analysis, personId: string): Promise<Activity[]> {
+  return a.facts.db.rows<Activity>(ACTIVITY_SQL, { p: personId });
+}
+
+async function activityView(a: Analysis, personId: string, id: string): Promise<WbSourceView> {
+  const p = a.facts.people.get(personId);
+  if (!p) throw new SourceNotFound(`no person ${personId}`);
+  const by = await personActivity(a, personId);
+  return view({
+    source_id: id,
+    title: "Source · Ledger",
+    scope: `${p.name} · everyday work: entries prepared or approved`,
+    rows: rows(
+      [["Ledger source"], ["Prepared", true], ["Approved", true]],
+      by.map((r) => ({ cells: [r.source, n(r.prepared), n(r.approved)] })),
+    ),
+    computed: { rule: "Distinct entries the person prepared or approved, by ledger source.", query: ACTIVITY_SQL },
+  });
+}
+
 export async function resolveSource(a: Analysis, id: string): Promise<WbSourceView> {
   const [kind, ...rest] = id.split(":");
   const arg = rest.join(":");
@@ -525,6 +553,8 @@ export async function resolveSource(a: Analysis, id: string): Promise<WbSourceVi
     }
     case "person":
       return personView(a, arg, id);
+    case "activity":
+      return activityView(a, arg, id);
     case "query":
       if (arg === "rep-revenue") return repRevenue(a, id);
       if (rest[0] === "rep-shipments") return repShipments(a, rest[1]!, id);

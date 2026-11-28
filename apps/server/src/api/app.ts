@@ -33,6 +33,7 @@ import { AuthError, createAuth } from "../auth/routes.ts";
 import { AuthStore } from "../auth/store.ts";
 import { llmRoutes } from "../llm/routes.ts";
 import { loadLlmConfig } from "../llm/model.ts";
+import { opinionRunner } from "../llm/second_opinion.ts";
 import type { PreviewRuntime } from "../preview/runtime.ts";
 import { WbError, workbenchRoutes } from "../workbench/routes.ts";
 
@@ -426,8 +427,9 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
       { llm: loadLlmConfig(preview ? {} : Bun.env) },
     ),
 
-    // Auditor workbench (workbench/): steps, cases, requests, report; decisions carry the session user.
-    ...workbenchRoutes(context, auth.requireUser),
+    // Auditor workbench (workbench/): steps, cases, requests, report; decisions carry the session user. The second
+    // opinion on a case (Gemini, advisory) rides on these routes and is off without GEMINI_API_KEY.
+    ...workbenchRoutes(context, auth.requireUser, opinionRunner(loadLlmConfig(preview ? {} : Bun.env))),
 
     "/api/*": () => {
       throw new HttpError(404, "no such endpoint");
@@ -437,6 +439,8 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
   return Bun.serve({
     port,
     hostname: options.hostname ?? Bun.env.AUDIT_CLUE_HOST,
+    // Gemini answers (ask, second opinion) take 10-60 s; Bun's default 10 s idle timeout cut them off mid-call.
+    idleTimeout: 120,
     routes: mapHandlers(
       {
         // Liveness only (Docker HEALTHCHECK): no data, no login.
