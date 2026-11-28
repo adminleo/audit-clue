@@ -64,6 +64,8 @@ const BENEFIT: { field: RegExp; text?: RegExp; label: string }[] = [
   },
   { field: /\.bank_change$/, label: "bank details redirected" },
   { field: /\.(line|amount)$/, text: /overclaimed/i, label: "claimed more than the receipts" },
+  { field: /\.(owner|officer)$/, text: /^employee /i, label: "owns or manages the counterparty (undeclared)" },
+  { field: /\.bank_account$/, text: /also used by p-\d+/i, label: "shares an account with another employee's pay" },
 ];
 
 /** Reader findings that show a bypassed control or a false record. */
@@ -75,11 +77,23 @@ const CONCEALMENT: { field: RegExp; text?: RegExp; label: string }[] = [
   { field: /\.release_hold$/, label: "billing hold released without cover" },
   { field: /\.(keyed_address|holder_address)$/, text: /home address/i, label: "payee set up under another name" },
   { field: /\.first_payment$/, label: "payee account set up under another name" },
+  { field: /\.(line|amount)$/, text: /overclaimed/i, label: "claim above its receipt (false statement)" },
+  { field: /\.none$/, label: "no interest declared despite ownership" },
+  { field: /\.(owner|officer)$/, text: /^employee /i, label: "undeclared interest in the counterparty" },
+  { field: /\.accepted_by$/, label: "accepted their own order" },
+  { field: /\.onboarded_by$/, label: "onboarded their own company" },
+  { field: /\.self_handling$/, label: "says they handled it themselves" },
 ];
 
 function match(rules: typeof BENEFIT, items: EvidenceItem[]): Finding[] {
+  // "also used by <the same person>" is their own account in two records, not a link to someone else.
+  const other = (i: EvidenceItem) =>
+    !/also used by/i.test(i.compared_to?.value ?? "") ||
+    !(i.compared_to?.value ?? "").includes(i.person_id ?? "\u0000");
   return rules.flatMap((r) => {
-    const hit = items.filter((i) => r.field.test(i.field) && (!r.text || r.text.test(i.compared_to?.value ?? "")));
+    const hit = items.filter(
+      (i) => r.field.test(i.field) && (!r.text || r.text.test(i.compared_to?.value ?? "")) && other(i),
+    );
     return hit.length
       ? [{ why: `${r.label}: ${hit[0]!.compared_to?.value ?? hit[0]!.extracted_value}`, items: hit }]
       : [];
@@ -162,7 +176,16 @@ export function checkProof(draft: Draft, built: BuildResult, ctx: ProofContext):
   );
   if (!conceal.length) missing.push("a bypassed control or false record: change history, journal voucher, disclosures");
 
-  const supportingDocs = new Set([...benefit, ...conceal].flatMap((f) => f.items.map((i) => i.document_id)));
+  // A second record of the same account (holder, payee setup, statement) corroborates the benefit.
+  const accounts = new Set(
+    benefit.flatMap((b) => b.items.flatMap((i) => (i.extracted_value ?? "").match(/ACCT-\d+/g) ?? [])),
+  );
+  const corroborating = items.filter(
+    (i) => i.stance === "supports" && ((i.extracted_value ?? "").match(/ACCT-\d+/g) ?? []).some((a) => accounts.has(a)),
+  );
+  const supportingDocs = new Set(
+    [...benefit, ...conceal, { why: "", items: corroborating }].flatMap((f) => f.items.map((i) => i.document_id)),
+  );
   push(
     "independent_documents",
     supportingDocs.size >= 2,

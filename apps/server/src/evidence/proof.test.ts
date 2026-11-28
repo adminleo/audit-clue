@@ -121,3 +121,38 @@ test("bad citations make it insufficient; misquotes are reported; apostrophes ar
   expect(v.checks.find((c) => c.id === "citations")!.ok).toBe(false);
   expect(v.checks.find((c) => c.id === "quotes_verbatim")!.ok).toBe(false);
 });
+
+test("undeclared ownership of the counterparty and a pay account shared with another employee count", () => {
+  const owner = checkProof(
+    draft(["d1", "d2"]),
+    built(
+      item("d1", "registry.owner", "Ada", "supports", "employee p-00010 Ada Q. Testwell"),
+      item("d2", "supplier.none", "-", "supports", "p-00010 Ada Q. Testwell is a member of Acme"),
+    ),
+    ctx(["d1", "d2"], { "GJ-2025-0000500": "2025-02-03" }),
+  );
+  expect(owner.verdict).toBe("proven");
+
+  const ownAccount = checkProof(
+    draft(["d1"]),
+    built(item("d1", "personnel.bank_account", "ACCT-1", "supports", "ACCT-1 also used by p-00010")),
+    ctx(["d1"], { "GJ-2025-0000500": "2025-02-03" }),
+  );
+  expect(ownAccount.checks.find((c) => c.id === "benefit")!.ok).toBe(false);
+
+  const shared = checkProof(
+    draft(["d1", "d2"]),
+    built(
+      item("d1", "personnel.bank_account", "ACCT-1", "supports", "ACCT-1 also used by p-00059"),
+      item(
+        "d2",
+        "change_history.record_created",
+        "p-00059",
+        "supports",
+        "created people record with no approved HR hire action",
+      ),
+    ),
+    ctx(["d1", "d2"], { "GJ-2025-0000500": "2025-02-03" }),
+  );
+  expect(shared.verdict).toBe("proven");
+});
