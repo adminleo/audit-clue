@@ -27,7 +27,8 @@ import { loadFreeRecordsFromDir } from "../benchmark/practice.ts";
 import type { AnswerKey, CompanyProfile, FreeRecords } from "../benchmark/types.ts";
 import { loadConfig, ROOT } from "../config.ts";
 import { openDb } from "../db.ts";
-import { runAllDetectors } from "../detectors/run.ts";
+import { attributeLeads } from "../detectors/attribution.ts";
+import { receivedDocs, runAllDetectors, storedEvidence } from "../detectors/run.ts";
 import { replayGolden } from "../evidence/golden.ts";
 import { confinedPath, inside } from "../safe-path.ts";
 
@@ -241,8 +242,11 @@ async function practiceRanking() {
   const known = new Set(key.culprits.flatMap((c) => c.person_id.split("|")));
   const db = await openDb(cfg);
   try {
-    const leads = (await runAllDetectors(cfg.dataset, db, join(cfg.dataDir, "records"))).sort(
-      (a, b) => b.suspicion_score - a.suspicion_score,
+    // The same as `bun run detect`: free-data leads, named where received documents say who acted.
+    const leads = attributeLeads(
+      await runAllDetectors(cfg.dataset, db, join(cfg.dataDir, "records")),
+      storedEvidence(cfg),
+      receivedDocs(cfg),
     );
     const people = [...new Set(leads.filter((l) => l.person_id).map((l) => l.person_id))];
     const within = (k: number) => people.slice(0, k).filter((p) => known.has(p)).length;
@@ -368,7 +372,7 @@ if (local) {
   const p = local.practice;
   console.log(
     p
-      ? `Practice: ${p.in_top_10} of ${p.known_culprit_ids} known culprit IDs in the top 10, ${p.in_top_20} in the top 20, ${p.in_any_lead} in any of ${p.person_leads} person leads; ${p.scheme_first_leads_in_top_20} scheme-first leads in the top 20`
+      ? `Practice (free data + documents received): ${p.in_top_10} of ${p.known_culprit_ids} known culprit IDs in the top 10, ${p.in_top_20} in the top 20, ${p.in_any_lead} in any of ${p.person_leads} person leads; ${p.scheme_first_leads_in_top_20} scheme-first leads in the top 20`
       : "Practice: no local answer key",
   );
   const r = local.replay;
