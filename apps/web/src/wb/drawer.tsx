@@ -7,6 +7,7 @@ import { createContext, type ReactNode, useCallback, useContext, useEffect, useM
 import { WbSourceView, type WbChart, type WbPassage, type WbRows } from "@audit-clue/contracts";
 import { PdfViewer } from "../pdf/PdfViewer.tsx";
 import { useWb } from "./data.tsx";
+import { useWide } from "./ui.tsx";
 
 type DrawerCtx = {
   /** The stack of sources opened from one another; the last is shown. */
@@ -268,10 +269,28 @@ export function DrawerContent({ docked = false }: { docked?: boolean }) {
   );
 }
 
-/** Floating drawer: slides in from the right over the page (200 ms, easing out). */
+/**
+ * Floating drawer: slides in from the right over the page (200 ms, easing out). On phones and tablets every source
+ * opens here as a bottom sheet instead, docked screens included.
+ */
 export function FloatingDrawer() {
-  const { stack, docked } = useDrawer();
-  if (!stack.length || docked) return null;
+  const { stack, docked, close } = useDrawer();
+  const wide = useWide();
+  if (!stack.length) return null;
+  if (!wide)
+    return (
+      <>
+        <div aria-hidden className="fixed inset-0 z-40 bg-ink/25" onClick={close} />
+        <aside
+          aria-label="Evidence"
+          className="wb-sheet fixed inset-x-0 bottom-0 z-50 h-[80dvh] overflow-hidden rounded-t-2xl border-t border-line bg-panel shadow-[0_-12px_32px_-16px_rgba(0,0,0,0.25)]"
+        >
+          <div aria-hidden className="mx-auto mt-2 h-1 w-10 rounded-full bg-line-2" />
+          <DrawerContent />
+        </aside>
+      </>
+    );
+  if (docked) return null;
   return (
     <aside
       aria-label="Evidence"

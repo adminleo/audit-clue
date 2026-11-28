@@ -71,7 +71,7 @@ export function AccusationScreen() {
   const state = useWb("/api/drafts", Drafts);
   const draft = state.data?.find((d) => d.draft_id === draftId);
   return (
-    <div className="mx-auto w-full max-w-[900px] px-8 py-8">
+    <div className="mx-auto w-full max-w-[900px] px-4 py-6 md:px-8 md:py-8">
       <Link to="/app/report" className="text-[13px] text-muted hover:text-ink">
         ← Report
       </Link>

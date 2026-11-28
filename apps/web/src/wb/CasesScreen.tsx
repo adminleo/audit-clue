@@ -3,7 +3,7 @@
  * the case file and its evidence docked next to it (← → move between cases, Backspace goes back).
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { z } from "zod";
 import {
   type WbCaseCard,
@@ -36,6 +36,7 @@ import {
   StatusWord,
   StrengthChip,
   Tick,
+  useWide,
   Working,
 } from "./ui.tsx";
 
@@ -70,18 +71,21 @@ function CaseRow({ c, cursor, onOpen }: { c: WbCaseCard; cursor: boolean; onOpen
       data-case-card
       onClick={onOpen}
       title={decidedTitle(c.decided)}
-      className={`grid w-full grid-cols-[240px_minmax(0,1fr)_100px_40px_16px] items-center gap-5 border-b border-line px-4 py-3.5 text-left transition hover:bg-bg ${cursor ? "bg-bg" : ""}`}
+      className={`grid w-full grid-cols-[minmax(0,1fr)_auto_16px] items-center gap-3 border-b border-line px-3 py-3.5 text-left transition hover:bg-bg md:grid-cols-[240px_minmax(0,1fr)_100px_40px_16px] md:gap-5 md:px-4 ${cursor ? "bg-bg" : ""}`}
     >
       <span className="min-w-0">
         <span className={`block truncate text-[15px] font-semibold ${fraud ? "text-fraud" : ""}`}>{c.name}</span>
+        <span className="block truncate text-[13px] text-ink-2 md:hidden">{c.reason}</span>
         <span className="block text-[12px] text-muted">
           {STATE_LABEL[c.state]}
           {c.decided ? "" : " · placed by the AI"}
         </span>
       </span>
-      <span className="truncate text-[14px] text-ink-2">{c.reason}</span>
-      <span className="num whitespace-nowrap text-right text-[13px] text-ink-2">{usd(c.amount)}</span>
-      <Dots strength={c.strength} />
+      <span className="hidden truncate text-[14px] text-ink-2 md:block">{c.reason}</span>
+      <span className="flex flex-col items-end gap-1.5 md:contents">
+        <span className="num whitespace-nowrap text-right text-[13px] text-ink-2">{usd(c.amount)}</span>
+        <Dots strength={c.strength} />
+      </span>
       <span aria-hidden className="text-faint">
         ›
       </span>
@@ -110,7 +114,7 @@ function CasesOverview({ list }: { list: WbCaseCard[] }) {
   }, [list, cursor, navigate]);
   const p = progress.data;
   return (
-    <div className="mx-auto w-full max-w-5xl px-8 py-8">
+    <div className="mx-auto w-full max-w-5xl px-4 py-6 md:px-8 md:py-8">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Cases</h1>
@@ -129,7 +133,7 @@ function CasesOverview({ list }: { list: WbCaseCard[] }) {
           )}
         </div>
         <div className="flex items-center gap-3">
-          <span className="text-[12px] text-faint">↑ ↓ move · Enter opens</span>
+          <span className="hidden text-[12px] text-faint md:inline">↑ ↓ move · Enter opens</span>
           <Btn size="sm" kind="primary" onClick={() => void navigate("/app/chat")}>
             Walk me through them
           </Btn>
@@ -483,14 +487,16 @@ function CaseFileView({ caseId, story, onStory }: { caseId: string; story: boole
   const decide = useDecide();
   const { open } = useDrawer();
   const file = state.data?.card.case_id === caseId ? state.data : undefined;
+  const wide = useWide();
   const opened = useRef<string | null>(null);
   useEffect(() => {
     // The drawer opens on the main evidence each time a different case is opened.
+    // On phones the evidence is a sheet: it opens when you tap a source, not by itself.
     if (file && opened.current !== caseId) {
       opened.current = caseId;
-      open(file.default_source);
+      if (wide) open(file.default_source);
     }
-  }, [file, caseId, open]);
+  }, [file, caseId, open, wide]);
   if (state.error) return <ErrorLine error={state.error} />;
   if (!file) return <Working>Opening the case file…</Working>;
   if (story) return <StoryView file={file} onDone={() => onStory(false)} />;
@@ -502,7 +508,7 @@ function CaseFileView({ caseId, story, onStory }: { caseId: string; story: boole
   }
   return (
     <article className="flex flex-col gap-7">
-      <header className="flex items-start justify-between gap-4">
+      <header className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
           <h1 className="text-[24px] font-semibold tracking-[-0.02em]">{c.name}</h1>
           <p className="mt-1 text-[14px] text-muted">
@@ -522,7 +528,7 @@ function CaseFileView({ caseId, story, onStory }: { caseId: string; story: boole
           </p>
           <FoundBy ids={file.tests} />
         </div>
-        <div className="flex shrink-0 flex-col items-end gap-2">
+        <div className="flex shrink-0 flex-col items-start gap-2 sm:items-end">
           <div className="flex gap-1.5">
             <Btn size="sm" onClick={() => onStory(true)}>
               Tell me the story
@@ -549,7 +555,7 @@ function CaseFileView({ caseId, story, onStory }: { caseId: string; story: boole
         </div>
       </header>
 
-      <div className="grid grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <QuestionBox label="Could they?" q={file.could} />
         <QuestionBox label="Did they?" q={file.did} />
         <QuestionBox label="Did they gain?" q={file.gain} />
@@ -575,7 +581,7 @@ function CaseFileView({ caseId, story, onStory }: { caseId: string; story: boole
         )}
       </section>
 
-      <section className="grid grid-cols-[1.25fr_1fr] gap-6 border-t border-line pt-6">
+      <section className="grid grid-cols-1 gap-6 border-t border-line pt-6 md:grid-cols-[1.25fr_1fr]">
         <div>
           <h3 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">Done for you</h3>
           <ul className="mt-3 space-y-2.5">
@@ -599,7 +605,9 @@ function CaseFileView({ caseId, story, onStory }: { caseId: string; story: boole
 
 /** A case on its own page: breadcrumbs and back, the case file, and its evidence docked next to it. */
 function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
+  const wide = useWide();
   const navigate = useNavigate();
+  const dir = (useLocation().state as { dir?: "prev" | "next" } | null)?.dir;
   const { setDocked, close } = useDrawer();
   const [story, setStory] = useState(false);
   const i = list.findIndex((c) => c.case_id === caseId);
@@ -618,8 +626,8 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).closest("input, textarea, select, [contenteditable], [role=dialog]")) return;
-      if (e.key === "ArrowLeft" && prev) void navigate(`/app/cases/${prev.case_id}`);
-      if (e.key === "ArrowRight" && next) void navigate(`/app/cases/${next.case_id}`);
+      if (e.key === "ArrowLeft" && prev) void navigate(`/app/cases/${prev.case_id}`, { state: { dir: "prev" } });
+      if (e.key === "ArrowRight" && next) void navigate(`/app/cases/${next.case_id}`, { state: { dir: "next" } });
       if (e.key === "Backspace") void navigate("/app/cases");
     };
     window.addEventListener("keydown", onKey);
@@ -627,45 +635,61 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
   }, [prev, next, navigate]);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div
+      className={`flex min-h-0 flex-1 flex-col ${dir === "next" ? "wb-page-next" : dir === "prev" ? "wb-page-prev" : ""}`}
+    >
       <nav
         aria-label="Breadcrumb"
-        className="flex items-center gap-3 border-b border-line bg-panel px-8 py-2.5 text-[14px]"
+        className="flex items-center gap-2 border-b border-line bg-panel px-4 py-2.5 text-[14px] md:gap-3 md:px-8"
       >
         <Link to="/app/cases" className="text-[18px] leading-none text-muted hover:text-ink" aria-label="Back to cases">
           ←
         </Link>
-        <Link to="/app/cases" className="text-muted hover:text-ink">
+        <Link to="/app/cases" className="hidden text-muted hover:text-ink sm:inline">
           Cases
         </Link>
-        <span className="text-faint">/</span>
-        <span className="font-medium">{name}</span>
+        <span className="hidden text-faint sm:inline">/</span>
+        <span className="min-w-0 truncate font-medium">{name}</span>
         {i >= 0 && (
-          <span className="num text-[12px] text-faint">
+          <span className="num hidden whitespace-nowrap text-[12px] text-faint sm:inline">
             {i + 1} of {list.length}
           </span>
         )}
         <span className="ml-auto flex items-center gap-1.5">
-          <Link to={`/app/chat?case=${caseId}`} className="mr-2 text-[13px] font-medium text-accent hover:underline">
-            Discuss in Chat
+          <Link
+            to={`/app/chat?case=${caseId}`}
+            className="mr-1 whitespace-nowrap text-[13px] font-medium text-accent hover:underline md:mr-2"
+          >
+            <span className="md:hidden">Chat</span>
+            <span className="hidden md:inline">Discuss in Chat</span>
           </Link>
-          <Btn size="sm" disabled={!prev} onClick={() => prev && void navigate(`/app/cases/${prev.case_id}`)}>
-            ‹ Previous
+          <Btn
+            size="sm"
+            disabled={!prev}
+            onClick={() => prev && void navigate(`/app/cases/${prev.case_id}`, { state: { dir: "prev" } })}
+          >
+            ‹<span className="hidden md:inline"> Previous</span>
           </Btn>
-          <Btn size="sm" disabled={!next} onClick={() => next && void navigate(`/app/cases/${next.case_id}`)}>
-            Next ›
+          <Btn
+            size="sm"
+            disabled={!next}
+            onClick={() => next && void navigate(`/app/cases/${next.case_id}`, { state: { dir: "next" } })}
+          >
+            <span className="hidden md:inline">Next </span>›
           </Btn>
         </span>
       </nav>
-      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_minmax(380px,40%)]">
-        <div className="min-h-0 overflow-y-auto bg-panel px-10 py-7">
+      <div className={`grid min-h-0 flex-1 ${wide ? "grid-cols-[minmax(0,1fr)_minmax(380px,40%)]" : "grid-cols-1"}`}>
+        <div className="min-h-0 overflow-y-auto bg-panel px-4 py-5 md:px-10 md:py-7">
           <div className="mx-auto max-w-[760px]">
             <CaseFileView caseId={caseId} story={story} onStory={setStory} />
           </div>
         </div>
-        <aside className="min-h-0 overflow-hidden border-l border-line bg-panel" aria-label="Evidence">
-          <DrawerContent docked />
-        </aside>
+        {wide && (
+          <aside className="min-h-0 overflow-hidden border-l border-line bg-panel" aria-label="Evidence">
+            <DrawerContent docked />
+          </aside>
+        )}
       </div>
     </div>
   );
