@@ -128,9 +128,7 @@ export const WbSourceView = z.object({
   /** For a document: the ledger entries it cites (its entry references) and the entry it was received for. */
   entries: z.array(z.string()).default([]),
   /** For a ledger entry: the red flags (tests and detectors) whose hits include it, with the one-line why. */
-  started_by: z
-    .array(z.object({ title: z.string(), why: z.string(), source_id: z.string().nullable() }))
-    .default([]),
+  started_by: z.array(z.object({ title: z.string(), why: z.string(), source_id: z.string().nullable() })).default([]),
   more: z.object({ label: z.string(), source_id: z.string() }).nullable(),
   /** "How this was computed": the rule in words and the query. */
   computed: z.object({ rule: z.string(), query: z.string() }),
