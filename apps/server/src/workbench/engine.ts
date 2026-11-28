@@ -129,11 +129,15 @@ export class Workbench {
   }
 
   /**
-   * "Scan again": runs every detector over the free data (0 units), rewrites state/{dataset}/leads.json and
-   * recomputes red flags and cases. Auditor decisions stay as they are.
+   * "Scan again": re-reads the documents already received (local files), runs every detector over the free data
+   * (0 units), rewrites state/{dataset}/leads.json and recomputes red flags and cases. Auditor decisions stay.
    */
   async scan(): Promise<{ leads: number; people: number; red_flags: number }> {
-    // The team's shared detect entry (every detector, free data only) writes leads.json atomically.
+    // Documents already received are read again first (local files, 0 units), so the rescan keeps the people
+    // they name; then the team's shared detect entry (every detector) writes leads.json atomically.
+    await readReceived(this.cfg, this.db, this.pbc, { download: false }).catch((err) =>
+      console.warn(`[wb] reading received documents failed: ${err instanceof Error ? err.message : err}`),
+    );
     const leads = (await ensureDetectorLeads(this.cfg, this.db, true)) ?? [];
     this.analysisP = null;
     const a = await this.analysis();

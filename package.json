@@ -21,6 +21,7 @@
     "e2e": "bun run --filter @audit-clue/server e2e",
     "eval": "bun apps/server/src/eval/cli.ts",
     "replay:build": "bun apps/server/src/evidence/replay-dataset.ts",
+    "replay:seed": "bun apps/server/src/evidence/replay-dataset.ts --into-cache",
     "preview:watch": "bun --no-env-file deploy/local-preview/start.ts"
   },
   "devDependencies": {
