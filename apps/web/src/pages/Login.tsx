@@ -1,11 +1,18 @@
-import { type FormEvent, useState } from "react";
-import { useNavigate } from "react-router";
-import { LoginResponse, UserResponse } from "@audit-clue/contracts";
+import { type FormEvent, useCallback, useState } from "react";
+import { Link, useNavigate } from "react-router";
+import { browserSupportsWebAuthn, startAuthentication } from "@simplewebauthn/browser";
+import {
+  type LoginResponse as Challenge,
+  LoginResponse,
+  PasskeyLoginResponse,
+  UserResponse,
+  WebauthnOptions,
+} from "@audit-clue/contracts";
 import { api } from "../api.ts";
 import { Brand } from "../components/Brand.tsx";
-import { CodeInput } from "../components/CodeInput.tsx";
+import { SecondFactor } from "../components/SecondFactor.tsx";
 
-type Step = { kind: "password" } | { kind: "code"; challengeId: string; phoneHint: string };
+type Step = { kind: "password" } | { kind: "factor"; challenge: Challenge };
 
 const field =
   "mt-1.5 w-full rounded-lg border border-line-2 bg-panel px-3.5 py-2.5 text-[15px] outline-none transition placeholder:text-faint focus:border-ink focus:ring-4 focus:ring-ink/5";
@@ -20,9 +27,9 @@ export function Login() {
   const [step, setStep] = useState<Step>({ kind: "password" });
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const passkeySupported = browserSupportsWebAuthn();
 
   async function submitPassword(e: FormEvent) {
     e.preventDefault();
@@ -31,7 +38,7 @@ export function Login() {
     try {
       const r = await api("/api/auth/login", LoginResponse, post({ email, password }));
       setPassword("");
-      setStep({ kind: "code", challengeId: r.challenge_id, phoneHint: r.phone_hint });
+      setStep({ kind: "factor", challenge: r });
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -39,23 +46,28 @@ export function Login() {
     }
   }
 
-  async function submitCode(e: FormEvent) {
-    e.preventDefault();
-    if (step.kind !== "code" || code.length !== 6) return;
+  async function loginWithPasskey() {
     setBusy(true);
     setError(null);
     try {
-      await api("/api/auth/verify", UserResponse, post({ challenge_id: step.challengeId, code }));
-      void navigate("/app", { replace: true });
+      const { ticket, options } = await api("/api/auth/passkey/login/options", WebauthnOptions, post({}));
+      const response = await startAuthentication({ optionsJSON: options as never });
+      const r = await api("/api/auth/passkey/login", PasskeyLoginResponse, post({ ticket, response }));
+      if (r.challenge) setStep({ kind: "factor", challenge: r.challenge });
+      else void navigate("/app", { replace: true });
     } catch (err) {
-      const message = (err as Error).message;
-      setCode("");
-      if (message.includes("log in again")) setStep({ kind: "password" });
-      setError(message);
+      const e = err as Error;
+      setError(e.name === "NotAllowedError" ? "Passkey cancelled." : e.message);
     } finally {
       setBusy(false);
     }
   }
+
+  const approved = useCallback(() => void navigate("/app", { replace: true }), [navigate]);
+  const restart = useCallback((message: string) => {
+    setStep({ kind: "password" });
+    setError(message);
+  }, []);
 
   return (
     <div className="grid min-h-full lg:grid-cols-[1fr_1.1fr]">
@@ -67,7 +79,7 @@ export function Login() {
               <form onSubmit={submitPassword}>
                 <h1 className="text-[28px] font-semibold tracking-[-0.025em]">Log in</h1>
                 <p className="mt-2 text-[15px] text-muted">
-                  Accounts are created by an admin. You confirm with a code on your phone.
+                  Accounts are created by an admin. Use your passkey, or your password and a confirmation on your phone.
                 </p>
                 <label className="mt-8 block text-[13px] font-medium text-ink-2">
                   Email
@@ -103,44 +115,47 @@ export function Login() {
                 >
                   {busy ? "Checking…" : "Continue"}
                 </button>
+                {passkeySupported && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void loginWithPasskey()}
+                    className="mt-3 w-full rounded-lg border border-line-2 bg-panel py-2.5 text-[15px] font-medium text-ink transition hover:border-ink disabled:opacity-50"
+                  >
+                    Use passkey
+                  </button>
+                )}
+                <p className="mt-5 text-[14px] text-muted">
+                  No account?{" "}
+                  <Link to="/signup" className="text-ink hover:underline">
+                    Request access
+                  </Link>
+                </p>
               </form>
             ) : (
-              <form onSubmit={submitCode}>
+              <div>
                 <h1 className="text-[28px] font-semibold tracking-[-0.025em]">Check your phone</h1>
-                <p className="mt-2 text-[15px] text-muted">
-                  Enter the 6-digit code sent to <span className="num text-ink">{step.phoneHint}</span>. It expires in
-                  10 minutes.
+                <p className="mt-2 mb-6 text-[15px] text-muted">
+                  Confirm it is you. The first answer that arrives counts.
                 </p>
-                <div className="mt-8">
-                  <CodeInput value={code} onChange={setCode} disabled={busy} />
-                </div>
-                {error && (
-                  <p role="alert" className="mt-4 text-[14px] text-refutes">
-                    {error}
-                  </p>
-                )}
-                <button
-                  disabled={busy || code.length !== 6}
-                  className="mt-7 w-full rounded-lg bg-ink py-2.5 text-[15px] font-medium text-white transition hover:bg-ink-2 disabled:opacity-40"
-                >
-                  {busy ? "Verifying…" : "Verify"}
-                </button>
+                <SecondFactor
+                  challenge={step.challenge}
+                  verifyResponse={UserResponse}
+                  onApproved={approved}
+                  onRestart={restart}
+                />
                 <button
                   type="button"
-                  onClick={() => {
-                    setStep({ kind: "password" });
-                    setCode("");
-                    setError(null);
-                  }}
-                  className="mt-4 text-[14px] text-muted hover:text-ink"
+                  onClick={() => restart("")}
+                  className="mt-4 bg-transparent p-0 text-[14px] font-normal text-muted hover:text-ink"
                 >
                   ← Use a different account
                 </button>
-              </form>
+              </div>
             )}
           </div>
         </div>
-        <p className="text-[12px] text-faint">Second factor by Vonage Verify</p>
+        <p className="text-[12px] text-faint">Passkeys (WebAuthn) · second factor by Vonage Verify</p>
       </div>
 
       <aside className="relative hidden overflow-hidden border-l border-line bg-ink lg:block">

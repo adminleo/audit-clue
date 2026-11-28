@@ -334,6 +334,7 @@ async function zipPassage(a: Analysis, path: string, id: string, highlight: stri
       text: text.slice(0, PASSAGE_LIMIT),
       highlights: at >= 0 ? [{ start: at, end: at + highlight!.length }] : [],
       open_url: `/api/zip/${path}?raw=1`,
+      pdf_url: path.endsWith(".pdf") ? `/api/zip/${path}?raw=1` : null,
     },
     computed: { rule: "The file as it sits in the records zip, read as text.", query: `records/${path}` },
   });
@@ -477,7 +478,11 @@ export async function resolveSource(a: Analysis, id: string): Promise<WbSourceVi
         ...v,
         title: `Source · ${p.doc}`,
         scope: `${p.title} · “${p.label}”`,
-        passage: v.passage && { ...v.passage, open_url: `/api/zip/${p.pdf_path ?? p.zip_path}?raw=1` },
+        passage: v.passage && {
+          ...v.passage,
+          open_url: `/api/zip/${p.pdf_path ?? p.zip_path}?raw=1`,
+          pdf_url: p.pdf_path ? `/api/zip/${p.pdf_path}?raw=1` : v.passage.pdf_url,
+        },
         computed: {
           rule: `The “${p.label}” line of ${p.doc}, as printed.`,
           query: `records/${p.zip_path} · <h3>${p.label}</h3><p>…</p>`,

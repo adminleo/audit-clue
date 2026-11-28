@@ -8,6 +8,8 @@ export type Db = {
   rows<T>(sql: string, params?: Record<string, unknown>): Promise<T[]>;
   exec(sql: string): Promise<void>;
   insertCsv(table: string, csv: Uint8Array): Promise<void>;
+  /** Rows as data through the insert API, never spliced into SQL text. */
+  insertJson(table: string, rows: Record<string, unknown>[]): Promise<void>;
   hasTable(name: string): Promise<boolean>;
   close(): void;
 };
@@ -31,6 +33,11 @@ export async function openDb(cfg: Config): Promise<Db> {
     },
     async insertCsv(table, csv) {
       await session.insert({ table, values: csv, format: "CSV" });
+    },
+    async insertJson(table, rows) {
+      if (!rows.length) return;
+      const ndjson = rows.map((r) => JSON.stringify(r)).join("\n");
+      await session.insert({ table, values: new TextEncoder().encode(ndjson), format: "JSONEachRow" });
     },
     async hasTable(name) {
       const found = await db.rows<{ n: string }>(

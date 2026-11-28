@@ -23,7 +23,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
       { to: "/admin/records", label: "Records" },
     ],
   },
-  { group: "Team", items: [{ to: "/admin/users", label: "Users", admin: true }] },
+  { group: "Team", items: [{ to: "/admin/users", label: "Users" }] },
 ];
 
 const isActive = (path: string, n: NavItem) =>

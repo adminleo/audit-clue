@@ -44,13 +44,21 @@ Demo path (target < 60 s): **Cases → a case file → its evidence in the drawe
 
 ## (5) Requests — `/app/requests`, `/app/requests/sent/{key}`
 
-- **Shows:** ranked suggestions (purpose, the cases each settles, what each possible answer would mean); sent requests. Returned documents open side by side with their ledger lines; checks tick in one by one, contradictions flagged.
+- **Shows:** ranked suggestions (purpose, the cases each settles, what each possible answer would mean); sent requests. Returned documents open side by side with their checks and ledger lines; checks tick in one by one, contradictions flagged; hovering a check marks its quote on the page.
 - **Actions:** Request (confirmation dialog with the count after this request), Skip (with reason). **Reads:** `GET /api/wb/requests`, `POST /api/wb/requests/{id}/send`, `GET /api/wb/requests/returned/{key}`.
 
 ## (6) Report — `/app/report`
 
-- **Shows:** table of cases: person, conclusion, severity, amount, evidence strength, requests used; rows link back to the case file.
+- **Shows:** table of cases: person, conclusion, severity, amount, evidence strength, requests used; rows link back to the case file. Below it, **Accusations to release** (`GET /api/drafts`): each draft opens at `/app/report/accusations/{draft_id}` with its entries and documents (drawer chips), reasoning, cleared neighbours and the release gate ("Freigeben" + phone step-up bound to that draft).
 - **Actions:** export the workpaper (HTML) and the decision log (CSV). **Reads:** `GET /api/wb/report`, `/api/wb/report/workpaper.html`, `/api/wb/report/decisions.csv`.
+
+## PDFs
+
+Every PDF original (intake files, policy PDFs in the drawer, returned documents) is shown by the MuPDF viewer (`apps/web/src/pdf/`, WASM in a Web Worker): the real pages, rendered lazily at screen resolution, with the read values marked on the page by text search. The text as read stays one click away.
+
+## Your account — `/app/account`
+
+Your passkeys for every role; admins also manage users and approve signups here (same page as `/admin/users`). `/app/users` redirects here.
 
 ## Evidence graph — `/app/graph`
 

@@ -207,7 +207,10 @@ function UserMenu() {
           <p className="px-2.5 py-1.5 text-[12px] text-muted">
             {user.name} · {user.role}
           </p>
-          <Link to="/admin" className="block rounded-md px-2.5 py-1.5 hover:bg-bg">
+          <Link to="/app/account" onClick={() => setOpen(false)} className="block rounded-md px-2.5 py-1.5 hover:bg-bg">
+            Your account and passkeys
+          </Link>
+          <Link to="/admin" onClick={() => setOpen(false)} className="block rounded-md px-2.5 py-1.5 hover:bg-bg">
             Admin dashboard
           </Link>
           <button onClick={() => void logout()} className="block w-full rounded-md px-2.5 py-1.5 text-left hover:bg-bg">

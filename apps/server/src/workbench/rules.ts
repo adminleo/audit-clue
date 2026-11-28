@@ -132,7 +132,6 @@ export function rulebook(f: Facts, decisions: Decisions): WbRule[] {
         doc: found.p.doc,
         label: found.p.label,
         quote: found.quote,
-        pdf_url: `/api/zip/${found.p.pdf_path ?? found.p.zip_path}?raw=1`,
         source: { source_id: `policy:${found.p.doc}:${found.p.label}`, label: found.p.doc },
       },
       tested_on: r.test_id ? "ledger" : "documents",

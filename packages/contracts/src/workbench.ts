@@ -72,6 +72,8 @@ export const WbPassage = z.object({
   text: z.string(),
   highlights: z.array(z.object({ start: z.int(), end: z.int() })),
   open_url: z.string().nullable(),
+  /** The original is a PDF: show the page itself (same highlights, found by text search). */
+  pdf_url: z.string().nullable(),
 });
 
 export const WbSourceView = z.object({
@@ -185,9 +187,7 @@ export const WbRule = z.object({
   /** Plain-language test, after any auditor edit. */
   test: z.string(),
   original_test: z.string(),
-  policy: z
-    .object({ doc: z.string(), label: z.string(), quote: z.string(), pdf_url: z.string(), source: WbSourceRef })
-    .nullable(),
+  policy: z.object({ doc: z.string(), label: z.string(), quote: z.string(), source: WbSourceRef }).nullable(),
   /** Whether free data can test it, or only requested documents. */
   tested_on: z.enum(["ledger", "documents"]),
   test_id: z.string().nullable(),
@@ -338,6 +338,9 @@ export const WbReturned = z.object({
       status: z.enum(["match", "contradiction", "open"]),
       detail: z.string(),
       source: WbSourceRef.nullable(),
+      /** Verbatim text the check read, and from which document: marked on that document's page. */
+      quote: z.string().nullable(),
+      document_id: z.string().nullable(),
     }),
   ),
 });
@@ -365,6 +368,7 @@ export type WbDecided = z.infer<typeof WbDecided>;
 export type WbSourceRef = z.infer<typeof WbSourceRef>;
 export type WbRows = z.infer<typeof WbRows>;
 export type WbChart = z.infer<typeof WbChart>;
+export type WbPassage = z.infer<typeof WbPassage>;
 export type WbSourceView = z.infer<typeof WbSourceView>;
 export type WbStep = z.infer<typeof WbStep>;
 export type WbProgress = z.infer<typeof WbProgress>;

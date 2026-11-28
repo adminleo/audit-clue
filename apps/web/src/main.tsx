@@ -8,8 +8,11 @@ import { FiguresPage } from "./admin/FiguresPage.tsx";
 import { Layout } from "./Layout.tsx";
 import { GraphExplorer } from "./pages/GraphExplorer.tsx";
 import { Landing } from "./pages/Landing.tsx";
+import { Legal } from "./pages/Legal.tsx";
 import { Login } from "./pages/Login.tsx";
+import { Signup } from "./pages/Signup.tsx";
 import { Users } from "./pages/Users.tsx";
+import { AccusationScreen } from "./wb/AccusationsScreen.tsx";
 import { CasesScreen } from "./wb/CasesScreen.tsx";
 import { IntakeScreen } from "./wb/IntakeScreen.tsx";
 import { ReportScreen } from "./wb/ReportScreen.tsx";
@@ -19,12 +22,19 @@ import { WorkbenchShell } from "./wb/Shell.tsx";
 import { TestsScreen } from "./wb/TestsScreen.tsx";
 import "./style.css";
 
+/** Pages from outside the six steps (graph, account) sit in the same column as the step screens. */
+const Page = ({ children }: { children: React.ReactNode }) => (
+  <div className="workbench mx-auto w-full max-w-6xl px-8 py-8">{children}</div>
+);
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <BrowserRouter>
       <Routes>
         <Route index element={<Landing />} />
         <Route path="login" element={<Login />} />
+        <Route path="signup" element={<Signup />} />
+        <Route path="legal" element={<Legal />} />
         <Route path="app" element={<WorkbenchShell />}>
           <Route index element={<Navigate to="cases" replace />} />
           <Route path="intake/*" element={<IntakeScreen />} />
@@ -34,14 +44,24 @@ createRoot(document.getElementById("root")!).render(
           <Route path="requests" element={<RequestsScreen />} />
           <Route path="requests/sent/:key" element={<RequestsScreen />} />
           <Route path="report" element={<ReportScreen />} />
+          <Route path="report/accusations/:draftId" element={<AccusationScreen />} />
           <Route
             path="graph"
             element={
-              <div className="workbench mx-auto w-full max-w-6xl px-8 py-8">
+              <Page>
                 <GraphExplorer />
-              </div>
+              </Page>
             }
           />
+          <Route
+            path="account"
+            element={
+              <Page>
+                <Users />
+              </Page>
+            }
+          />
+          <Route path="users" element={<Navigate to="/app/account" replace />} />
         </Route>
         <Route path="admin" element={<Layout />}>
           <Route index element={<AdminDashboard />} />

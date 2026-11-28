@@ -4,7 +4,8 @@
  * Floating (slides in from the right, a third of the width) on most screens; docked as a column on Cases.
  */
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { WbSourceView, type WbChart, type WbRows } from "@audit-clue/contracts";
+import { WbSourceView, type WbChart, type WbPassage, type WbRows } from "@audit-clue/contracts";
+import { PdfViewer } from "../pdf/PdfViewer.tsx";
 import { useWb } from "./data.tsx";
 
 type DrawerCtx = {
@@ -157,6 +158,35 @@ export function Passage({ text, highlights }: { text: string; highlights: { star
   );
 }
 
+/** The text as read. Under a PDF it folds away: the page above is the original. */
+function PassageBlock({ passage, folded }: { passage: WbPassage; folded: boolean }) {
+  const link = passage.open_url && (
+    <a href={passage.open_url} target="_blank" rel="noreferrer" className="mt-3 inline-block text-[13px] text-accent">
+      Open the original →
+    </a>
+  );
+  if (!folded)
+    return (
+      <div className="mt-5 rounded-lg border border-line bg-bg/60 p-4">
+        <Passage text={passage.text} highlights={passage.highlights} />
+        {link}
+      </div>
+    );
+  return (
+    <div className="mt-3">
+      <details className="group">
+        <summary className="cursor-pointer list-none text-[13px] text-ink-2 marker:hidden">
+          <span className="mr-1 inline-block transition-transform group-open:rotate-90">›</span> Text as read
+        </summary>
+        <div className="mt-2 rounded-lg border border-line bg-bg/60 p-4">
+          <Passage text={passage.text} highlights={passage.highlights} />
+        </div>
+      </details>
+      {link}
+    </div>
+  );
+}
+
 function SourceBody({ id }: { id: string }) {
   const { push } = useDrawer();
   const state = useWb(`/api/wb/source?id=${encodeURIComponent(id)}`, WbSourceView);
@@ -172,21 +202,16 @@ function SourceBody({ id }: { id: string }) {
           <RowsTable rows={v.rows} dense />
         </div>
       )}
-      {v.passage && (
-        <div className="mt-5 rounded-lg border border-line bg-bg/60 p-4">
-          <Passage text={v.passage.text} highlights={v.passage.highlights} />
-          {v.passage.open_url && (
-            <a
-              href={v.passage.open_url}
-              target="_blank"
-              rel="noreferrer"
-              className="mt-3 inline-block text-[13px] text-accent"
-            >
-              Open the original →
-            </a>
-          )}
-        </div>
+      {v.passage?.pdf_url && (
+        <PdfViewer
+          key={v.passage.pdf_url}
+          url={v.passage.pdf_url}
+          name={v.scope}
+          highlights={v.passage.highlights.map((h) => v.passage!.text.slice(h.start, h.end))}
+          className="mt-5 h-[62vh] overflow-hidden rounded-lg border border-line"
+        />
       )}
+      {v.passage && <PassageBlock passage={v.passage} folded={Boolean(v.passage.pdf_url)} />}
       {v.more && (
         <button
           onClick={() => push(v.more!.source_id)}

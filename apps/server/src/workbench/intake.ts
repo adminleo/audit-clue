@@ -88,10 +88,18 @@ async function readRecord(f: Facts, path: string): Promise<Read> {
   }
   const parsed = await parseFile(bytes, base.title, kind === "pdf" ? "application/pdf" : "text/html");
   const text = parsed?.text ?? "";
-  const pairs = [
-    ...(parsed?.fields ?? []).map((x) => ({ name: x.label, value: x.value })),
-    ...(kind === "html" ? sectionPairs(new TextDecoder().decode(bytes)) : []),
-  ].filter((p, i, all) => all.findIndex((q) => q.name === p.name && q.value === p.value) === i);
+  // A policy PDF is the printed twin of a policy page: read it for the same rule lines (the generic pairs on
+  // these layouts are page furniture such as "Page 1 of 1").
+  const rules = kind === "pdf" ? f.policies.filter((p) => p.pdf_path === path) : [];
+  const pairs = rules.length
+    ? rules.map((p) => ({ name: p.label, value: p.value }))
+    : [
+        ...(parsed?.fields ?? []).map((x) => ({ name: x.label, value: x.value })),
+        ...(kind === "html" ? sectionPairs(new TextDecoder().decode(bytes)) : []),
+      ]
+        .filter((p, i, all) => all.findIndex((q) => q.name === p.name && q.value === p.value) === i)
+        // Page furniture ("Page 1 of 1" in every footer) is not something the file says.
+        .filter((p) => !/^page \d+ of \d+$/i.test(p.value.trim()));
   const { fields, missing } = locate(text, pairs);
   const reason =
     text.trim().length < 40
@@ -101,7 +109,8 @@ async function readRecord(f: Facts, path: string): Promise<Read> {
         : missing
           ? `${n(missing)} of ${n(fields.length)} fields not found verbatim`
           : null;
-  return { ...base, title: parsed?.title || base.title, text, fields, fieldCount: fields.length, missing, reason };
+  const title = rules[0] ? `${rules[0].title} ${rules[0].doc} (printed)` : parsed?.title || base.title;
+  return { ...base, title, text, fields, fieldCount: fields.length, missing, reason };
 }
 
 async function readLedger(f: Facts, ledgerPath: string): Promise<Read> {

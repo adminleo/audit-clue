@@ -4,6 +4,7 @@
  */
 import { Link } from "react-router";
 import { WbReport, type WbReportRow } from "@audit-clue/contracts";
+import { AccusationList } from "./AccusationsScreen.tsx";
 import { useWb, useWbCtx } from "./data.tsx";
 import { money, n } from "./format.ts";
 import { decidedTitle, Dots, draftBorder, Empty, ErrorLine, STRENGTH_LABEL, Working } from "./ui.tsx";
@@ -104,6 +105,7 @@ export function ReportScreen() {
           </>
         )}
       </div>
+      <AccusationList />
     </div>
   );
 }
