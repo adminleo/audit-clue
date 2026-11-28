@@ -35,4 +35,6 @@ COPY --from=build /app/apps/web/dist apps/web/dist
 RUN mkdir -p data cache state logs && chown -R bun:bun data cache state logs
 USER bun
 EXPOSE 8787
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+  CMD ["bun", "-e", "fetch('http://127.0.0.1:8787/api/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
 CMD ["bun", "apps/server/src/index.ts"]

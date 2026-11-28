@@ -35,8 +35,9 @@ export type LlmConfig = {
 export function loadLlmConfig(env: Record<string, string | undefined> = Bun.env): LlmConfig {
   return {
     apiKey: env.GEMINI_API_KEY || null,
-    modelReason: env.GEMINI_MODEL_REASON || "gemini-2.5-flash",
-    modelExtract: env.GEMINI_MODEL_EXTRACT || "gemini-2.5-flash",
+    // An alias, not a pinned version: Google retires pinned models for new keys (2.5-flash now 404s).
+    modelReason: env.GEMINI_MODEL_REASON || "gemini-flash-latest",
+    modelExtract: env.GEMINI_MODEL_EXTRACT || "gemini-flash-latest",
     timeoutMs: Number(env.GEMINI_TIMEOUT_MS ?? 30_000),
     baseUrl: "https://generativelanguage.googleapis.com/v1beta",
   };

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import type { Config } from "../config.ts";
 import type { Db } from "../db.ts";
 import type { PbcClient } from "../pbc/client.ts";
+import { assertInside } from "../safe-path.ts";
 import { type BuildResult, buildEvidence } from "./build.ts";
 import { readFacts } from "./facts.ts";
 import { loadDirectory, loadPayments } from "./master.ts";
@@ -24,7 +25,7 @@ const CONCURRENCY = 8;
 /** Parses files (in parallel, results in input order) and reads their facts. Unreadable files are returned as skipped. */
 export async function readBundle(
   refs: DocRef[],
-  opts: ParseOptions & { concurrency?: number } = {},
+  opts: ParseOptions & { concurrency?: number; roots?: readonly string[] } = {},
 ): Promise<{ docs: DocFacts[]; skipped: DocRef[] }> {
   const parsed: (ParsedDoc | null)[] = Array.from({ length: refs.length }, () => null);
   let next = 0;
@@ -32,7 +33,9 @@ export async function readBundle(
     while (next < refs.length) {
       const i = next++;
       const ref = refs[i]!;
-      parsed[i] = await parseFile(new Uint8Array(readFileSync(ref.local_path)), ref.filename, ref.content_type, opts);
+      // Received files are read only from the folders they were written to.
+      const path = opts.roots ? assertInside(opts.roots, ref.local_path) : ref.local_path;
+      parsed[i] = await parseFile(new Uint8Array(readFileSync(path)), ref.filename, ref.content_type, opts);
     }
   };
   await Promise.all(
@@ -86,6 +89,7 @@ export async function readReceived(
   const { docs, skipped } = await readBundle(refs, {
     doclingUrl: Bun.env.DOCLING_URL || null,
     doclingCacheDir: join(cfg.stateDir, "docling-cache"),
+    roots: [client.docDir, join(cfg.dataDir, "records")],
     ...opts,
   });
   const result = buildEvidence(docs, {

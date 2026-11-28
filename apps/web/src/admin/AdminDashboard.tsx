@@ -160,7 +160,7 @@ function PeopleTable({
             {rows.map((r) => (
               <tr key={r.person_id}>
                 <td>
-                  <Link to={`/app/person/${r.person_id}`}>{r.name}</Link>
+                  <Link to={`/app/rules/people/${r.person_id}`}>{r.name}</Link>
                   <div className="muted">{r.title ?? r.person_id}</div>
                 </td>
                 <td className="num">

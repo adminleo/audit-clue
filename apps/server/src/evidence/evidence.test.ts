@@ -205,6 +205,7 @@ test("readReceived reads cached PBC documents, writes evidence idempotently, han
     rows: async () => [],
     exec: async () => {},
     insertCsv: async () => {},
+    insertJson: async () => {},
     hasTable: async () => false,
     close: () => {},
   };
@@ -284,4 +285,15 @@ test("text-native PDFs skip OCR, images get it; servers without the async API ge
     { url: "http://docling:5001/v1/convert/file/async", ocr: "true" },
     { url: "http://docling:5001/v1/convert/file", ocr: "true" },
   ]);
+});
+
+test("the parallel reader keeps the path guard: files outside the allowed folders are refused", async () => {
+  const ref = fixtureRefs()[0]!;
+  const refused = await readBundle([ref], { roots: [mkdtempSync(join(tmpdir(), "elsewhere-"))] }).then(
+    () => null,
+    (err: Error) => err.message,
+  );
+  expect(refused).toContain("outside the allowed folders");
+  const { docs } = await readBundle(fixtureRefs(), { roots: [FIXTURES] });
+  expect(docs.length).toBe(fixtureRefs().length);
 });
