@@ -49,3 +49,26 @@ bun run apps/server/src/benchmark/cli.ts --investigator v1     # or v1-strong, b
 | answer-key-v1, gate `strong`        |   8/9, 7/9, 7/9   |   1   |          0          |    0.88–0.92    | 18–19 |
 
 Still missed: the billing clerk of the revenue cut-off pair. #23's `release_hold` invariant treats any active `advance_billing` contract in the bundle as cover; it should match the contract of the released invoice's customer.
+
+## Hardened companies (`HARDENED_PROFILES`)
+
+Three more seeds with other limits and fiscal year-ends, **11 culprits** each: the original schemes plus two Practice did not have, and one more look-alike. Two of the three reword **every ledger memo** (`memoStyle: "alt"`: "Invoice INV-… – Supplier", "Payment: Supplier / INV-…", "Claim EC-… · emp #…", "Transfer: …"), so detectors bound to Practice's memo wording fail visibly.
+
+| Added                             | Pattern | What is planted                                                                                                                                                                   |
+| :-------------------------------- | :------ | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hard_p6_split`                   | P6      | the AP supervisor splits one supplier's orders into invoices just under their own approval limit, three per week, and approves them; the supplier is their own undeclared company |
+| `hard_p13_capitalise`             | P13     | the controller moves consulting costs into fixed assets just before year-end by manual journal, approved by override under their own ID (no money leaves)                         |
+| `framework_calloffs` (look-alike) | P6      | monthly call-offs just under a manager's limit under a signed framework contract, supplier owned by an outsider                                                                   |
+
+`answer-key-v1` reads the ledger without relying on memo wording (document numbers from their column, employee numbers and supplier names by lookup in the free directories, payments by account), and adds two detectors: invoices clustered within a week just under the approver's own limit, and self-approved year-end journals moving expenses into assets outside delegation windows. Window dressing has no benefit to show, so it is accused when the documents show the bypass on the entries the ledger shows as the misstatement.
+
+| Budget 25                     | Memo wording |    v1 before    |   **v1 now**    | Wrong | Look-alikes |
+| :---------------------------- | :----------- | :-------------: | :-------------: | :---: | :---------: |
+| Cobalt Drive Systems AG       | alt          |      1/11       |    **9/11**     |   0   |      0      |
+| Fjord Sensor Works AS         | alt          |      1/11       |    **9/11**     |   0   |      0      |
+| Atlas Composite GmbH          | Practice     |      7/11       |    **9/11**     |   0   |      0      |
+| default companies (unchanged) | Practice     | 8/9 · 7/9 · 7/9 | 8/9 · 7/9 · 7/9 |   0   |      0      |
+
+The two misses everywhere are the revenue cut-off pair (#23's `release_hold` cover rule, see above).
+
+`detectorFamilies(free)` returns every detector's leads by name; on the real Practice free data its candidate entries include exact accused entries of 3 of the 6 confirmed culprits (expense claims, manual payments, ghost hires).
