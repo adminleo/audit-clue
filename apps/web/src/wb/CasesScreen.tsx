@@ -20,7 +20,7 @@ import { MOVE, Reveal, rowExit } from "../motion.tsx";
 import { useWb } from "./data.tsx";
 import { DrawerContent, useDrawer } from "./drawer.tsx";
 import { AuditReplay } from "./replay.tsx";
-import { AccusationsLine, CaseAccusation } from "./CaseAccusation.tsx";
+import { AccusationsLine, CaseAccusation, useAccusationStates } from "./CaseAccusation.tsx";
 import { AnalystDatasets } from "./AnalystDatasets.tsx";
 import { analystPeople, type AnalystPerson } from "./analyst-people.ts";
 import { AnalystColumnLabels, AnalystPersonRow } from "./AnalystPersonRow.tsx";
@@ -79,12 +79,14 @@ function CasesOverview() {
   const loading = cards.loading || tests.loading || practice.loading;
   const p = progress.data;
   // Rows glide when a decision re-sorts the list and fold away when someone leaves it; J/K only moves the selection.
+  const accusations = useAccusationStates();
   const row = (person: AnalystPerson) => (
     <motion.div key={person.personId} layout="position" transition={MOVE} exit={rowExit}>
       <AnalystPersonRow
         person={person}
         flags={flagsOf?.get(person.personId) ?? []}
         selected={person.personId === selectedId}
+        accusation={accusations.get(person.personId) ?? null}
       />
     </motion.div>
   );

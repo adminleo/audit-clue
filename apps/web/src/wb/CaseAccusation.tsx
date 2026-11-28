@@ -15,7 +15,7 @@ import { Btn, SourceChip } from "./ui.tsx";
 const Drafts = z.array(AccusationDraft);
 type Verdict = z.infer<typeof ProofVerdict>;
 
-const VERDICT: Record<Verdict["verdict"], { word: string; tone: string }> = {
+export const VERDICT: Record<Verdict["verdict"], { word: string; tone: string }> = {
   proven: { word: "Proven", tone: "bg-checked-soft text-checked" },
   strong: { word: "Strong, not proven", tone: "bg-open-soft text-open" },
   insufficient: { word: "Not enough yet", tone: "bg-fraud-soft text-fraud" },
@@ -193,6 +193,25 @@ export function CaseAccusation({ personId }: { personId: string }) {
       ))}
     </section>
   );
+}
+
+/**
+ * Per person, the state of their accusation for the Analyst rows: the last proof verdict, "drafted" when the proof
+ * was never checked, nothing when there is no accusation.
+ */
+export function useAccusationStates(): Map<string, Verdict["verdict"] | "drafted"> {
+  const drafts = useWb("/api/drafts", Drafts);
+  const progress = useWb("/api/wb/progress", WbProgress);
+  return useMemo(() => {
+    const out = new Map<string, Verdict["verdict"] | "drafted">();
+    const rank = { proven: 3, strong: 2, insufficient: 1, drafted: 0 } as const;
+    for (const d of drafts.data ?? []) {
+      const v = progress.data?.proof.find((p) => p.draft_id === d.draft_id)?.verdict ?? "drafted";
+      const had = out.get(d.person_id);
+      if (!had || rank[v] > rank[had]) out.set(d.person_id, v);
+    }
+    return out;
+  }, [drafts.data, progress.data]);
 }
 
 /** For the Analyst page: every accusation, linking to its case, so the conclusion is one click from the start. */
