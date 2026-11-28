@@ -5,7 +5,7 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { z } from "zod";
-import { WbProgress, WbSearchHit, type WbStep } from "@audit-clue/contracts";
+import { ConfigResponse, WbProgress, WbSearchHit, type WbStep } from "@audit-clue/contracts";
 import { api } from "../api.ts";
 import { Mark } from "../components/Brand.tsx";
 import { useLlmEnabled } from "../components/llm.ts";
@@ -207,6 +207,12 @@ function UserMenu() {
           <p className="px-2.5 py-1.5 text-[12px] text-muted">
             {user.name} · {user.role}
           </p>
+          <Link to="/app/accuse" className="block rounded-md px-2.5 py-1.5 hover:bg-bg">
+            Accusation review
+          </Link>
+          <Link to="/admin/users" className="block rounded-md px-2.5 py-1.5 hover:bg-bg">
+            {user.role === "admin" ? "Users and passkeys" : "My passkeys"}
+          </Link>
           <Link to="/admin" className="block rounded-md px-2.5 py-1.5 hover:bg-bg">
             Admin dashboard
           </Link>
@@ -220,15 +226,28 @@ function UserMenu() {
 }
 
 function TopBar({ progress }: { progress: WbProgress | undefined }) {
+  // Practice vs Final must be unmistakable: a red badge on the Final, on every screen.
+  const config = useWb("/api/config", ConfigResponse);
+  const final = config.data?.dataset === "final";
   return (
     <header className="flex items-center gap-6 border-b border-line bg-panel px-8 py-3">
       <Link to="/app/cases" className="flex items-center gap-2.5">
         <Mark className="h-5 w-5" />
-        <span className="text-[15px] font-semibold tracking-[-0.01em]">{progress?.engagement ?? "…"}</span>
+        <span className="whitespace-nowrap text-[15px] font-semibold tracking-[-0.01em]">
+          {progress?.engagement ?? "…"}
+        </span>
       </Link>
+      {config.data && (
+        <span
+          className={`whitespace-nowrap rounded px-2 py-0.5 text-[11px] font-bold tracking-[0.08em] ${final ? "bg-fraud text-white" : "bg-bg text-ink-2"}`}
+        >
+          {final ? "FINAL" : "PRACTICE"}
+          {config.data.dry_run && " · dry run"}
+        </span>
+      )}
       {progress && (
         <>
-          <span className="text-[13px] text-muted">
+          <span className="hidden whitespace-nowrap text-[13px] text-muted xl:inline">
             Checked for you:{" "}
             <Link
               to="/app/intake/ledger"
@@ -247,10 +266,11 @@ function TopBar({ progress }: { progress: WbProgress | undefined }) {
           </span>
           <Link
             to="/app/requests"
-            className="rounded-full border border-accent px-3 py-0.5 text-[13px] font-medium text-accent"
-            title={`${n(progress.requests_used)} of ${n(progress.request_budget)} units${progress.dry_run ? " · dry run: nothing is sent" : ""}`}
+            className="whitespace-nowrap rounded-full border border-accent px-3 py-0.5 text-[13px] font-medium text-accent"
+            title={`Each request fetches the paperwork for one ledger entry and counts against our score: fewer is better.${progress.dry_run ? " Dry run: nothing is sent." : ""}`}
           >
-            Requests used: <span className="num">{n(progress.requests_used)}</span>
+            <span className="num">{n(progress.requests_used)}</span> of{" "}
+            <span className="num">{n(progress.request_budget)}</span> requests
           </Link>
         </>
       )}
