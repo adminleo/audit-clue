@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@audit-clue/contracts": "workspace:*",
+    "@simplewebauthn/browser": "14.0.0",
     "@tailwindcss/vite": "4.3.3",
     "cytoscape": "3.30.4",
     "react": "^19.3.1",
