@@ -576,11 +576,12 @@ export function makeInvestigator(
       const proposedTxIds: string[] = [];
       const plan = typeof source === "object" ? planByScore(families) : planRequests(families);
       /**
-       * People/subjects settled so far: either proven by the documents, or probed once with zero supporting
-       * evidence (refuted or clean look-alike). Their remaining candidates are skipped unless an unsettled lead
-       * also wants the entry.
+       * People/subjects the documents prove: their remaining candidates are skipped unless an unsettled lead also
+       * wants the entry. Documents that came back with nothing supporting a lead (refuted or a clean look-alike)
+       * settle that person's leads of the same pattern; their leads for other schemes still get asked.
        */
       const proved = new Set<string>();
+      const emptyLeads = new Set<string>();
       const who = (l: CandidateLead) => l.personId || l.leadId;
       const askedFor = new Map<string, string[]>();
       const wanters = new Map<string, Set<string>>();
@@ -590,6 +591,7 @@ export function makeInvestigator(
         if (oracle.unitsUsed() >= budget) break;
         // Stop on a settled lead unless one not yet settled is also a candidate on this entry.
         if (planned && proved.has(who(lead)) && ![...(wanters.get(txId) ?? [])].some((p) => !proved.has(p))) continue;
+        if (planned && emptyLeads.has(`${who(lead)}|${lead.patternId}`)) continue;
         if (!lead.personId) askedFor.set(lead.leadId, [...(askedFor.get(lead.leadId) ?? []), txId]);
         proposedTxIds.push(txId);
         const res = oracle.request(txId, lead.reason, lead.leadId);
@@ -612,7 +614,8 @@ export function makeInvestigator(
           refutingItems: single.evidence.filter((e) => e.stance === "refutes").length,
           graphEdges: single.edges.length,
         });
-        if (planned && singleSupports === 0) proved.add(who(lead));
+        // Only documents that came back and say nothing settle the lead; no documents is no answer.
+        if (planned && read.length && singleSupports === 0) emptyLeads.add(`${who(lead)}|${lead.patternId}`);
         if (planned && read.length) {
           const sofar = buildEvidence(docs, { dataset: "practice", directory, entryOwners });
           const cited = new Set<string>();
