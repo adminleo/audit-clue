@@ -1,0 +1,114 @@
+/**
+ * Admin → Evaluation: the app's Detected page scored against the challenge server's own results
+ * (`GET /api/{dataset}/team`: the culprits we have found, how many we missed, every accusation and whether it was
+ * right). The server is the ground truth; nothing here is guessed.
+ */
+import { z } from "zod";
+import { WbCaseState, WbStrength } from "./workbench.ts";
+
+/**
+ * Where the app leaves a culprit:
+ * - `detected`: on the Detected page (`rank` is the position);
+ * - `single_flag`: a case, but one warning sign only, so not on the Detected page;
+ * - `cleared`: a case the auditor cleared or concluded as no fraud;
+ * - `keyed_only`: on open red flags only as the person who keyed the entry, never a case;
+ * - `dismissed`: flagged only by tests the auditor dismissed;
+ * - `explained`: flagged, but every hit was explained away by a record;
+ * - `not_flagged`: no test touches them;
+ * - `unknown`: the name is not in the staff records.
+ */
+export const EvalStatus = z.enum([
+  "detected",
+  "single_flag",
+  "cleared",
+  "keyed_only",
+  "dismissed",
+  "explained",
+  "not_flagged",
+  "unknown",
+]);
+
+export const EvalAccusation = z.object({
+  name: z.string(),
+  person_id: z.string().nullable(),
+  /** null while the server has not scored it. */
+  correct: z.boolean().nullable(),
+  entries_cited: z.int(),
+  entries_matched: z.int(),
+  at: z.string().nullable(),
+});
+
+export const EvalCulprit = z.object({
+  name: z.string(),
+  title: z.string().nullable(),
+  /** The server's one-line account of what they did. */
+  what: z.string().nullable(),
+  person_id: z.string().nullable(),
+  status: EvalStatus,
+  /** 1-based position on the Detected page; null when not on it. */
+  rank: z.int().nullable(),
+  case_id: z.string().nullable(),
+  strength: WbStrength.nullable(),
+  state: WbCaseState.nullable(),
+  /** Open red flags on them, by test title. */
+  flags: z.array(z.string()),
+  /** Tests that hit them but were explained away, with the record that explained it. */
+  explained: z.array(z.object({ test: z.string(), reason: z.string() })),
+  accusation: EvalAccusation.nullable(),
+});
+
+/** One row of the Detected page, in its order. */
+export const EvalDetectedRow = z.object({
+  rank: z.int(),
+  case_id: z.string(),
+  person_id: z.string(),
+  name: z.string(),
+  reason: z.string(),
+  flags: z.array(z.string()),
+  culprit: z.boolean(),
+});
+
+/** The figures one evaluation run is judged by (stored per run once runs are kept). */
+export const EvalScore = z.object({
+  /** Named culprits plus the ones the server counts as missed. */
+  culprits: z.int(),
+  /** Culprits on the Detected page. */
+  detected_culprits: z.int(),
+  /** People on the Detected page. */
+  detected: z.int(),
+  /** detected_culprits ÷ detected; null with an empty page. */
+  precision: z.number().nullable(),
+  /** detected_culprits ÷ culprits; null with no culprits. */
+  recall: z.number().nullable(),
+  /** Culprits among the first `culprits` rows of the Detected page. */
+  top_hits: z.int(),
+  accusations_correct: z.int(),
+  accusations_wrong: z.int(),
+  units: z.int(),
+});
+
+export const Evaluation = z.object({
+  dataset: z.string(),
+  team: z.string().nullable(),
+  /** The server has released results for this dataset. */
+  released: z.boolean(),
+  fetched_at: z.iso.datetime({ offset: true }),
+  score: EvalScore,
+  culprits: z.array(EvalCulprit),
+  /** Culprits the server counts as missed; it does not name them. */
+  missed: z.int(),
+  detected: z.array(EvalDetectedRow),
+  /** Cases not on the Detected page: one warning sign only, or cleared by the auditor. */
+  other_cases: z.int(),
+  accusations: z.array(EvalAccusation),
+  units: z.object({ metered: z.int(), transaction: z.int(), question_documents: z.int() }),
+  /** Shared ClickHouse Cloud service (CLICKHOUSE_URL): null when not configured. */
+  cloud: z.object({ host: z.string(), ok: z.boolean(), error: z.string().nullable() }).nullable(),
+});
+
+export type EvalStatus = z.infer<typeof EvalStatus>;
+export type EvalAccusation = z.infer<typeof EvalAccusation>;
+export type EvalCulprit = z.infer<typeof EvalCulprit>;
+export type EvalDetectedRow = z.infer<typeof EvalDetectedRow>;
+export type EvalScore = z.infer<typeof EvalScore>;
+export type Evaluation = z.infer<typeof Evaluation>;

@@ -1,119 +1,62 @@
-import { type ReactNode, useEffect } from "react";
-import { NavLink, Outlet, useLocation } from "react-router";
+import type { ReactNode } from "react";
+import { Link, NavLink, Outlet } from "react-router";
 import { ConfigResponse } from "@audit-clue/contracts";
 import { type Loaded, useApi } from "./api.ts";
 import { Brand } from "./components/Brand.tsx";
 import { PreviewRevision } from "./components/PreviewRevision.tsx";
 import { RequireSession, useSession } from "./session.tsx";
 
-type NavItem = { to: string; label: string; admin?: boolean; match?: string[]; exact?: boolean };
+/** Admin tabs: one pill each. Evaluation is the only one. */
+const TABS = [{ to: "/admin", label: "Evaluation" }];
 
-const NAV: { group: string; items: NavItem[] }[] = [
-  {
-    group: "Workbench",
-    items: [
-      { to: "/app/cases", label: "Open the workbench" },
-      { to: "/app/graph", label: "Evidence graph" },
-    ],
-  },
-  {
-    group: "Data",
-    items: [
-      { to: "/admin", label: "Overview", exact: true },
-      { to: "/admin/figures", label: "Figures" },
-      { to: "/admin/records", label: "Records" },
-    ],
-  },
-  { group: "Team", items: [{ to: "/admin/users", label: "Users" }] },
-];
-
-const isActive = (path: string, n: NavItem) =>
-  (n.exact ? path === n.to : path.startsWith(n.to)) || (n.match ?? []).some((m) => path.startsWith(m));
+const pill = ({ isActive }: { isActive: boolean }) =>
+  `rounded-full px-3.5 py-1.5 text-[14px] transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${isActive ? "bg-panel font-medium text-ink shadow-[0_1px_2px_rgba(14,15,17,0.12)]" : "text-muted hover:text-ink"}`;
 
 function Shell() {
   const { user, logout } = useSession();
-  const { pathname } = useLocation();
   const config = useApi("/api/config", ConfigResponse);
-  useEffect(() => {
-    window.addEventListener("audit:budget-changed", config.reload);
-    return () => window.removeEventListener("audit:budget-changed", config.reload);
-  }, [config.reload]);
-  const c = config.data;
-  const final = c?.dataset === "final";
-  const initials = user.name
-    .split(" ")
-    .map((p) => p[0])
-    .filter(Boolean)
-    .slice(0, 2)
-    .join("");
-
+  const final = config.data?.dataset === "final";
   return (
-    <div className="flex min-h-full flex-col md:flex-row">
-      <aside className="flex shrink-0 flex-col border-b border-line bg-panel px-3 py-3 md:sticky md:top-0 md:h-screen md:w-60 md:overflow-y-auto md:border-r md:border-b-0 md:py-5">
-        <div className="px-2">
-          <Brand to="/app" />
-          <PreviewRevision />
-        </div>
-        {c && (
-          <div
-            className={`mx-2 mt-6 rounded-lg border px-3 py-2.5 ${final ? "border-final/30 bg-final/5" : "border-line bg-bg"}`}
-          >
-            <p className={`text-[12px] font-semibold uppercase tracking-wide ${final ? "text-final" : "text-ink-2"}`}>
-              {c.dataset}
-            </p>
-            <p className="mt-0.5 text-[12px] text-muted">{c.dry_run ? "Dry run · nothing is sent" : "Live requests"}</p>
-            <div className="mt-2.5 h-1 overflow-hidden rounded-full bg-line">
-              <div
-                className="h-full rounded-full bg-ink"
-                style={{ width: `${c.budget.limit ? Math.min(100, (c.budget.used / c.budget.limit) * 100) : 0}%` }}
-              />
-            </div>
-            <p className="mt-1.5 text-[12px] text-muted">
-              <span className="num text-ink">{c.budget.used}</span> of <span className="num">{c.budget.limit}</span>{" "}
-              units
-            </p>
+    <div className="min-h-full">
+      <header className="border-b border-line bg-panel">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-6 gap-y-3 px-4 py-3 md:px-8">
+          <div className="flex items-center gap-3">
+            <Brand to="/app" />
+            <PreviewRevision />
           </div>
-        )}
-        <nav className="mt-3 flex gap-4 overflow-x-auto md:mt-6 md:flex-col md:gap-5 md:overflow-visible">
-          {NAV.map(({ group, items }) => {
-            const shown = items.filter((n) => !n.admin || user.role === "admin");
-            if (!shown.length) return null;
-            return (
-              <div key={group} className="flex shrink-0 gap-0.5 md:flex-col">
-                <p className="hidden px-2.5 pb-1 text-[11px] font-medium text-faint md:block">{group}</p>
-                {shown.map((n) => (
-                  <NavLink
-                    key={n.to}
-                    to={n.to}
-                    end={n.exact}
-                    className={`rounded-md px-2.5 py-1.5 text-[14px] transition ${isActive(pathname, n) ? "bg-bg font-medium text-ink" : "text-muted hover:bg-bg hover:text-ink"}`}
-                  >
-                    {n.label}
-                  </NavLink>
-                ))}
-              </div>
-            );
-          })}
-        </nav>
-        <div className="mt-3 flex items-center gap-3 border-t border-line px-2 pt-2 md:mt-auto md:pt-4">
-          <span className="grid h-8 w-8 place-items-center rounded-full bg-ink text-[12px] font-semibold text-white">
-            {initials}
-          </span>
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-[13px] font-medium">{user.name}</p>
-            <p className="text-[12px] text-muted">{user.role}</p>
+          <nav aria-label="Admin" className="flex rounded-full border border-line bg-bg p-1">
+            {TABS.map((t) => (
+              <NavLink key={t.to} to={t.to} end className={pill}>
+                {t.label}
+              </NavLink>
+            ))}
+          </nav>
+          <div className="ml-auto flex items-center gap-4 text-[13px]">
+            {config.data && (
+              <span
+                className={`rounded px-2 py-0.5 text-[11px] font-bold tracking-[0.08em] ${final ? "bg-fraud text-white" : "bg-bg text-ink-2"}`}
+              >
+                {final ? "FINAL" : "PRACTICE"}
+              </span>
+            )}
+            <Link to="/app/cases" className="text-muted hover:text-ink">
+              Workbench
+            </Link>
+            <span className="hidden text-ink-2 sm:inline">{user.name}</span>
+            <button onClick={() => void logout()} className="text-muted hover:text-ink">
+              Log out
+            </button>
           </div>
-          <button onClick={() => void logout()} className="text-[12px] text-muted hover:text-ink">
-            Log out
-          </button>
         </div>
-      </aside>
-      <main
-        className={`workbench ${pathname.startsWith("/admin") ? "admin" : ""} min-w-0 flex-1 px-4 py-6 sm:px-8 lg:px-10`}
-      >
-        <div className="max-w-6xl">
+      </header>
+      <main className="mx-auto max-w-6xl px-4 py-8 md:px-8">
+        {user.role === "admin" ? (
           <Outlet />
-        </div>
+        ) : (
+          <p className="text-[14px] text-ink-2">
+            Evaluation is for admins: it names the culprits, which would bias anyone working the cases.
+          </p>
+        )}
       </main>
     </div>
   );

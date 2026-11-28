@@ -1,10 +1,7 @@
 import { type PropsWithChildren, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router";
-import { AdminDashboard } from "./admin/AdminDashboard.tsx";
-import { AdminRecords } from "./admin/AdminRecords.tsx";
-import { FigureDetail } from "./admin/FigureDetail.tsx";
-import { FiguresPage } from "./admin/FiguresPage.tsx";
+import { Evaluation } from "./admin/Evaluation.tsx";
 import { Layout } from "./Layout.tsx";
 import { DocumentViewer } from "./pages/DocumentViewer.tsx";
 import { Entry } from "./pages/Entry.tsx";
@@ -131,11 +128,9 @@ createRoot(document.getElementById("root")!).render(
           <Route path="users" element={<Navigate to="/app/account" replace />} />
         </Route>
         <Route path="admin" element={<Layout />}>
-          <Route index element={<AdminDashboard />} />
-          <Route path="figures" element={<FiguresPage />} />
-          <Route path="figures/:figureId" element={<FigureDetail />} />
-          <Route path="records/:table?" element={<AdminRecords />} />
-          <Route path="users" element={<Users />} />
+          <Route index element={<Evaluation />} />
+          <Route path="users" element={<Navigate to="/app/account" replace />} />
+          <Route path="*" element={<Navigate to="/admin" replace />} />
         </Route>
       </Routes>
     </BrowserRouter>

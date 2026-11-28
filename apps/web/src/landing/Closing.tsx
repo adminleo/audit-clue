@@ -8,7 +8,7 @@ const COLUMNS: { title: string; items: ([string, string] | string)[] }[] = [
     items: [
       ["Open the workbench", "/login"],
       ["Request access", "/signup"],
-      ["Explore the data", "/admin"],
+      ["Explore the data", "/app/intake"],
       ["Red flags", "#red-flags"],
     ],
   },

@@ -6,13 +6,12 @@
 import { type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { z } from "zod";
-import { WbCaseCard, WbCaseFile, WbProgress, WbTest } from "@audit-clue/contracts";
+import { flagsByPerson, isDetected, WbCaseCard, WbCaseFile, WbProgress, WbTest } from "@audit-clue/contracts";
 import { api } from "../api.ts";
 import { useLlmEnabled } from "../components/llm.ts";
 import { useWb } from "./data.tsx";
 import { DrawerContent, useDrawer } from "./drawer.tsx";
 import { n, usd } from "./format.ts";
-import { isDetected } from "./CasesScreen.tsx";
 import { sourceOf, storySteps } from "./guide.tsx";
 import { Btn, Dots, SourceChip, STATE_LABEL, STRENGTH_LABEL, useWide, Working } from "./ui.tsx";
 
@@ -123,13 +122,7 @@ export function ChatScreen() {
   const cards = useWb("/api/wb/cases", Cards);
   const tests = useWb("/api/wb/tests", Tests);
   // Which red flags caught each person: the guide always says who is flagged and why.
-  const flagsOf = useMemo(() => {
-    const m = new Map<string, string[]>();
-    for (const t of tests.data ?? [])
-      if (t.unexplained > 0 && t.status !== "dismissed")
-        for (const p of t.people) m.set(p.person_id, [...(m.get(p.person_id) ?? []), t.title]);
-    return m;
-  }, [tests.data]);
+  const flagsOf = useMemo(() => flagsByPerson(tests.data ?? []), [tests.data]);
   /** When the walk follows one red flag (?flag=…), only its people, in case order. */
   const [walk, setWalk] = useState<string[] | null>(null);
   const progress = useWb("/api/wb/progress", WbProgress);

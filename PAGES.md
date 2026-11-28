@@ -1,6 +1,6 @@
 # PAGES
 
-The auditor workbench lives under `/app`, reached from one header with two tabs: **Detected · Chat**. Red flags ("How we found them") and the workflow screens sit in the user menu. The other workflow screens (Intake, How it should work, Requests, Report, graph) sit in the user menu; the admin dashboard is under `/admin`. Every conclusion links back to the ledger rows or the document passage behind it in one click.
+The auditor workbench lives under `/app`, reached from one header with two tabs: **Detected · Chat**. Red flags ("How we found them") and the workflow screens (Intake, How it should work, Requests, Report, graph) sit in the user menu; admins also find **Evaluation** there, under `/admin`. Every conclusion links back to the ledger rows or the document passage behind it in one click.
 Demo path (target < 60 s): **Cases → a case (breadcrumbs) → its evidence beside it → Tell me the story → Report**, or **Chat → Start with the strongest case → Tell me the story**.
 
 ## Sitemap
@@ -13,7 +13,7 @@ Demo path (target < 60 s): **Cases → a case (breadcrumbs) → its evidence bes
 | `/app/tests`                                                              | Red flags                                                  | header tab, "found by" links on cases, overview, chat           |
 | `/app/chat`, `/app/chat?case={case_id}`                                   | Full-screen guide through the cases                        | header tab, "Walk me through them", "Discuss in Chat" on a case |
 | `/app/intake`, `/app/rules`, `/app/requests`, `/app/report`, `/app/graph` | Workflow screens                                           | user menu, links inside screens                                 |
-| `/app/account`, `/admin`                                                  | Account and passkeys, admin dashboard                      | user menu                                                       |
+| `/app/account`, `/admin`                                                  | Account and passkeys, Evaluation (admins)                  | user menu                                                       |
 
 ## Landing — `/`
 
@@ -23,7 +23,7 @@ Demo path (target < 60 s): **Cases → a case (breadcrumbs) → its evidence bes
 
 ## Shell (every `/app` screen)
 
-- **Header:** engagement ("Anron Manufacturing · FY2025"), tabs **Detected · Chat**, ⌘K "Jump to…" (hidden on phones), the dataset badge (PRACTICE grey, **FINAL red**, "· dry run" when nothing is sent), on wide screens the efficiency figure "N requests per proven person" (requests used ÷ people whose accusation draft's last proof check is "proven"; "No one proven yet" before that), the pill "N of 60 requests" (links to Requests), user menu (Intake, How it should work, Requests, Report and accusations, Evidence graph, Your account and passkeys, Admin dashboard, Log out). No stepper, no header search: questions go to Chat.
+- **Header:** engagement ("Anron Manufacturing · FY2025"), tabs **Detected · Chat**, ⌘K "Jump to…" (hidden on phones), the dataset badge (PRACTICE grey, **FINAL red**, "· dry run" when nothing is sent), on wide screens the efficiency figure "N requests per proven person" (requests used ÷ people whose accusation draft's last proof check is "proven"; "No one proven yet" before that), the pill "N of 60 requests" (links to Requests), user menu (Intake, How it should work, Requests, Report and accusations, Evidence graph, Your account and passkeys, Evaluation for admins, Log out). No stepper, no header search: questions go to Chat.
 - **Evidence drawer:** every source chip and every clickable number opens it: the exact ledger rows or the document passage, highlighted, a small chart only where the shape is the story (pay over time, claims bunching under a limit), and a collapsed "How this was computed" (the rule + the query). Slides in from the right (≈200 ms), a third of the width; Esc closes it.
 - **Leaving a page closes its evidence**, so it never floats over the next screen. On Cases and Chat the evidence is docked as a column beside the content, never over it.
 - **Reads:** `GET /api/wb/progress`, `GET /api/config`, `GET /api/wb/source?id=`.
@@ -94,22 +94,16 @@ Every PDF original (intake files, policy PDFs in the drawer, returned documents)
 
 ## Your account — `/app/account`
 
-Your passkeys for every role; admins also manage users and approve signups here (same page as `/admin/users`). `/app/users` redirects here.
+Your passkeys for every role; admins also manage users and approve signups here (`/admin/users` redirects here). `/app/users` redirects here.
 
 ## Evidence graph — `/app/graph`
 
 The stored evidence graph (shared accounts, clusters, paths); edge sources open the evidence drawer.
 
-## (g) Admin dashboard — `/admin` and `/admin/records/{table}`
+## (g) Evaluation — `/admin` (admins only)
 
-- **Purpose:** explore the free data before any lead exists; spot base rates and odd patterns by eye.
-- **Reads:** `GET /api/admin/{overview,monthly,people,accounts,funnel}`, `GET /api/admin/records/{table}`.
-- **Shows:** ledger overview figures; leads and units funnel; entries per month stacked by source (after-year-end months shaded); top preparers, top approvers and self-approvers; account debit/credit/net; records tables (staff, suppliers, customers, disclosures, delegations, access rights, authority matrix) with person IDs linked to the case file.
-- **Actions:** isolate one source in the chart; filter accounts and records rows; open a person case file; download the source CSV.
-
-## (h) Figures — `/admin/figures` and `/admin/figures/{figure_id}`
-
-- **Purpose:** turn the dataset into pictures worth showing a judge, drawn by F13 Espresso from requests the server writes from chDB.
-- **Reads:** `GET /api/admin/espresso`, `GET /api/admin/figures/presets`, `GET /api/admin/figures`, `GET /api/admin/figures/{figure_id}`.
-- **Shows:** key status and expiry; ledger figures (entries by source and per month, top preparers, self-approvals, Finance org chart, payment-rights Venn, approval limits, delegations Gantt, disclosures timeline, leads by status, lead lifecycle flowchart, fraud-pattern mind map), each with the exact words sent; a "draw anything" studio (labels, 55 label languages, optional photo); a gallery of every figure. Detail page: the drawing, a drawing↔photo blend when a photo came back, timing and size.
-- **Actions:** draw, redraw, draw all missing; download SVG or photo; edit a free request's words and draw again.
+- **Purpose:** how well the app finds the culprits, judged by the challenge server, not by us. Admins only: it names the culprits, which would bias anyone working the cases.
+- **Shell:** a header with the logo (back to the workbench), one pill tab **Evaluation**, the dataset badge, Workbench, the user and Log out. No sidebar. Other `/admin/*` paths redirect to `/admin`.
+- **Reads:** `GET /api/admin/evaluation` (`?fresh=1` from "Read results again"). The server side reads `GET /api/{dataset}/team` with the team token (no units).
+- **Shows:** four figures (culprits on the Detected page of all culprits, with recall; Detected page that is right, with precision and hits in the first N rows; accusations right and wrong; units metered per culprit found); the Detected page as a strip of squares in screen order, culprits filled, a line after the first N rows, culprits missing from the page dashed amber; the culprits table (what the server says they did, where the app leaves them: rank, a single warning sign, cleared, only keyed, dismissed, explained away by a named record, or no test at all; their open red flags; our accusation and entries matched); wrong accusations; innocent people on the Detected page with their red flags; the shared ClickHouse Cloud connection.
+- **Same rule as the workbench:** "detected" is `detectedCases()` from the contracts, the function the Detected page itself uses.

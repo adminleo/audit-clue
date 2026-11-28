@@ -28,14 +28,14 @@ free data (ledger + records zip) ──► detectors in ClickHouse (chDB) ──
 
 ## Partner technologies
 
-| Partner                      | Used for                                                                                                                 |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| **ClickHouse** (chDB)        | ledger, records, detector SQL, trail of every request, model call and accusation                                         |
-| **Google DeepMind — Gemini** | document reading (incl. scans/photos), hypothesis generation, reasoning drafts                                           |
-| **Vonage** Verify            | second factor on the accusation gate                                                                                     |
-| **Aikido**                   | security scanning of this repository                                                                                     |
-| **F13 Espresso**             | figures in the admin dashboard: charts, org charts, Venn, Gantt and timelines written from the ledger, plus free drawing |
-| Docling (open source)        | PDF and scan parsing with page/bbox provenance                                                                           |
+| Partner                       | Used for                                                                                                                                                |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **ClickHouse** (chDB + Cloud) | ledger, records, detector SQL, trail of every request, model call and accusation (chDB); the team's shared ClickHouse Cloud service for evaluation runs |
+| **Google DeepMind — Gemini**  | document reading (incl. scans/photos), hypothesis generation, reasoning drafts                                                                          |
+| **Vonage** Verify             | second factor on the accusation gate                                                                                                                    |
+| **Aikido**                    | security scanning of this repository                                                                                                                    |
+| **F13 Espresso**              | figure drawing from the ledger (server API; no screen since the admin became Evaluation)                                                                |
+| Docling (open source)         | PDF and scan parsing with page/bbox provenance                                                                                                          |
 
 Details: [PARTNERS.md](PARTNERS.md).
 
