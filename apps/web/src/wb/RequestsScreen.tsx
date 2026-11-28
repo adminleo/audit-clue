@@ -8,6 +8,7 @@ import { Link, useNavigate, useParams } from "react-router";
 import { WbRequests, WbReturned, WbSent, type WbSuggestion } from "@audit-clue/contracts";
 import { api } from "../api.ts";
 import { useDecide, useWb, useWbCtx } from "./data.tsx";
+import { PdfViewer } from "../pdf/PdfViewer.tsx";
 import { RowsTable } from "./drawer.tsx";
 import { cap, n, of, when } from "./format.ts";
 import {
@@ -453,6 +454,7 @@ function ReturnedView({ requestKey }: { requestKey: string }) {
   const runKey = d ? `${requestKey}:${total}` : null;
   const [settled, setSettled] = useState<string | null>(null);
   const animating = runKey !== settled;
+  const [hot, setHot] = useState<number | null>(null);
 
   useEffect(() => {
     if (!runKey) return;
@@ -489,16 +491,18 @@ function ReturnedView({ requestKey }: { requestKey: string }) {
 
       {d && (
         <>
-          <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
-            <section className="min-w-0">
+          <div className="mt-6 grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
+            <section className="min-w-0 lg:sticky lg:top-4">
               <h2 className="text-[13px] font-semibold text-ink-2">
                 Documents <span className="num font-normal text-muted">· {n(d.documents.length)}</span>
               </h2>
               <div className="mt-3 space-y-4">
                 {d.documents.length === 0 && <Empty>No documents came back with this request.</Empty>}
                 {d.documents.map((doc) => {
-                  const pdf = doc.content_type.includes("pdf");
+                  const pdf = doc.content_type.includes("pdf") || doc.filename.toLowerCase().endsWith(".pdf");
                   const html = doc.content_type.includes("html");
+                  const mine = d.checks.filter((c) => c.document_id === doc.document_id && c.quote);
+                  const hotCheck = hot === null ? null : d.checks[hot];
                   return (
                     <div key={doc.document_id} className="overflow-hidden rounded-lg border border-line bg-panel">
                       <div className="flex items-center justify-between gap-3 border-b border-line px-3 py-2">
@@ -512,11 +516,20 @@ function ReturnedView({ requestKey }: { requestKey: string }) {
                           Open in a new tab
                         </a>
                       </div>
-                      {pdf || html ? (
+                      {pdf ? (
+                        <PdfViewer
+                          key={doc.raw_url}
+                          url={doc.raw_url}
+                          name={doc.filename}
+                          highlights={mine.map((c) => c.quote!)}
+                          focus={hotCheck?.document_id === doc.document_id ? hotCheck.quote : null}
+                          className="h-[70vh]"
+                        />
+                      ) : html ? (
                         <iframe
                           src={doc.raw_url}
                           title={doc.filename}
-                          sandbox={html ? "" : undefined}
+                          sandbox=""
                           className="h-[560px] w-full bg-panel"
                         />
                       ) : (
@@ -538,75 +551,85 @@ function ReturnedView({ requestKey }: { requestKey: string }) {
               </div>
             </section>
 
-            <section className="min-w-0">
-              <h2 className="text-[13px] font-semibold text-ink-2">
-                Ledger lines{" "}
-                <span className="num font-normal text-muted">· {of(d.ledger.rows.length, d.ledger.total)}</span>
-              </h2>
-              <div className="mt-3 rounded-lg border border-line bg-panel p-3">
-                {d.ledger.columns.length === 0 ? (
-                  <Empty>These entries could not be read from the ledger.</Empty>
-                ) : (
-                  <RowsTable rows={d.ledger} dense />
-                )}
-              </div>
-            </section>
-          </div>
-
-          <section className="mt-10">
-            <h2 className="text-[13px] font-semibold text-ink-2">
-              Checks <span className="num font-normal text-muted">· {n(total)}</span>
-            </h2>
-            <div className="mt-3">
-              {total === 0 ? (
-                <Empty>
-                  No fields read from these documents yet. They are read when a live request returns; until then,
-                  compare the document with the ledger lines above.
-                </Empty>
-              ) : (
-                <>
-                  <div className="mb-3 min-h-5">
-                    {animating ? (
-                      <Working>Matching the document against the ledger…</Working>
-                    ) : (
-                      <p className="text-[13px] text-ink-2">
-                        <span className="num">{of(matches, total)}</span> checks match
-                        {contradictions > 0 && (
-                          <>
-                            {" "}
-                            · <span className="font-medium text-open">{n(contradictions)} to look at</span>
-                          </>
+            <div className="min-w-0 space-y-8">
+              <section>
+                <h2 className="text-[13px] font-semibold text-ink-2">
+                  Checks <span className="num font-normal text-muted">· {n(total)}</span>
+                </h2>
+                <div className="mt-3">
+                  {total === 0 ? (
+                    <Empty>
+                      No fields read from these documents yet. They are read when a live request returns; until then,
+                      compare the document with the ledger lines below.
+                    </Empty>
+                  ) : (
+                    <>
+                      <div className="mb-3 min-h-5">
+                        {animating ? (
+                          <Working>Matching the document against the ledger…</Working>
+                        ) : (
+                          <p className="text-[13px] text-ink-2">
+                            <span className="num">{of(matches, total)}</span> checks match
+                            {contradictions > 0 && (
+                              <>
+                                {" "}
+                                · <span className="font-medium text-open">{n(contradictions)} to look at</span>
+                              </>
+                            )}
+                            {unsettled > 0 && ` · ${n(unsettled)} not settled`}
+                            <span className="text-muted"> · hover a check to see it on the page</span>
+                          </p>
                         )}
-                        {unsettled > 0 && ` · ${n(unsettled)} not settled`}
-                      </p>
-                    )}
-                  </div>
-                  <ul className="space-y-2">
-                    {d.checks.map((c, i) => {
-                      const style = CHECK_STYLE[c.status];
-                      return (
-                        <li
-                          key={i}
-                          className={`wb-tick-in flex items-start gap-3 rounded-lg border px-4 py-3 ${style.box}`}
-                          style={{ "--i": i } as CSSProperties}
-                        >
-                          <span className="mt-0.5">{c.status === "match" ? <Tick /> : <Mark kind={c.status} />}</span>
-                          <div className="min-w-0 flex-1">
-                            <p className="text-[14px] font-medium">
-                              {c.label}{" "}
-                              <span className={`ml-1 text-[12px] font-medium ${style.word}`}>{style.text}</span>
-                            </p>
-                            <p className="mt-0.5 text-[13px] text-ink-2">{c.detail}</p>
-                          </div>
-                          <SourceChip source={c.source} />
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </>
-              )}
+                      </div>
+                      <ul className="space-y-2">
+                        {d.checks.map((c, i) => {
+                          const style = CHECK_STYLE[c.status];
+                          return (
+                            <li
+                              key={i}
+                              tabIndex={c.quote ? 0 : undefined}
+                              onMouseEnter={() => setHot(i)}
+                              onMouseLeave={() => setHot(null)}
+                              onFocus={() => setHot(i)}
+                              onBlur={() => setHot(null)}
+                              className={`wb-tick-in flex items-start gap-3 rounded-lg border px-4 py-3 outline-none ${style.box} ${hot === i ? "ring-1 ring-accent/50" : ""}`}
+                              style={{ "--i": i } as CSSProperties}
+                            >
+                              <span className="mt-0.5">
+                                {c.status === "match" ? <Tick /> : <Mark kind={c.status} />}
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <p className="text-[14px] font-medium">
+                                  {c.label}{" "}
+                                  <span className={`ml-1 text-[12px] font-medium ${style.word}`}>{style.text}</span>
+                                </p>
+                                <p className="mt-0.5 text-[13px] text-ink-2">{c.detail}</p>
+                              </div>
+                              <SourceChip source={c.source} />
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </>
+                  )}
+                </div>
+              </section>
+
+              <section>
+                <h2 className="text-[13px] font-semibold text-ink-2">
+                  Ledger lines{" "}
+                  <span className="num font-normal text-muted">· {of(d.ledger.rows.length, d.ledger.total)}</span>
+                </h2>
+                <div className="mt-3 rounded-lg border border-line bg-panel p-3">
+                  {d.ledger.columns.length === 0 ? (
+                    <Empty>These entries could not be read from the ledger.</Empty>
+                  ) : (
+                    <RowsTable rows={d.ledger} dense />
+                  )}
+                </div>
+              </section>
             </div>
-          </section>
+          </div>
         </>
       )}
     </div>

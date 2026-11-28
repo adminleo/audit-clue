@@ -126,16 +126,8 @@ function RuleCard({ rule }: { rule: WbRule }) {
               “{rule.policy.quote}”
             </blockquote>
             <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[12px] text-muted">
-              <a
-                href={rule.policy.pdf_url}
-                target="_blank"
-                rel="noreferrer"
-                className="num text-ink-2 underline decoration-faint underline-offset-[3px] hover:decoration-ink"
-              >
-                {rule.policy.doc} ↗
-              </a>
-              <span>{rule.policy.label}</span>
               <SourceChip source={rule.policy.source} />
+              <span>{rule.policy.label}</span>
             </div>
           </>
         ) : (

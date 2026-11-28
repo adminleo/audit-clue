@@ -8,6 +8,7 @@ import { Link, useParams } from "react-router";
 import { type WbField, type WbIntakeFile, WbIntake, WbIntakeDoc } from "@audit-clue/contracts";
 import { useDecide, useWb } from "./data.tsx";
 import { n, of, when } from "./format.ts";
+import { PdfViewer } from "../pdf/PdfViewer.tsx";
 import { Btn, decidedTitle, draftBorder, Empty, ErrorLine, Tick, Working } from "./ui.tsx";
 
 const PAGE = "mx-auto w-full max-w-[1200px] px-8 py-8";
@@ -243,6 +244,7 @@ function FileView({ fileId }: { fileId: string }) {
   const { data, error } = useWb(`/api/wb/intake/file?id=${encodeURIComponent(fileId)}`, WbIntakeDoc);
   const decide = useDecide();
   const [active, setActive] = useState<number | null>(null);
+  const [asText, setAsText] = useState(false);
   const [busy, setBusy] = useState(false);
 
   async function confirm(file: WbIntakeFile) {
@@ -271,6 +273,11 @@ function FileView({ fileId }: { fileId: string }) {
 
   const { file, original, fields } = data;
   const check = file.status === "check";
+  const pdfUrl = file.kind === "pdf" ? original.raw_url : null;
+  // What to look for on the page: the exact text a field was read from, else its value.
+  const needles = fields.map((f) =>
+    original.text && f.start !== null && f.end !== null ? original.text.slice(f.start, f.end) : f.value,
+  );
   return (
     <div className={PAGE}>
       {back}
@@ -304,21 +311,41 @@ function FileView({ fileId }: { fileId: string }) {
       )}
 
       <div className="mt-6 grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_420px]">
-        <section className="flex max-h-[calc(100vh-20rem)] min-h-[320px] flex-col rounded-xl border border-line bg-panel">
-          <header className="flex items-center justify-between border-b border-line px-5 py-2.5">
+        <section className="flex max-h-[calc(100vh-20rem)] min-h-[320px] flex-col overflow-hidden rounded-xl border border-line bg-panel">
+          <header className="flex items-center justify-between gap-3 border-b border-line px-5 py-2.5">
             <h2 className="text-[13px] font-semibold text-ink-2">The original</h2>
-            {original.raw_url && (
-              <a
-                href={original.raw_url}
-                target="_blank"
-                rel="noreferrer"
-                className="text-[13px] text-ink-2 underline decoration-faint underline-offset-[3px] hover:decoration-ink"
-              >
-                Open the file ↗
-              </a>
-            )}
+            <span className="flex items-center gap-3">
+              {pdfUrl && original.text && (
+                <button
+                  type="button"
+                  onClick={() => setAsText((t) => !t)}
+                  className="text-[13px] text-ink-2 underline decoration-faint underline-offset-[3px] hover:decoration-ink"
+                >
+                  {asText ? "Show the page" : "Show the text as read"}
+                </button>
+              )}
+              {original.raw_url && (
+                <a
+                  href={original.raw_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-[13px] text-ink-2 underline decoration-faint underline-offset-[3px] hover:decoration-ink"
+                >
+                  Open the file ↗
+                </a>
+              )}
+            </span>
           </header>
-          {original.text ? (
+          {pdfUrl && !asText ? (
+            <PdfViewer
+              key={pdfUrl}
+              url={pdfUrl}
+              name={file.title}
+              highlights={needles}
+              focus={active === null ? null : (needles[active] ?? null)}
+              className="min-h-0 flex-1"
+            />
+          ) : original.text ? (
             <OriginalText text={original.text} fields={fields} active={active} />
           ) : (
             <div className="p-5">

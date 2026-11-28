@@ -288,6 +288,10 @@ export class Workbench {
           return at >= 0 ? [{ start: at, end: at + q.quote.length }] : [];
         }),
         open_url: `/api/documents/${documentId}/raw`,
+        pdf_url:
+          found.content_type.includes("pdf") || found.filename.toLowerCase().endsWith(".pdf")
+            ? `/api/documents/${documentId}/raw`
+            : null,
       },
       more: null,
       computed: {
@@ -503,6 +507,8 @@ export class Workbench {
           ? `${e.extracted_value ?? "—"} vs ${e.compared_to.value} (${e.compared_to.source})`
           : `“${e.quote}”`,
         source: e.document_id ? { source_id: `doc:${e.document_id}`, label: "document" } : null,
+        quote: e.quote || null,
+        document_id: e.document_id ?? null,
       })),
     };
   }
