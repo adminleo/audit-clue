@@ -22,6 +22,7 @@ import { DrawerContent, useDrawer } from "./drawer.tsx";
 import { AuditReplay } from "./replay.tsx";
 import { AccusationsLine, CaseAccusation, useAccusationStates } from "./CaseAccusation.tsx";
 import { AnalystDatasets } from "./AnalystDatasets.tsx";
+import { PracticeEvaluation } from "./PracticeEvaluation.tsx";
 import { analystPeople, type AnalystPerson } from "./analyst-people.ts";
 import { AnalystColumnLabels, AnalystPersonRow } from "./AnalystPersonRow.tsx";
 import { n } from "./format.ts";
@@ -39,16 +40,21 @@ const KEY =
   "min-w-[22px] rounded-md border border-line-2 border-b-2 bg-panel px-1.5 py-0.5 text-center font-sans text-[11px] font-medium text-ink-2";
 
 /** Ranked investigation leads and checker evidence share one row per person. */
-function CasesOverview() {
+function CasesOverview({ dataset }: { dataset?: string }) {
   const navigate = useNavigate();
   const cards = useWb("/api/wb/cases", Cards);
-  const practice = useWb("/api/wb/practice-results", PracticeResultsResponse);
+  const practice = useWb(
+    !dataset || dataset === "practice" ? "/api/wb/practice-results" : null,
+    PracticeResultsResponse,
+  );
+  const isPractice = dataset === "practice" || (!dataset && !!practice.data);
+  const reference = isPractice ? practice.data : null;
   const progress = useWb("/api/wb/progress", WbProgress);
   const tests = useWb("/api/wb/tests", Tests);
   const flagsOf = useMemo(() => tests.data && flagsByPerson(tests.data), [tests.data]);
   const { primary, others, detectedCount } = useMemo(
-    () => analystPeople(cards.data ?? [], flagsOf, practice.data?.people ?? []),
-    [cards.data, flagsOf, practice.data],
+    () => analystPeople(cards.data ?? [], flagsOf, reference?.people ?? []),
+    [cards.data, flagsOf, reference],
   );
   const [showAll, setShowAll] = useState(false);
   const visible = useMemo(() => (showAll ? [...primary, ...others] : primary), [showAll, primary, others]);
@@ -90,80 +96,91 @@ function CasesOverview() {
     </motion.div>
   );
   return (
-    <section aria-labelledby="investigation-findings">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h2 id="investigation-findings" className="text-[21px] font-semibold tracking-[-0.02em]">
-            Investigation findings
-          </h2>
-          {cards.data && tests.data && (
-            <p className="mt-1 max-w-[640px] text-[14px] text-muted">
-              {n(detectedCount)} investigation {detectedCount === 1 ? "lead" : "leads"} based on independent warning
-              signs, documentary proof, or an auditor’s decision.
-              {p && (
-                <>
-                  {" "}
-                  Scanned {n(p.ledger_lines)} ledger lines and {n(p.record_files)} record files.
-                </>
-              )}
-            </p>
-          )}
-          {confirmedCount > 0 && (
-            <p className="mt-1 text-sm font-medium text-ink">
-              The Practice checker confirmed fraud for {n(confirmedCount)} {confirmedCount === 1 ? "person" : "people"}.
-            </p>
-          )}
-        </div>
-        <div className="flex items-center gap-4">
-          <p
-            className="hidden items-center gap-1.5 text-[12px] text-muted md:flex"
-            aria-label="J and K move, Enter opens"
-          >
-            <kbd className={KEY}>J</kbd>
-            <kbd className={KEY}>K</kbd>
-            <span className="mr-2">move</span>
-            <kbd className={KEY}>Enter</kbd>
-            <span>opens</span>
-          </p>
-          <ScanButton />
-        </div>
-      </div>
-      {cards.error && <ErrorLine error={cards.error} />}
-      {tests.error && <ErrorLine error={tests.error} />}
-      {practice.error && <ErrorLine error={`Could not load confirmed Practice results. ${practice.error}`} />}
-      {practice.data?.people.length === 0 && (
-        <p className="mt-3 text-sm text-muted">Verified Practice results are unavailable for this dataset.</p>
-      )}
-      <div className="mt-6 text-[12px] text-muted">
-        <TagLegend />
-      </div>
-      <div className="mt-3 border-t border-line">
-        <AnalystColumnLabels />
-        <AnimatePresence initial={false}>{primary.map(row)}</AnimatePresence>
-        {!primary.length && loading && <PageWorking>Loading investigation findings…</PageWorking>}
-        {!primary.length && !loading && cards.data && tests.data && (
-          <p className="px-4 py-6 text-[14px] text-muted">No investigation leads meet the evidence threshold yet.</p>
-        )}
-      </div>
-      {others.length > 0 && (
-        <section className="mt-6" aria-label="Also flagged">
-          <button
-            type="button"
-            aria-expanded={showAll}
-            onClick={() => setShowAll((v) => !v)}
-            className="px-4 text-[13px] font-medium text-accent hover:underline"
-          >
-            {showAll ? "Hide" : "Show"} the other {n(others.length)} flagged {others.length === 1 ? "person" : "people"}
-          </button>
-          <Reveal show={showAll}>
-            <div className="mt-2 border-t border-line opacity-80">
-              <AnimatePresence initial={false}>{others.map(row)}</AnimatePresence>
-            </div>
-          </Reveal>
+    <>
+      {isPractice && (
+        <section aria-labelledby="practice-evaluation" className="mb-7">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 id="practice-evaluation" className="text-[22px] font-semibold tracking-[-0.02em]">
+              Practice evaluation
+            </h2>
+            <ScanButton label="Re-evaluate Practice" />
+          </div>
+          <PracticeEvaluation result={practice.data} error={practice.error} />
         </section>
       )}
-      <AccusationsLine />
-    </section>
+      <section aria-labelledby="investigation-findings">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <h2 id="investigation-findings" className="text-[21px] font-semibold tracking-[-0.02em]">
+              Investigation findings
+            </h2>
+            {cards.data && tests.data && (
+              <p className="mt-1 max-w-[640px] text-[14px] text-muted">
+                {n(detectedCount)} investigation {detectedCount === 1 ? "lead" : "leads"} based on independent warning
+                signs, documentary proof, or an auditor’s decision.
+                {p && (
+                  <>
+                    {" "}
+                    Scanned {n(p.ledger_lines)} ledger lines and {n(p.record_files)} record files.
+                  </>
+                )}
+              </p>
+            )}
+            {confirmedCount > 0 && (
+              <p className="mt-1 text-sm font-medium text-ink">
+                The Practice checker confirmed fraud for {n(confirmedCount)}{" "}
+                {confirmedCount === 1 ? "person" : "people"}.
+              </p>
+            )}
+          </div>
+          <div className="flex items-center gap-4">
+            <p
+              className="hidden items-center gap-1.5 text-[12px] text-muted md:flex"
+              aria-label="J and K move, Enter opens"
+            >
+              <kbd className={KEY}>J</kbd>
+              <kbd className={KEY}>K</kbd>
+              <span className="mr-2">move</span>
+              <kbd className={KEY}>Enter</kbd>
+              <span>opens</span>
+            </p>
+            {!isPractice && <ScanButton />}
+          </div>
+        </div>
+        {cards.error && <ErrorLine error={cards.error} />}
+        {tests.error && <ErrorLine error={tests.error} />}
+        <div className="mt-6 text-[12px] text-muted">
+          <TagLegend />
+        </div>
+        <div className="mt-3 border-t border-line">
+          <AnalystColumnLabels />
+          <AnimatePresence initial={false}>{primary.map(row)}</AnimatePresence>
+          {!primary.length && loading && <PageWorking>Loading investigation findings…</PageWorking>}
+          {!primary.length && !loading && cards.data && tests.data && (
+            <p className="px-4 py-6 text-[14px] text-muted">No investigation leads meet the evidence threshold yet.</p>
+          )}
+        </div>
+        {others.length > 0 && (
+          <section className="mt-6" aria-label="Also flagged">
+            <button
+              type="button"
+              aria-expanded={showAll}
+              onClick={() => setShowAll((v) => !v)}
+              className="px-4 text-[13px] font-medium text-accent hover:underline"
+            >
+              {showAll ? "Hide" : "Show"} the other {n(others.length)} flagged{" "}
+              {others.length === 1 ? "person" : "people"}
+            </button>
+            <Reveal show={showAll}>
+              <div className="mt-2 border-t border-line opacity-80">
+                <AnimatePresence initial={false}>{others.map(row)}</AnimatePresence>
+              </div>
+            </Reveal>
+          </section>
+        )}
+        <AccusationsLine />
+      </section>
+    </>
   );
 }
 
@@ -279,9 +296,5 @@ function LiveCaseDetail({ caseId }: { caseId: string }) {
 export function CasesScreen() {
   const { caseId } = useParams();
   if (caseId) return <LiveCaseDetail caseId={caseId} />;
-  return (
-    <AnalystDatasets>
-      <CasesOverview />
-    </AnalystDatasets>
-  );
+  return <AnalystDatasets>{(dataset) => <CasesOverview dataset={dataset} />}</AnalystDatasets>;
 }

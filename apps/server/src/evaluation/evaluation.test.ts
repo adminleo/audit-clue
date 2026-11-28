@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { type EvidenceItem, Lead, type WbCaseCard, type WbTest } from "@audit-clue/contracts";
-import { computeLiveEvaluation, evaluate, type EvalInput, type TeamResults } from "./index.ts";
+import { computeLiveEvaluation, currentProofTotals, evaluate, type EvalInput, type TeamResults } from "./index.ts";
 
 // Invented people and results only (public repo): no Practice names.
 const people = new Map([
@@ -231,6 +231,12 @@ describe("evaluate", () => {
       planner_found: 1,
       planner_wrong: 0,
       cached_entries: 2,
+    });
+    const cards = [card("p-1", "50"), card("p-1", "90"), card("p-2", "900")];
+    expect(currentProofTotals(cards, evidence, new Set(["p-2"]))).toEqual({
+      proven_right: 0,
+      proven_wrong: 1,
+      proven_total: 1,
     });
   });
 });

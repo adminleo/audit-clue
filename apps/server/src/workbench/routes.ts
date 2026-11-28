@@ -5,7 +5,8 @@ import type { Config } from "../config.ts";
 import type { Db } from "../db.ts";
 import type { PbcClient } from "../pbc/client.ts";
 import type { Store } from "../store.ts";
-import { evaluationFor } from "../evaluation/index.ts";
+import { currentProofTotals, evaluationFor } from "../evaluation/index.ts";
+import { syntheticRuns } from "../benchmark/routes.ts";
 import { Workbench, WbError } from "./engine.ts";
 import { readPracticeResults } from "./practice-results.ts";
 import { LlmError } from "../llm/model.ts";
@@ -70,7 +71,18 @@ export function workbenchRoutes(
     "/api/wb/cases": async (req: Req) => json(await (await bench(req)).cases()),
     "/api/wb/practice-results": async (req: Req) => {
       const { cfg, db, store } = await context(req);
-      return json(await readPracticeResults(cfg, db, () => store.accusationLog()));
+      const result = await readPracticeResults(cfg, db, () => store.accusationLog());
+      if (!result?.people.length) return json(result);
+      try {
+        const wb = await bench(req);
+        const reference = new Set(result.people.map((person) => person.person_id));
+        const proof = currentProofTotals(await wb.cases(), wb.evidenceItems(), reference);
+        return json({ ...result, proof: { ...proof, evaluated_at: new Date().toISOString() } });
+      } catch (err) {
+        // The verified submissions are still available if the current investigation could not be scored.
+        console.warn("[wb] Practice proof unavailable", err instanceof Error ? err.name : "unknown error");
+        return json(result);
+      }
     },
     "/api/wb/cases/:case_id": async (req: Req) => json(await (await bench(req)).caseFile(req.params.case_id ?? "")),
     // Second opinion (advisory): GET the last one, POST asks Gemini again. 503 without GEMINI_API_KEY.
@@ -133,10 +145,15 @@ export function workbenchRoutes(
     // Cloud. Admins only: it names culprits.
     "/api/admin/evaluation": async (req: Req) => {
       const admin = requireUser(req, "admin");
-      const { cfg, pbc } = await context(req);
       const rescan = query(req, "rescan") === "1";
       const fresh = rescan || query(req, "fresh") === "1";
-      return json(await evaluationFor(cfg, pbc, await bench(req), { fresh, rescan, openedBy: admin.name }));
+      const [evaluation, synthetic] = await Promise.all([
+        context(req).then(async ({ cfg, pbc }) =>
+          evaluationFor(cfg, pbc, await bench(req), { fresh, rescan, openedBy: admin.name }),
+        ),
+        rescan ? syntheticRuns.rescoreAll() : syntheticRuns.summaries(),
+      ]);
+      return json({ ...evaluation, synthetic });
     },
   };
 }

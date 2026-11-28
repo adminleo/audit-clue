@@ -7,7 +7,13 @@ import { Btn } from "./ui.tsx";
 
 const ScanResult = z.object({ leads: z.int(), people: z.int(), red_flags: z.int() });
 
-export function ScanButton({ kind = "secondary" }: { kind?: "primary" | "secondary" }) {
+export function ScanButton({
+  kind = "secondary",
+  label = "Scan again",
+}: {
+  kind?: "primary" | "secondary";
+  label?: string;
+}) {
   const { refresh, showToast } = useWbCtx();
   const [busy, setBusy] = useState(false);
   async function scan() {
@@ -32,7 +38,7 @@ export function ScanButton({ kind = "secondary" }: { kind?: "primary" | "seconda
       onClick={() => void scan()}
       title="Runs every red flag and detector over the whole ledger again. Free: no requests are used."
     >
-      {busy ? "Scanning…" : "Scan again"}
+      {busy ? "Scanning…" : label}
     </Btn>
   );
 }

@@ -104,7 +104,8 @@ Scheme-first leads stop like person leads: once a proven case cites the entry re
 
 ## Workbench synthetic evaluation
 
-Signed-in viewers can list the six companies with `GET /api/benchmarks/synthetic` and open a report with `GET /api/benchmarks/synthetic/:id`.
-Each report runs the detection pipeline against a seeded company with up to 25 simulated document units. The evaluator opens the answer key only after the investigator finishes.
+Signed-in users can list the six published companies with `GET /api/benchmarks/synthetic`. The first `GET /api/benchmarks/synthetic/:id` evaluates the company; later reads reuse its latest completed report from this server. The report's `evaluated_at` is the completion time.
+Use **Evaluate again** on Analyst, or `POST /api/benchmarks/synthetic/:id`, to regenerate that company's ledger and documents from its original seed and run the current detection pipeline with up to 25 simulated document units. The evaluator opens the answer key after the investigator finishes.
+The Admin **Re-scan & update** action also reruns all six companies. Its response includes each company's score and completion time. **Refresh** reads completed scores from this server.
 Detected people have a named lead or a document-backed proposal. A proposal earns benchmark credit when it cites an entry planted for that person.
 Precision and recall score these proposals. The report also includes every employee, the evidence found and the planted scheme labels.

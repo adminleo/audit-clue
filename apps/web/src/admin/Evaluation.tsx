@@ -9,6 +9,7 @@ import {
   type EvalCulprit,
   type EvalDetectedRow,
   type EvalStatus,
+  type SyntheticEvaluationSummary,
   Evaluation as EvaluationSchema,
   type Evaluation as EvaluationData,
 } from "@audit-clue/contracts";
@@ -239,6 +240,8 @@ function Report({ e }: { e: EvaluationData }) {
         )}
       </dl>
 
+      <SyntheticScores scores={e.synthetic ?? []} />
+
       <Section
         title="The Analyst page, row by row"
         note="Each square is one person on the Analyst page, in the order an auditor sees them. Open one to see the case."
@@ -390,19 +393,70 @@ function Report({ e }: { e: EvaluationData }) {
   );
 }
 
+export function SyntheticScores({ scores }: { scores: readonly SyntheticEvaluationSummary[] }) {
+  return (
+    <Section
+      title="Synthetic evaluations"
+      note="Re-scan & update reruns every published company on its fixed seed. Open a company to see its findings."
+    >
+      {scores.length === 0 ? (
+        <p className="text-sm text-muted">No synthetic companies have been scored on this server yet.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table aria-label="Synthetic evaluation results" className="w-full text-left text-sm">
+            <thead>
+              <tr>
+                {["Company", "Culprits proven", "Incorrect", "Precision", "Recall", "Last evaluated"].map((label) => (
+                  <th key={label} scope="col" className={th}>
+                    {label}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {scores.map(({ dataset, metrics, evaluated_at }) => (
+                <tr key={dataset.id} className="border-t border-line">
+                  <th scope="row" className="py-2.5 pr-4 font-medium">
+                    <Link
+                      className="text-accent hover:underline"
+                      to={`/app/cases?example=${encodeURIComponent(dataset.id)}`}
+                    >
+                      {dataset.company_name}
+                    </Link>
+                  </th>
+                  <td className="py-2.5 pr-4 tabular-nums">
+                    {n(metrics.proven)} of {n(metrics.planted)}
+                  </td>
+                  <td className="py-2.5 pr-4 tabular-nums">{n(metrics.false_positives)}</td>
+                  <td className="py-2.5 pr-4 tabular-nums">{pct(metrics.precision)}</td>
+                  <td className="py-2.5 pr-4 tabular-nums">{pct(metrics.recall)}</td>
+                  <td className="py-2.5">
+                    <time dateTime={evaluated_at}>{when(evaluated_at, true)}</time>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Section>
+  );
+}
+
 export function Evaluation() {
   const state = useApi("/api/admin/evaluation", EvaluationSchema);
-  const [fresh, setFresh] = useState<{ data?: EvaluationData; error?: string; busy: boolean }>({ busy: false });
+  const [fresh, setFresh] = useState<{ data?: EvaluationData; error?: string; running?: "refresh" | "rescan" }>({});
   function runEvaluation(rescan: boolean) {
-    setFresh((f) => ({ ...f, busy: true, error: undefined }));
+    setFresh((f) => ({ ...f, running: rescan ? "rescan" : "refresh", error: undefined }));
     const url = rescan ? "/api/admin/evaluation?fresh=1&rescan=1" : "/api/admin/evaluation?fresh=1";
     api(url, EvaluationSchema).then(
-      (data) => setFresh({ data, busy: false }),
-      (err: Error) => setFresh((f) => ({ ...f, error: err.message, busy: false })),
+      (data) => setFresh({ data }),
+      (err: Error) => setFresh((f) => ({ ...f, error: err.message, running: undefined })),
     );
   }
   const e = fresh.data ?? state.data;
-  const error = fresh.error ?? (fresh.data || fresh.busy ? undefined : state.error);
+  const error = fresh.error ?? (fresh.data || fresh.running ? undefined : state.error);
+  const disabled = !!fresh.running || (!e && !state.error);
   return (
     <div>
       <div className="flex flex-wrap items-end justify-between gap-4">
@@ -421,11 +475,11 @@ export function Evaluation() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Btn size="sm" onClick={() => runEvaluation(false)} disabled={fresh.busy || (!e && !state.error)}>
-            {fresh.busy ? "Updating…" : "Refresh"}
+          <Btn size="sm" onClick={() => runEvaluation(false)} disabled={disabled}>
+            {fresh.running === "refresh" ? "Updating…" : "Refresh"}
           </Btn>
-          <Btn size="sm" kind="primary" onClick={() => runEvaluation(true)} disabled={fresh.busy || !e}>
-            {fresh.busy ? "Re-scanning…" : "Re-scan & update"}
+          <Btn size="sm" kind="primary" onClick={() => runEvaluation(true)} disabled={disabled}>
+            {fresh.running === "rescan" ? "Re-scanning and scoring…" : "Re-scan & update"}
           </Btn>
         </div>
       </div>

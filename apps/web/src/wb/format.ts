@@ -14,13 +14,14 @@ export function usd(v: string | number): string {
   return abs >= 1e6 ? `${sign}$${(abs / 1e6).toFixed(1)}M` : `${sign}$${int.format(Math.round(abs))}`;
 }
 
-export const when = (iso: string) =>
+export const when = (iso: string, withSeconds = false) =>
   new Date(iso).toLocaleString("en-GB", {
     day: "numeric",
     month: "short",
     year: "numeric",
     hour: "2-digit",
     minute: "2-digit",
+    second: withSeconds ? "2-digit" : undefined,
   });
 
 export const cap = (s: string) => (s ? s[0]!.toUpperCase() + s.slice(1) : s);

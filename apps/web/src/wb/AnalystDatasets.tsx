@@ -1,16 +1,15 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { useSearchParams } from "react-router";
 import { ConfigResponse, SyntheticDataset, SyntheticEvaluation } from "@audit-clue/contracts";
-import { useApi } from "../api.ts";
-import { n } from "./format.ts";
+import { api, useApi } from "../api.ts";
+import { n, when } from "./format.ts";
+import { ProofScorecard } from "./ProofScorecard.tsx";
 import { ExplanationTag } from "./tags.tsx";
-import { ErrorLine, PageWorking } from "./ui.tsx";
+import { Btn, ErrorLine, PageWorking } from "./ui.tsx";
 
 const catalog = SyntheticDataset.array();
-const percent = new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 1 });
-const score = (v: number | null) => (v === null ? "—" : percent.format(v));
 
-export function AnalystDatasets({ children }: { children: ReactNode }) {
+export function AnalystDatasets({ children }: { children: (dataset: string | undefined) => ReactNode }) {
   const [params, setParams] = useSearchParams();
   const id = params.get("example") ?? "";
   const config = useApi("/api/config", ConfigResponse);
@@ -21,7 +20,8 @@ export function AnalystDatasets({ children }: { children: ReactNode }) {
       : config.data?.dataset === "practice"
         ? "Practice"
         : "Current investigation";
-  const unknown = id !== "" && !!options.data && !options.data.some((option) => option.id === id);
+  const selected = options.data?.find((option) => option.id === id);
+  const unknown = id !== "" && !!options.data && !selected;
   function choose(value: string) {
     const next = new URLSearchParams(params);
     if (value) next.set("example", value);
@@ -40,9 +40,7 @@ export function AnalystDatasets({ children }: { children: ReactNode }) {
             onChange={(event) => choose(event.target.value)}
           >
             <option value="">{liveName}</option>
-            {id && !options.data?.some((option) => option.id === id) && (
-              <option value={id}>{unknown ? "Unknown example" : "Selected example"}</option>
-            )}
+            {id && !selected && <option value={id}>{unknown ? "Unknown example" : "Selected example"}</option>}
             <optgroup label="Synthetic companies">
               {options.data?.map((option) => (
                 <option key={option.id} value={option.id}>
@@ -55,11 +53,11 @@ export function AnalystDatasets({ children }: { children: ReactNode }) {
       </header>
       {options.error && <ErrorLine error={`Could not load synthetic datasets. ${options.error}`} />}
       {!id ? (
-        children
+        children(config.data?.dataset)
       ) : unknown ? (
         <p role="alert">This synthetic company is unavailable. Choose a dataset above.</p>
-      ) : options.data ? (
-        <BenchmarkResults key={id} id={id} />
+      ) : selected ? (
+        <BenchmarkResults key={id} company={selected} />
       ) : (
         !options.error && <PageWorking>Loading datasets…</PageWorking>
       )}
@@ -129,34 +127,71 @@ function PersonResult({ person }: { person: ResultPerson }) {
   );
 }
 
-function BenchmarkResults({ id }: { id: string }) {
-  const report = useApi(`/api/benchmarks/synthetic/${encodeURIComponent(id)}`, SyntheticEvaluation);
-  if (report.error) return <ErrorLine error={report.error} />;
-  if (!report.data) return <PageWorking>Evaluating the synthetic ledger and its documents…</PageWorking>;
-  const { dataset, metrics, people, staff_count, ledger_lines, budget } = report.data;
-  const scored = people.filter((p) => p.planted || p.false_positive);
-  const otherLeads = people.filter((p) => p.detected && !p.planted && !p.false_positive);
-  const figures = [
-    ["Culprits proven", `${metrics.proven} of ${metrics.planted}`],
-    ["Missed", n(metrics.missed)],
-    ["Incorrect attributions", n(metrics.false_positives)],
-    ["Precision", score(metrics.precision)],
-    ["Recall", score(metrics.recall)],
-  ];
+function BenchmarkResults({ company }: { company: SyntheticDataset }) {
+  const path = `/api/benchmarks/synthetic/${encodeURIComponent(company.id)}`;
+  const initial = useApi(path, SyntheticEvaluation);
+  const [rerun, setRerun] = useState<{ data?: SyntheticEvaluation; error?: string; busy: boolean }>({ busy: false });
+  async function evaluateAgain() {
+    setRerun((previous) => ({ ...previous, error: undefined, busy: true }));
+    try {
+      const data = await api(path, SyntheticEvaluation, { method: "POST" });
+      setRerun({ data, busy: false });
+    } catch (error) {
+      setRerun((previous) => ({
+        ...previous,
+        error: error instanceof Error ? error.message : "Evaluation failed.",
+        busy: false,
+      }));
+    }
+  }
+  const data = rerun.data ?? initial.data;
+  const error = rerun.error ?? (data || rerun.busy ? undefined : initial.error);
   return (
     <section aria-label="Synthetic evaluation">
-      <h2 className="text-[22px] font-semibold tracking-[-0.02em]">{dataset.company_name}</h2>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-[22px] font-semibold tracking-[-0.02em]">{company.company_name}</h2>
+        <Btn size="sm" onClick={() => void evaluateAgain()} disabled={rerun.busy || (!initial.data && !initial.error)}>
+          {rerun.busy ? "Evaluating…" : "Evaluate again"}
+        </Btn>
+      </div>
       <p className="mt-1 text-sm text-muted">
-        Synthetic evaluation · Seed {dataset.seed} · {n(staff_count)} employees · {n(ledger_lines)} ledger lines
+        Each run regenerates this company from seed {company.seed} and scores the current investigator against the
+        planted cases.
       </p>
-      <dl className="my-6 grid grid-cols-2 gap-4 border-y border-line py-4 sm:grid-cols-3 lg:grid-cols-5">
-        {figures.map(([label, value]) => (
-          <div key={label}>
-            <dt className="text-sm text-muted">{label}</dt>
-            <dd className="num mt-1 text-xl font-semibold">{value}</dd>
-          </div>
-        ))}
-      </dl>
+      <p aria-live="polite" className="mt-1 text-sm text-muted">
+        {data?.evaluated_at && (
+          <>
+            Last evaluated <time dateTime={data.evaluated_at}>{when(data.evaluated_at, true)}</time>
+          </>
+        )}
+      </p>
+      <ErrorLine error={error} />
+      {data ? (
+        <BenchmarkReport data={data} />
+      ) : (
+        !error && <PageWorking>Evaluating the synthetic ledger and its documents…</PageWorking>
+      )}
+    </section>
+  );
+}
+
+function BenchmarkReport({ data }: { data: SyntheticEvaluation }) {
+  const { metrics, people, staff_count, ledger_lines, budget } = data;
+  const scored = people.filter((p) => p.planted || p.false_positive);
+  const otherLeads = people.filter((p) => p.detected && !p.planted && !p.false_positive);
+  return (
+    <>
+      <p className="mt-1 text-sm text-muted">
+        {n(staff_count)} employees · {n(ledger_lines)} ledger lines
+      </p>
+      <ProofScorecard
+        proven={metrics.proven}
+        total={metrics.planted}
+        missed={metrics.missed}
+        incorrect={metrics.false_positives}
+        precision={metrics.precision}
+        recall={metrics.recall}
+      />
       <p className="mb-5 text-sm text-ink-2">
         The investigator used {n(metrics.simulated_units)} of {n(budget)} simulated request units. A correct attribution
         needs documentary proof naming the person and a cited entry from their planted scheme.
@@ -175,6 +210,6 @@ function BenchmarkResults({ id }: { id: string }) {
           ))}
         </details>
       )}
-    </section>
+    </>
   );
 }
