@@ -1,131 +1,73 @@
 {
-  "$defs": {
-    "Activity": {
-      "properties": {
-        "entries_prepared": {
-          "default": 0,
-          "title": "Entries Prepared",
-          "type": "integer"
-        },
-        "entries_approved": {
-          "default": 0,
-          "title": "Entries Approved",
-          "type": "integer"
-        },
-        "entries_named_in_memo": {
-          "default": 0,
-          "title": "Entries Named In Memo",
-          "type": "integer"
-        }
-      },
-      "title": "Activity",
-      "type": "object"
-    }
-  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
   "properties": {
     "person_id": {
-      "pattern": "^p-\\d+$",
-      "title": "Person Id",
-      "type": "string"
+      "type": "string",
+      "pattern": "^p-\\d+$"
     },
     "employee_no": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
       "default": null,
-      "title": "Employee No"
+      "type": ["string", "null"]
     },
     "name": {
-      "title": "Name",
       "type": "string"
     },
     "title": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
       "default": null,
-      "title": "Title"
+      "type": ["string", "null"]
     },
     "department": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
       "default": null,
-      "title": "Department"
+      "type": ["string", "null"]
     },
     "site": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
       "default": null,
-      "title": "Site"
+      "type": ["string", "null"]
     },
     "manager_id": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
       "default": null,
-      "title": "Manager Id"
+      "type": ["string", "null"]
     },
     "roles": {
       "default": [],
+      "type": "array",
       "items": {
         "type": "string"
-      },
-      "title": "Roles",
-      "type": "array"
+      }
     },
     "approval_limit": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
       "default": null,
-      "title": "Approval Limit"
+      "type": ["string", "null"]
     },
     "activity": {
-      "$ref": "#/$defs/Activity",
       "default": {
         "entries_prepared": 0,
         "entries_approved": 0,
         "entries_named_in_memo": 0
+      },
+      "type": "object",
+      "properties": {
+        "entries_prepared": {
+          "default": 0,
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "entries_approved": {
+          "default": 0,
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "entries_named_in_memo": {
+          "default": 0,
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        }
       }
     }
   },
-  "required": [
-    "person_id",
-    "name"
-  ],
-  "title": "Person",
-  "type": "object",
-  "$schema": "https://json-schema.org/draft/2020-12/schema"
+  "required": ["person_id", "name"]
 }

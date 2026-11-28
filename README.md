@@ -28,47 +28,45 @@ free data (ledger + records zip) ──► detectors in ClickHouse (chDB) ──
 
 ## Partner technologies
 
-| Partner | Used for |
-|---|---|
-| **ClickHouse** (chDB) | ledger, records, detector SQL, trail of every request, model call and accusation |
-| **Google DeepMind — Gemini** | document reading (incl. scans/photos), hypothesis generation, reasoning drafts |
-| **Vonage** Verify | second factor on the accusation gate |
-| **Aikido** | security scanning of this repository |
+| Partner                      | Used for                                                                         |
+| ---------------------------- | -------------------------------------------------------------------------------- |
+| **ClickHouse** (chDB)        | ledger, records, detector SQL, trail of every request, model call and accusation |
+| **Google DeepMind — Gemini** | document reading (incl. scans/photos), hypothesis generation, reasoning drafts   |
+| **Vonage** Verify            | second factor on the accusation gate                                             |
+| **Aikido**                   | security scanning of this repository                                             |
 
 Details: [PARTNERS.md](PARTNERS.md).
 
 ## Setup
 
+Requires [Bun](https://bun.sh) ≥ 1.3 and Node.js ≥ 22 (for the `vp` toolchain).
+
 ```bash
 git clone https://github.com/adminleo/audit-clue.git && cd audit-clue
-python3 -m venv .venv            # Python 3.11–3.13 (chDB has no 3.15 wheels yet)
-.venv/bin/pip install duckdb chdb fastapi uvicorn httpx python-dotenv pydantic pytest
+bun install
 cp .env.example .env             # add your own token and keys; never commit .env
-.venv/bin/python -m pytest -q tests
+bun run check                    # format, lint, type check (vp check)
+bun test                         # unit tests; never spend units
+bun run dev                      # API http://localhost:8787 + web http://localhost:5173
 ```
 
-Free data (no token needed):
-
-```bash
-mkdir -p data/practice/raw && cd data/practice/raw
-for f in ledger records; do curl -fsS -OJ "https://audit-clue.exe.xyz/api/practice/downloads/$f"; done
-```
+The first start downloads the free data (no token needed) into `data/{dataset}/raw/` and loads it into chDB. `bun run ingest` reloads it (stop the server first). Production: `bun run build && bun run start` serves API and web on :8787.
 
 ## Repository layout
 
-| Path | Content |
-|---|---|
-| `backend/contracts.py` | shared data contracts (Pydantic); JSON schemas in `contracts/` via `scripts/dump_schemas.py` |
-| `backend/pbc/` | cached, budgeted client for the metered document API |
-| `backend/ingest/`, `detectors/`, `graph/` | data loading and detectors (in progress) |
-| `backend/evidence/`, `planner/`, `api/` | document reader, request planner, HTTP API (in progress) |
-| `frontend/` | auditor UI (in progress) |
-| `contracts/examples/mock.json` | invented sample data in the contract shape |
-| [SCOPE.md](SCOPE.md) · [CONTRACTS.md](CONTRACTS.md) · [PAGES.md](PAGES.md) | facts and API limits · interfaces · screens |
-| [AGENTS.md](AGENTS.md) | working rules for everyone contributing to this repo |
+| Path                                                                       | Content                                                                         |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `packages/contracts/`                                                      | shared data contracts (zod); JSON schemas in `contracts/` via `bun run schemas` |
+| `apps/server/src/pbc/`                                                     | cached, budgeted client for the metered document API                            |
+| `apps/server/src/ingest/`, `graph/`                                        | free data → chDB; people ↔ entries (detectors in progress)                      |
+| `apps/server/src/planner/`, `api/`                                         | request planner, HTTP API (document reader in progress)                         |
+| `apps/web/`                                                                | auditor UI (Vite+ / React)                                                      |
+| `contracts/examples/mock.json`                                             | invented sample data in the contract shape                                      |
+| [SCOPE.md](SCOPE.md) · [CONTRACTS.md](CONTRACTS.md) · [PAGES.md](PAGES.md) | facts and API limits · interfaces · screens                                     |
+| [AGENTS.md](AGENTS.md)                                                     | working rules for everyone contributing to this repo                            |
 
 ## APIs and tools used
 
 - Audit Clue API (Cortea): `/api/{dataset}/downloads/*`, `/pbc`, `/documents/{id}`, `/usage`, `/accuse`. See [SCOPE.md](SCOPE.md).
 - ClickHouse chDB, Google Gemini API, Vonage Verify API, Aikido.
-- FastAPI, Pydantic, httpx, Next.js, Tailwind CSS.
+- Bun, TypeScript, zod, React, React Router, Vite+ (Vite, Oxlint, Oxfmt).

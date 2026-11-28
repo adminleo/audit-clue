@@ -1,245 +1,141 @@
 {
-  "$defs": {
-    "CandidateTx": {
-      "properties": {
-        "tx_id": {
-          "pattern": "^GJ-\\d{4}-\\d{7}$",
-          "title": "Tx Id",
-          "type": "string"
-        },
-        "reason": {
-          "title": "Reason",
-          "type": "string"
-        },
-        "expected_value": {
-          "maximum": 1,
-          "minimum": 0,
-          "title": "Expected Value",
-          "type": "number"
-        }
-      },
-      "required": [
-        "tx_id",
-        "reason",
-        "expected_value"
-      ],
-      "title": "CandidateTx",
-      "type": "object"
-    },
-    "Neighbour": {
-      "properties": {
-        "person_id": {
-          "title": "Person Id",
-          "type": "string"
-        },
-        "relation": {
-          "title": "Relation",
-          "type": "string"
-        },
-        "why_not_to_blame": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Why Not To Blame"
-        }
-      },
-      "required": [
-        "person_id",
-        "relation"
-      ],
-      "title": "Neighbour",
-      "type": "object"
-    },
-    "Signal": {
-      "properties": {
-        "detector_id": {
-          "title": "Detector Id",
-          "type": "string"
-        },
-        "pattern_id": {
-          "enum": [
-            "P0",
-            "P1",
-            "P2",
-            "P3",
-            "P4",
-            "P5",
-            "P6",
-            "P7",
-            "P8",
-            "P9",
-            "P10",
-            "P11",
-            "P12",
-            "P13",
-            "PX"
-          ],
-          "title": "Pattern Id",
-          "type": "string"
-        },
-        "summary": {
-          "title": "Summary",
-          "type": "string"
-        },
-        "tx_ids": {
-          "default": [],
-          "items": {
-            "type": "string"
-          },
-          "title": "Tx Ids",
-          "type": "array"
-        },
-        "zip_paths": {
-          "default": [],
-          "items": {
-            "type": "string"
-          },
-          "title": "Zip Paths",
-          "type": "array"
-        },
-        "weight": {
-          "maximum": 1,
-          "minimum": 0,
-          "title": "Weight",
-          "type": "number"
-        },
-        "base_rate": {
-          "description": "Share of comparable people with the same signal",
-          "maximum": 1,
-          "minimum": 0,
-          "title": "Base Rate",
-          "type": "number"
-        }
-      },
-      "required": [
-        "detector_id",
-        "pattern_id",
-        "summary",
-        "weight",
-        "base_rate"
-      ],
-      "title": "Signal",
-      "type": "object"
-    }
-  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
   "properties": {
     "lead_id": {
-      "title": "Lead Id",
       "type": "string"
     },
     "dataset": {
-      "enum": [
-        "practice",
-        "final"
-      ],
-      "title": "Dataset",
-      "type": "string"
+      "type": "string",
+      "enum": ["practice", "final"]
     },
     "person_id": {
-      "title": "Person Id",
       "type": "string"
     },
     "pattern_id": {
-      "enum": [
-        "P0",
-        "P1",
-        "P2",
-        "P3",
-        "P4",
-        "P5",
-        "P6",
-        "P7",
-        "P8",
-        "P9",
-        "P10",
-        "P11",
-        "P12",
-        "P13",
-        "PX"
-      ],
-      "title": "Pattern Id",
-      "type": "string"
+      "type": "string",
+      "enum": ["P0", "P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10", "P11", "P12", "P13", "PX"]
     },
     "hypothesis": {
-      "title": "Hypothesis",
       "type": "string"
     },
     "signals": {
       "default": [],
+      "type": "array",
       "items": {
-        "$ref": "#/$defs/Signal"
-      },
-      "title": "Signals",
-      "type": "array"
+        "type": "object",
+        "properties": {
+          "detector_id": {
+            "type": "string"
+          },
+          "pattern_id": {
+            "type": "string",
+            "enum": ["P0", "P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10", "P11", "P12", "P13", "PX"]
+          },
+          "summary": {
+            "type": "string"
+          },
+          "tx_ids": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "zip_paths": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "weight": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "base_rate": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "Share of comparable people with the same signal"
+          }
+        },
+        "required": ["detector_id", "pattern_id", "summary", "weight", "base_rate"]
+      }
     },
     "suspicion_score": {
-      "maximum": 1,
+      "type": "number",
       "minimum": 0,
-      "title": "Suspicion Score",
-      "type": "number"
+      "maximum": 1
     },
     "status": {
       "default": "open",
-      "enum": [
-        "open",
-        "suspect",
-        "proven",
-        "cleared"
-      ],
-      "title": "Status",
-      "type": "string"
+      "type": "string",
+      "enum": ["open", "suspect", "proven", "cleared"]
     },
     "candidate_tx": {
       "default": [],
-      "items": {
-        "$ref": "#/$defs/CandidateTx"
-      },
       "maxItems": 3,
-      "title": "Candidate Tx",
-      "type": "array"
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "tx_id": {
+            "type": "string",
+            "pattern": "^GJ-\\d{4}-\\d{7}$"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "expected_value": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        },
+        "required": ["tx_id", "reason", "expected_value"]
+      }
     },
     "evidence_ids": {
       "default": [],
+      "type": "array",
       "items": {
         "type": "string"
-      },
-      "title": "Evidence Ids",
-      "type": "array"
+      }
     },
     "neighbours": {
       "default": [],
+      "type": "array",
       "items": {
-        "$ref": "#/$defs/Neighbour"
-      },
-      "title": "Neighbours",
-      "type": "array"
+        "type": "object",
+        "properties": {
+          "person_id": {
+            "type": "string"
+          },
+          "relation": {
+            "type": "string"
+          },
+          "why_not_to_blame": {
+            "default": null,
+            "type": ["string", "null"]
+          }
+        },
+        "required": ["person_id", "relation"]
+      }
     },
     "created_at": {
+      "default": "2026-11-28T13:31:18.533Z",
+      "type": "string",
       "format": "date-time",
-      "title": "Created At",
-      "type": "string"
+      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
     },
     "updated_at": {
+      "default": "2026-11-28T13:31:18.534Z",
+      "type": "string",
       "format": "date-time",
-      "title": "Updated At",
-      "type": "string"
+      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
     }
   },
-  "required": [
-    "lead_id",
-    "dataset",
-    "person_id",
-    "pattern_id",
-    "hypothesis",
-    "suspicion_score"
-  ],
-  "title": "Lead",
-  "type": "object",
-  "$schema": "https://json-schema.org/draft/2020-12/schema"
+  "required": ["lead_id", "dataset", "person_id", "pattern_id", "hypothesis", "suspicion_score"]
 }

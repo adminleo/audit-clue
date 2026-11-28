@@ -1,0 +1,16 @@
+{
+  "name": "@audit-clue/server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun --env-file=../../.env --watch src/index.ts",
+    "start": "bun --env-file=../../.env src/index.ts",
+    "ingest": "bun --env-file=../../.env src/ingest/cli.ts",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@audit-clue/contracts": "workspace:*",
+    "chdb": "^3.6.0",
+    "zod": "^4.6.7"
+  }
+}

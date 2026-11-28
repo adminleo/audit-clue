@@ -1,185 +1,95 @@
 {
-  "$defs": {
-    "ComparedTo": {
-      "properties": {
-        "source": {
-          "title": "Source",
-          "type": "string"
-        },
-        "value": {
-          "title": "Value",
-          "type": "string"
-        }
-      },
-      "required": [
-        "source",
-        "value"
-      ],
-      "title": "ComparedTo",
-      "type": "object"
-    }
-  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
   "properties": {
     "evidence_id": {
-      "title": "Evidence Id",
       "type": "string"
     },
     "dataset": {
-      "enum": [
-        "practice",
-        "final"
-      ],
-      "title": "Dataset",
-      "type": "string"
+      "type": "string",
+      "enum": ["practice", "final"]
     },
     "lead_id": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
       "default": null,
-      "title": "Lead Id"
+      "type": ["string", "null"]
     },
     "person_id": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
       "default": null,
-      "title": "Person Id"
+      "type": ["string", "null"]
     },
     "source": {
-      "enum": [
-        "pbc",
-        "zip"
-      ],
-      "title": "Source",
-      "type": "string"
+      "type": "string",
+      "enum": ["pbc", "zip"]
     },
     "document_id": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
       "default": null,
-      "title": "Document Id"
+      "type": ["string", "null"]
     },
     "zip_path": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
       "default": null,
-      "title": "Zip Path"
+      "type": ["string", "null"]
     },
     "tx_id": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
       "default": null,
-      "title": "Tx Id"
+      "type": ["string", "null"]
     },
     "field": {
-      "title": "Field",
       "type": "string"
     },
     "extracted_value": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
       "default": null,
-      "title": "Extracted Value"
+      "type": ["string", "null"]
     },
     "compared_to": {
+      "default": null,
       "anyOf": [
         {
-          "$ref": "#/$defs/ComparedTo"
+          "type": "object",
+          "properties": {
+            "source": {
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": ["source", "value"]
         },
         {
           "type": "null"
         }
-      ],
-      "default": null
+      ]
     },
     "stance": {
-      "enum": [
-        "supports",
-        "refutes",
-        "neutral"
-      ],
-      "title": "Stance",
-      "type": "string"
+      "type": "string",
+      "enum": ["supports", "refutes", "neutral"]
     },
     "quote": {
-      "maxLength": 500,
-      "title": "Quote",
-      "type": "string"
+      "type": "string",
+      "maxLength": 500
     },
     "extractor": {
-      "enum": [
-        "rule",
-        "llm",
-        "human"
-      ],
-      "title": "Extractor",
-      "type": "string"
+      "type": "string",
+      "enum": ["rule", "llm", "human"]
     },
     "confidence": {
-      "maximum": 1,
+      "type": "number",
       "minimum": 0,
-      "title": "Confidence",
-      "type": "number"
+      "maximum": 1
     },
     "page": {
+      "default": null,
       "anyOf": [
         {
-          "type": "integer"
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
         },
         {
           "type": "null"
         }
-      ],
-      "default": null,
-      "title": "Page"
+      ]
     }
   },
-  "required": [
-    "evidence_id",
-    "dataset",
-    "source",
-    "field",
-    "stance",
-    "quote",
-    "extractor",
-    "confidence"
-  ],
-  "title": "EvidenceItem",
-  "type": "object",
-  "$schema": "https://json-schema.org/draft/2020-12/schema"
+  "required": ["evidence_id", "dataset", "source", "field", "stance", "quote", "extractor", "confidence"]
 }

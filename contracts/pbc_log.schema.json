@@ -1,175 +1,111 @@
 {
-  "$defs": {
-    "Budget": {
-      "properties": {
-        "limit": {
-          "title": "Limit",
-          "type": "integer"
-        },
-        "used_before": {
-          "title": "Used Before",
-          "type": "integer"
-        },
-        "used_after": {
-          "title": "Used After",
-          "type": "integer"
-        }
-      },
-      "required": [
-        "limit",
-        "used_before",
-        "used_after"
-      ],
-      "title": "Budget",
-      "type": "object"
-    },
-    "Unavailable": {
-      "properties": {
-        "reference": {
-          "title": "Reference",
-          "type": "string"
-        },
-        "status": {
-          "title": "Status",
-          "type": "string"
-        },
-        "reason": {
-          "title": "Reason",
-          "type": "string"
-        }
-      },
-      "required": [
-        "reference",
-        "status",
-        "reason"
-      ],
-      "title": "Unavailable",
-      "type": "object"
-    }
-  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
   "properties": {
     "ts": {
+      "default": "2026-11-28T13:31:18.535Z",
+      "type": "string",
       "format": "date-time",
-      "title": "Ts",
-      "type": "string"
+      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
     },
     "dataset": {
-      "enum": [
-        "practice",
-        "final"
-      ],
-      "title": "Dataset",
-      "type": "string"
+      "type": "string",
+      "enum": ["practice", "final"]
     },
     "tx_ids": {
+      "type": "array",
       "items": {
         "type": "string"
-      },
-      "title": "Tx Ids",
-      "type": "array"
+      }
     },
     "reason": {
-      "title": "Reason",
       "type": "string"
     },
     "lead_id": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
       "default": null,
-      "title": "Lead Id"
+      "type": ["string", "null"]
     },
     "mode": {
-      "enum": [
-        "live",
-        "dry_run",
-        "cache_hit",
-        "blocked_budget",
-        "blocked_repeat",
-        "error"
-      ],
-      "title": "Mode",
-      "type": "string"
+      "type": "string",
+      "enum": ["live", "dry_run", "cache_hit", "blocked_budget", "blocked_repeat", "error"]
     },
     "units_charged": {
       "default": 0,
-      "title": "Units Charged",
-      "type": "integer"
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
     },
     "budget": {
-      "$ref": "#/$defs/Budget"
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "used_before": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "used_after": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": ["limit", "used_before", "used_after"]
     },
     "idempotency_key": {
-      "title": "Idempotency Key",
       "type": "string"
     },
     "http_status": {
+      "default": null,
       "anyOf": [
         {
-          "type": "integer"
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
         },
         {
           "type": "null"
         }
-      ],
-      "default": null,
-      "title": "Http Status"
+      ]
     },
     "request_id": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
       "default": null,
-      "title": "Request Id"
+      "type": ["string", "null"]
     },
     "document_ids": {
       "default": [],
+      "type": "array",
       "items": {
         "type": "string"
-      },
-      "title": "Document Ids",
-      "type": "array"
+      }
     },
     "unavailable": {
       "default": [],
+      "type": "array",
       "items": {
-        "$ref": "#/$defs/Unavailable"
-      },
-      "title": "Unavailable",
-      "type": "array"
+        "type": "object",
+        "properties": {
+          "reference": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": ["reference", "status", "reason"]
+      }
     },
     "error": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
       "default": null,
-      "title": "Error"
+      "type": ["string", "null"]
     }
   },
-  "required": [
-    "dataset",
-    "tx_ids",
-    "reason",
-    "mode",
-    "budget",
-    "idempotency_key"
-  ],
-  "title": "PbcLogEntry",
-  "type": "object",
-  "$schema": "https://json-schema.org/draft/2020-12/schema"
+  "required": ["dataset", "tx_ids", "reason", "mode", "budget", "idempotency_key"]
 }

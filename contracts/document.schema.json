@@ -1,90 +1,61 @@
 {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
   "properties": {
     "document_id": {
-      "title": "Document Id",
       "type": "string"
     },
     "dataset": {
-      "enum": [
-        "practice",
-        "final"
-      ],
-      "title": "Dataset",
-      "type": "string"
+      "type": "string",
+      "enum": ["practice", "final"]
     },
     "tx_ids": {
       "default": [],
+      "type": "array",
       "items": {
         "type": "string"
-      },
-      "title": "Tx Ids",
-      "type": "array"
+      }
     },
     "filename": {
-      "title": "Filename",
       "type": "string"
     },
     "content_type": {
-      "title": "Content Type",
       "type": "string"
     },
     "sha256": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
       "default": null,
-      "title": "Sha256"
+      "type": ["string", "null"]
     },
     "bytes": {
+      "default": null,
       "anyOf": [
         {
-          "type": "integer"
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
         },
         {
           "type": "null"
         }
-      ],
-      "default": null,
-      "title": "Bytes"
+      ]
     },
     "local_path": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
       "default": null,
-      "title": "Local Path"
+      "type": ["string", "null"]
     },
     "downloaded_at": {
+      "default": null,
       "anyOf": [
         {
+          "type": "string",
           "format": "date-time",
-          "type": "string"
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
         },
         {
           "type": "null"
         }
-      ],
-      "default": null,
-      "title": "Downloaded At"
+      ]
     }
   },
-  "required": [
-    "document_id",
-    "dataset",
-    "filename",
-    "content_type"
-  ],
-  "title": "Document",
-  "type": "object",
-  "$schema": "https://json-schema.org/draft/2020-12/schema"
+  "required": ["document_id", "dataset", "filename", "content_type"]
 }

@@ -1,0 +1,63 @@
+import { expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { loadConfig } from "../config.ts";
+import { PbcClient } from "./client.ts";
+
+function make({ dryRun = false, budget = 3 } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "pbc-"));
+  const env = {
+    AUDIT_CLUE_TOKEN: "t",
+    AUDIT_CLUE_BASE_URL: "http://t",
+    AUDIT_CLUE_DRY_RUN: dryRun ? "1" : "0",
+    AUDIT_CLUE_BUDGET_PRACTICE: String(budget),
+  };
+  const calls: string[][] = [];
+  const http = (async (_url: string, init: RequestInit) => {
+    const ids: string[] = JSON.parse(init.body as string).transaction_ids;
+    calls.push(ids);
+    return Response.json({
+      request_id: "r1",
+      documents: ids.map((i) => ({
+        document_id: `D-${i}`,
+        filename: "a.pdf",
+        content_type: "application/pdf",
+        download_path: "/x",
+      })),
+      unavailable: [],
+      metered: { transaction_units: ids.length },
+    });
+  }) as typeof fetch;
+  return { client: new PbcClient(loadConfig("practice", env, root), http), calls };
+}
+
+test("cache, repeat, budget", async () => {
+  const { client, calls } = make();
+  expect((await client.request(["GJ-2025-0000001"], "first look at lead")).mode).toBe("live");
+  expect((await client.request(["GJ-2025-0000001"], "same id again")).mode).toBe("cache_hit");
+  expect((await client.request(["GJ-2025-0000001", "GJ-2025-0000002"], "mixed request")).mode).toBe("blocked_repeat");
+  expect((await client.request(["GJ-2025-0000003", "GJ-2025-0000004", "GJ-2025-0000005"], "too many units")).mode).toBe(
+    "blocked_budget",
+  );
+  expect(calls).toHaveLength(1);
+  expect(client.unitsUsed()).toBe(1);
+  expect(client.receivedDocumentIds()).toEqual(new Set(["D-GJ-2025-0000001"]));
+});
+
+test("concurrent requests for the same ID spend one unit", async () => {
+  const { client, calls } = make();
+  const modes = await Promise.all([
+    client.request(["GJ-2025-0000007"], "parallel request a"),
+    client.request(["GJ-2025-0000007"], "parallel request b"),
+  ]);
+  expect(modes.map((m) => m.mode)).toEqual(["live", "cache_hit"]);
+  expect(calls).toHaveLength(1);
+});
+
+test("dry run sends nothing", async () => {
+  const { client, calls } = make({ dryRun: true });
+  expect((await client.request(["GJ-2025-0000009"], "dry run check")).mode).toBe("dry_run");
+  expect(calls).toEqual([]);
+  expect(client.unitsUsed()).toBe(0);
+});

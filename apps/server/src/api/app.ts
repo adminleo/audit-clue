@@ -1,0 +1,197 @@
+/** Backend HTTP API (CONTRACTS.md), consumed by apps/web. `?dataset=` defaults to config. */
+import { existsSync, statSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
+import { z } from "zod";
+import { type Document, LlmCall, PbcRequestBody } from "@audit-clue/contracts";
+import { type Config, loadConfig, ROOT } from "../config.ts";
+import { type Db, openDb } from "../db.ts";
+import { entries, personCase } from "../graph/index.ts";
+import { ingest } from "../ingest/index.ts";
+import { PbcClient, type PbcDocument } from "../pbc/client.ts";
+import { nextRequest } from "../planner/index.ts";
+import { Store } from "../store.ts";
+
+type Ctx = { cfg: Config; db: Db; pbc: PbcClient; store: Store };
+
+class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+const contexts = new Map<string, Promise<Ctx>>();
+
+/** One chDB session, PBC client and store per dataset; ingests the free data on first use. */
+function context(req: Request): Promise<Ctx> {
+  const cfg = loadConfig(new URL(req.url).searchParams.get("dataset") ?? undefined);
+  let ctx = contexts.get(cfg.dataset);
+  if (!ctx) {
+    ctx = (async () => {
+      const db = await openDb(cfg);
+      await ingest(cfg, db);
+      return { cfg, db, pbc: new PbcClient(cfg), store: new Store(cfg) };
+    })();
+    ctx.catch(() => contexts.delete(cfg.dataset));
+    contexts.set(cfg.dataset, ctx);
+  }
+  return ctx;
+}
+
+/** Received PBC documents with the transaction IDs whose requests returned them. */
+function receivedDocuments(pbc: PbcClient): Map<string, { doc: PbcDocument; txIds: Set<string> }> {
+  const docs = new Map<string, { doc: PbcDocument; txIds: Set<string> }>();
+  for (const res of pbc.cachedResponses()) {
+    for (const doc of res.documents ?? []) {
+      const entry = docs.get(doc.document_id) ?? { doc, txIds: new Set<string>() };
+      for (const t of res._requested_ids ?? []) entry.txIds.add(t);
+      docs.set(doc.document_id, entry);
+    }
+  }
+  return docs;
+}
+
+function documentIdsByTx(pbc: PbcClient): (txId: string) => string[] {
+  const docs = [...receivedDocuments(pbc).values()];
+  return (txId) => docs.filter((d) => d.txIds.has(txId)).map((d) => d.doc.document_id);
+}
+
+/** Resolves a path under `dir`, refusing anything that escapes it. */
+export function safeJoin(dir: string, relative: string): string {
+  const base = resolve(dir);
+  const path = resolve(base, decodeURIComponent(relative));
+  if (!path.startsWith(base + sep)) throw new HttpError(400, "path outside the allowed directory");
+  return path;
+}
+
+const WEB_DIST = join(ROOT, "apps", "web", "dist");
+
+export function createServer(port: number) {
+  return Bun.serve({
+    port,
+    routes: {
+      "/api/config": async (req) => {
+        const { cfg, pbc } = await context(req);
+        const used = pbc.unitsUsed();
+        return Response.json({
+          dataset: cfg.dataset,
+          dry_run: cfg.dryRun,
+          budget: { limit: cfg.budget, used, remaining: Math.max(0, cfg.budget - used) },
+        });
+      },
+
+      "/api/leads": async (req) => Response.json((await context(req)).store.leads()),
+
+      "/api/leads/:lead_id": async (req) => {
+        const lead = (await context(req)).store.leads().find((l) => l.lead_id === req.params.lead_id);
+        if (!lead) throw new HttpError(404, `lead ${req.params.lead_id} not found`);
+        return Response.json(lead);
+      },
+
+      "/api/persons/:person_id": async (req) => {
+        const { db, pbc, store } = await context(req);
+        const found = await personCase(db, req.params.person_id, documentIdsByTx(pbc));
+        if (!found) throw new HttpError(404, `person ${req.params.person_id} not found`);
+        return Response.json({ ...found, leads: store.leads().filter((l) => l.person_id === req.params.person_id) });
+      },
+
+      "/api/entries/:tx_id": async (req) => {
+        const { db, pbc } = await context(req);
+        const [entry] = await entries(db, [req.params.tx_id], documentIdsByTx(pbc));
+        if (!entry) throw new HttpError(404, `entry ${req.params.tx_id} not found`);
+        return Response.json(entry);
+      },
+
+      "/api/documents/:document_id": async (req) => {
+        const { cfg, pbc, store } = await context(req);
+        const found = receivedDocuments(pbc).get(req.params.document_id);
+        if (!found) throw new HttpError(404, `document ${req.params.document_id} was not received`);
+        const localPath = pbc.localPath(found.doc);
+        const local = existsSync(localPath);
+        const document: Document = {
+          document_id: found.doc.document_id,
+          dataset: cfg.dataset,
+          tx_ids: [...found.txIds],
+          filename: found.doc.filename,
+          content_type: found.doc.content_type,
+          sha256: found.doc.sha256 ?? null,
+          bytes: found.doc.bytes ?? null,
+          local_path: local ? localPath : null,
+          downloaded_at: local ? statSync(localPath).mtime.toISOString() : null,
+        };
+        const evidence = store.evidence().filter((e) => e.document_id === document.document_id);
+        return Response.json({ document, evidence });
+      },
+
+      // Downloads are not metered (SCOPE F10): fetch on first view, then serve from the cache.
+      "/api/documents/:document_id/raw": async (req) => {
+        const { pbc } = await context(req);
+        const found = receivedDocuments(pbc).get(req.params.document_id);
+        if (!found) throw new HttpError(404, `document ${req.params.document_id} was not received`);
+        const path = await pbc.download(found.doc);
+        return new Response(Bun.file(path), { headers: { "Content-Type": found.doc.content_type } });
+      },
+
+      // /api/zip/<path> → { zip_path, evidence }; add ?raw=1 for the file itself.
+      "/api/zip/*": async (req) => {
+        const { cfg, store } = await context(req);
+        const url = new URL(req.url);
+        const zipPath = decodeURIComponent(url.pathname.slice("/api/zip/".length));
+        const path = safeJoin(join(cfg.dataDir, "records"), zipPath);
+        if (!existsSync(path)) throw new HttpError(404, `${zipPath} not in the records zip`);
+        if (url.searchParams.has("raw")) return new Response(Bun.file(path));
+        return Response.json({ zip_path: zipPath, evidence: store.evidence().filter((e) => e.zip_path === zipPath) });
+      },
+
+      "/api/planner/next": async (req) => {
+        const { pbc, store } = await context(req);
+        const requested = pbc.requestedIds();
+        return Response.json(nextRequest(store.leads(), (t) => requested.has(t) || pbc.cached(t) !== null));
+      },
+
+      "/api/pbc": {
+        POST: async (req) => {
+          const { pbc } = await context(req);
+          const body = PbcRequestBody.parse(await req.json());
+          return Response.json(await pbc.request(body.tx_ids, body.reason, body.lead_id));
+        },
+      },
+
+      "/api/drafts": async (req) => Response.json((await context(req)).store.drafts()),
+
+      "/api/log": async (req) => {
+        const { db, pbc, store } = await context(req);
+        const llm = await db.rows<Record<string, unknown>>(
+          "SELECT * REPLACE (formatDateTime(ts, '%Y-%m-%dT%H:%i:%S.%fZ', 'UTC') AS ts) FROM llm_calls ORDER BY ts",
+        );
+        return Response.json({
+          pbc: pbc.log(),
+          accusations: store.accusationLog(),
+          llm: z.array(LlmCall).parse(llm),
+        });
+      },
+
+      "/api/*": () => {
+        throw new HttpError(404, "no such endpoint");
+      },
+    },
+
+    // Production: serve the built web app (apps/web/dist) with SPA fallback.
+    async fetch(req) {
+      const { pathname } = new URL(req.url);
+      const file = pathname !== "/" && existsSync(WEB_DIST) ? Bun.file(safeJoin(WEB_DIST, pathname.slice(1))) : null;
+      if (file && (await file.exists())) return new Response(file);
+      const index = Bun.file(join(WEB_DIST, "index.html"));
+      if (await index.exists()) return new Response(index);
+      return new Response("Web app not built. Run `bun run dev` (Vite) or `bun run build` first.", { status: 404 });
+    },
+
+    error(err) {
+      const status = err instanceof HttpError ? err.status : err instanceof z.ZodError ? 400 : 500;
+      if (status === 500) console.error(err);
+      return Response.json({ error: err instanceof z.ZodError ? z.prettifyError(err) : err.message }, { status });
+    },
+  });
+}
