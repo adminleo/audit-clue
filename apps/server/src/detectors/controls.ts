@@ -7,6 +7,14 @@ export type Delegation = { valid_from: string; valid_to: string; scope: string; 
 export type EntryControl = { day: string; source: string; memo: string; amt: number };
 export type Close = { day: string; path: string };
 
+/**
+ * ClickHouse expression: the staff employee number a ledger memo names, whatever its wording. Memos carry other
+ * numbers too (a claim number "EC-1234" comes first in "Expense claim EC-1234 employee 567890"), so the first
+ * 4+ digit run that is in the staff directory wins; '' when none is.
+ */
+export const EMPLOYEE_NO_OF_MEMO =
+  "arrayFirst(t -> has((SELECT groupArray(employee_no) FROM persons), t), extractAll(memo, '[0-9]{4,}'))";
+
 export function expenseThreshold(policy: string): number | null {
   const value = policy.match(
     /\bsecond\s+approval\s+(?:from|at|threshold(?:\s+of)?)\s*[:|]?\s*(?:[A-Z]{3}|[$€£])?\s*([\d,]+(?:\.\d{1,2})?)/i,
