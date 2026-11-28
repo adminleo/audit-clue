@@ -88,17 +88,32 @@ export function parseHtml(html: string): ParsedDoc {
     const value = clean(v);
     if (l && value) fields.push({ label: label(l), value, page: null });
   };
-  for (const cell of body.querySelectorAll(".cell, .party")) {
+  for (const cell of body.querySelectorAll(".cell, .party, .ref")) {
     const lb = cell.querySelector(".lb");
     const vl = cell.querySelector(".vl") ?? cell.querySelector(".a-name");
     if (lb && vl) push(lb.text, vl.text);
+  }
+  if (/^receipt\b/i.test(title)) {
+    const merchant = body.querySelector(".c .name") ?? body.querySelector(".name");
+    if (merchant) push("Merchant", merchant.text);
   }
   for (const table of body.querySelectorAll("table")) {
     if (inMessage.has(table) || table.querySelector("thead")) continue;
     for (const tr of table.querySelectorAll("tr")) {
       const cells = tr.childNodes.filter((n) => n.nodeType === NodeType.ELEMENT_NODE) as HTMLElement[];
-      if (cells.length === 2 && cells[0]!.tagName === "TH" && cells[1]!.tagName === "TD")
-        push(cells[0]!.text, cells[1]!.text);
+      if (cells.length !== 2) continue;
+      const [first, second] = [cells[0]!, cells[1]!];
+      if (first.tagName === "TH" && second.tagName === "TD") {
+        push(first.text, second.text);
+      } else if (
+        first.tagName === "TD" &&
+        second.tagName === "TD" &&
+        !tr.classNames.includes("pfrow") &&
+        !/^synthetic challenge record$/i.test(clean(first.text)) &&
+        clean(second.text)
+      ) {
+        push(first.text, second.text);
+      }
     }
   }
   // "No. <b>PO-55597</b> · Order date <b>30 January 2025</b>", "Registration number <b>REG-…</b>"

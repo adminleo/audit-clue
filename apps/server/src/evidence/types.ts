@@ -48,6 +48,14 @@ export type DocKind =
   | "supplier_master"
   | "disclosures"
   | "correspondence"
+  | "payee_setup"
+  | "account_holder"
+  | "personnel_file"
+  | "change_history"
+  | "vendor_change_history"
+  | "claim_form"
+  | "expense_receipt"
+  | "contract_file"
   | "document";
 
 /** A party named in a document: a staff ID when printed, else just the name. */
@@ -66,6 +74,8 @@ export type FactRelation =
   | "registered_at"
   | "declared_interest"
   | "wrote_to"
+  | "forged_approval"
+  | "overrode_control"
   | "changed_bank"
   | "created_record";
 
