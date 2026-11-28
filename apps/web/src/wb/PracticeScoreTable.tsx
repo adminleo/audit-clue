@@ -3,38 +3,14 @@ import { n, of } from "./format.ts";
 type Counts = { matched: number; reported: number };
 const percent = new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 1 });
 
-function ScoreRow({ stage, counts, total }: { stage: string; counts?: Counts; total: number }) {
-  const cell = "px-3 py-2.5 text-right tabular-nums";
-  return (
-    <tr className="border-t border-line">
-      <th scope="row" className="py-2.5 pr-4 text-left font-medium">
-        {stage}
-      </th>
-      {counts ? (
-        <>
-          <td className={cell}>{of(counts.matched, total)}</td>
-          <td className={cell}>{n(total - counts.matched)}</td>
-          <td className={cell}>{n(counts.reported - counts.matched)}</td>
-          <td className={cell}>{counts.reported ? percent.format(counts.matched / counts.reported) : "—"}</td>
-          <td className={cell}>{total ? percent.format(counts.matched / total) : "—"}</td>
-        </>
-      ) : (
-        <td colSpan={5} className="px-3 py-2.5 text-muted">
-          Score unavailable
-        </td>
-      )}
-    </tr>
-  );
-}
+const cell = "px-3 py-2.5 text-right tabular-nums";
 
-/** Each stage compares its own set of people with the same checker-confirmed reference. */
-export function PracticeScoreTable({ total, detection, proof }: { total: number; detection?: Counts; proof?: Counts }) {
+export function PracticeScoreTable({ total, detection }: { total: number; detection?: Counts }) {
   return (
     <>
       <p className="mt-1 text-sm text-muted">
         The Practice checker confirmed {n(total)} {total === 1 ? "person" : "people"}. Detection counts people flagged
-        for investigation. Documentary proof requires records linking a person to both a benefit and its concealment or
-        self-approval.
+        for investigation.
       </p>
       <div className="my-4 overflow-x-auto">
         <table aria-label="Practice scores" className="w-full min-w-[580px] border-b border-line text-sm">
@@ -51,8 +27,26 @@ export function PracticeScoreTable({ total, detection, proof }: { total: number;
             </tr>
           </thead>
           <tbody>
-            <ScoreRow stage="Detected by the investigation" counts={detection} total={total} />
-            <ScoreRow stage="Proven from documents" counts={proof} total={total} />
+            <tr className="border-t border-line">
+              <th scope="row" className="py-2.5 pr-4 text-left font-medium">
+                Detected by the investigation
+              </th>
+              {detection ? (
+                <>
+                  <td className={cell}>{of(detection.matched, total)}</td>
+                  <td className={cell}>{n(total - detection.matched)}</td>
+                  <td className={cell}>{n(detection.reported - detection.matched)}</td>
+                  <td className={cell}>
+                    {detection.reported ? percent.format(detection.matched / detection.reported) : "—"}
+                  </td>
+                  <td className={cell}>{total ? percent.format(detection.matched / total) : "—"}</td>
+                </>
+              ) : (
+                <td colSpan={5} className="px-3 py-2.5 text-muted">
+                  Score unavailable
+                </td>
+              )}
+            </tr>
           </tbody>
         </table>
       </div>

@@ -187,11 +187,7 @@ function Section({ title, note, children }: { title: string; note?: string; chil
   );
 }
 
-export function PracticeScores({
-  e,
-}: {
-  e: Pick<EvaluationData, "culprits" | "detected" | "released" | "missed" | "live">;
-}) {
+export function PracticeScores({ e }: { e: Pick<EvaluationData, "culprits" | "detected" | "released" | "missed"> }) {
   const confirmed = new Set(e.culprits.map((c) => c.person_id ?? `name:${c.name.trim().toLowerCase()}`));
   const detected = new Set(e.detected.map((r) => r.person_id));
   const matched = [...detected].filter((id) => confirmed.has(id)).length;
@@ -202,11 +198,7 @@ export function PracticeScores({
         Practice evaluation
       </h2>
       {confirmed.size > 0 ? (
-        <PracticeScoreTable
-          total={confirmed.size}
-          detection={{ matched, reported: detected.size }}
-          proof={e.live ? { matched: e.live.proven_right, reported: e.live.proven_total } : undefined}
-        />
+        <PracticeScoreTable total={confirmed.size} detection={{ matched, reported: detected.size }} />
       ) : (
         <p className="mt-2 text-sm text-muted">The checker has not named any confirmed people yet.</p>
       )}
@@ -242,7 +234,7 @@ function Report({ e }: { e: EvaluationData }) {
     <>
       {practice && <PracticeScores e={e} />}
       <dl
-        className={`mt-8 grid grid-cols-2 gap-x-8 gap-y-6 border-y border-line py-6 ${practice ? "md:grid-cols-3" : "md:grid-cols-4"}`}
+        className={`mt-8 grid grid-cols-2 gap-x-8 gap-y-6 border-y border-line py-6 ${practice ? "" : "md:grid-cols-4"}`}
       >
         {practice ? (
           <Figure
@@ -261,20 +253,20 @@ function Report({ e }: { e: EvaluationData }) {
               value={`${n(s.detected_culprits)} of ${n(s.detected)}`}
               detail={`precision ${pct(s.precision)} · ${n(s.top_hits)} in the first ${n(s.culprits)} rows`}
             />
+            {live ? (
+              <Figure
+                label="Proof gate (live code)"
+                value={`${n(live.proven_right)} right · ${n(live.proven_wrong)} wrong`}
+                detail={`server history: ${n(s.accusations_correct)} right, ${n(s.accusations_wrong)} wrong (${n(e.accusations.length)} sent)`}
+              />
+            ) : (
+              <Figure
+                label="Accusations"
+                value={`${n(s.accusations_correct)} right`}
+                detail={`${n(s.accusations_wrong)} wrong · ${n(e.accusations.length)} sent`}
+              />
+            )}
           </>
-        )}
-        {live && !practice ? (
-          <Figure
-            label="Proof gate (live code)"
-            value={`${n(live.proven_right)} right · ${n(live.proven_wrong)} wrong`}
-            detail={`server history: ${n(s.accusations_correct)} right, ${n(s.accusations_wrong)} wrong (${n(e.accusations.length)} sent)`}
-          />
-        ) : (
-          <Figure
-            label={practice ? "Historical submissions" : "Accusations"}
-            value={`${n(s.accusations_correct)} right`}
-            detail={`${n(s.accusations_wrong)} wrong · ${n(e.accusations.length)} sent`}
-          />
         )}
         {hasReplay && live ? (
           <Figure
