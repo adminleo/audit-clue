@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { Config } from "../config.ts";
 import type { Db } from "../db.ts";
 import type { PbcClient } from "../pbc/client.ts";
-import { assertInside } from "../safe-path.ts";
+import { confinedPath } from "../safe-path.ts";
 import { type BuildResult, buildEvidence } from "./build.ts";
 import { readFacts } from "./facts.ts";
 import { loadDirectory, loadPayments } from "./master.ts";
@@ -37,7 +37,7 @@ export async function readBundle(
       const i = next++;
       const ref = refs[i]!;
       // Received files are read only from the folders they were written to.
-      const bytes = new Uint8Array(readFileSync(assertInside(opts.roots, ref.local_path)));
+      const bytes = new Uint8Array(readFileSync(confinedPath(opts.roots, ref.local_path)));
       parsed[i] = await parseFile(bytes, ref.filename, ref.content_type, opts);
     }
   };
