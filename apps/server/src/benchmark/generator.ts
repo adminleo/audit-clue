@@ -524,12 +524,14 @@ export function generateSyntheticCompany(profile: CompanyProfile): GeneratedWorl
 
   const usedNames = new Set<string>();
   const uniqueName = () => {
-    for (let k = 0; k < 200; k++) {
+    for (let k = 0; k < 400; k++) {
+      const first = rng.pick(FIRST_NAMES);
       const mid = String.fromCharCode(65 + rng.int(0, 25));
-      const candidate = `${rng.pick(FIRST_NAMES)} ${mid}. ${rng.pick(LAST_NAMES)}`;
-      if (!usedNames.has(candidate)) {
-        usedNames.add(candidate);
-        return candidate;
+      const last = rng.pick(LAST_NAMES);
+      const firstLast = `${first} ${last}`;
+      if (!usedNames.has(firstLast)) {
+        usedNames.add(firstLast);
+        return `${first} ${mid}. ${last}`;
       }
     }
     return `Staff ${usedNames.size + 1}`;

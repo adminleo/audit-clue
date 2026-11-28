@@ -247,11 +247,26 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
     if (own) set(dr, "supports", `${docLabel(own.doc)} member`, who(own.party!));
   }
 
-  // Shared bank account: the same ACCT linked to two different parties (two suppliers, supplier + employee).
+  // Shared bank account: the same ACCT linked to two distinct, resolved parties (two suppliers, supplier + employee).
   const accounts = drafts.filter((d) => d.fact.target?.kind === "bank_account");
+  const isUnresolvedPlaceholder = (id: string) => /^supplier:(?:name\s+as\s+keyed|none\b|n\/a\b)/i.test(id);
   for (const dr of accounts) {
     const holder = dr.subject ?? dr.item.person_id;
-    const other = accounts.find((o) => o.fact.value === dr.fact.value && (o.subject ?? o.item.person_id) !== holder);
+    if (!holder || isUnresolvedPlaceholder(holder)) continue;
+    const holderNorm = dr.item.person_id ? normName(personName.get(dr.item.person_id) ?? "") : "";
+    const other = accounts.find((o) => {
+      if (o.fact.value !== dr.fact.value) return false;
+      const otherHolder = o.subject ?? o.item.person_id;
+      if (!otherHolder || otherHolder === holder || isUnresolvedPlaceholder(otherHolder)) return false;
+      if (
+        holderNorm &&
+        otherHolder.startsWith("supplier:") &&
+        normName(otherHolder.slice("supplier:".length)) === holderNorm
+      ) {
+        return false;
+      }
+      return true;
+    });
     if (other)
       set(
         dr,
@@ -374,10 +389,19 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
 
     const advanceContracts = byField("contract.term").filter((c) => /advance_billing/i.test(c.fact.value));
     const noContracts = byField("contract.none");
+    const sameTxOrSingleBundle = (dr: Draft, c: Draft) => {
+      if (dr.item.tx_id && c.item.tx_id) return dr.item.tx_id === c.item.tx_id;
+      if (dr.doc.ref.tx_ids.length && c.doc.ref.tx_ids.length) {
+        return dr.doc.ref.tx_ids.some((t) => c.doc.ref.tx_ids.includes(t));
+      }
+      return true;
+    };
     for (const dr of byField(".release_hold")) {
       const releaseDate = dr.fact.detail?.match(/\b(\d{4}-\d{2}-\d{2})\b/)?.[1] ?? null;
       if (!releaseDate) continue;
-      const covering = advanceContracts.find((c) => {
+      const scopedContracts = advanceContracts.filter((c) => sameTxOrSingleBundle(dr, c));
+      const scopedNoContracts = noContracts.filter((c) => sameTxOrSingleBundle(dr, c));
+      const covering = scopedContracts.find((c) => {
         const m = c.fact.value.match(/(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})/);
         return m ? m[1]! <= releaseDate && releaseDate <= m[2]! : false;
       });
@@ -390,7 +414,7 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
         );
         continue;
       }
-      const expired = advanceContracts.find((c) => {
+      const expired = scopedContracts.find((c) => {
         const m = c.fact.value.match(/(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})/);
         return m ? releaseDate > m[2]! : false;
       });
@@ -401,11 +425,11 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
           docLabel(expired.doc),
           `released after advance_billing contract expired (${expired.fact.detail})`,
         );
-      } else if (noContracts.length) {
+      } else if (scopedNoContracts.length) {
         set(
           dr,
           "supports",
-          docLabel(noContracts[0]!.doc),
+          docLabel(scopedNoContracts[0]!.doc),
           "billing hold released with no advance_billing contract on file",
         );
       }

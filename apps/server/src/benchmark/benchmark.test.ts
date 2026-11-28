@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { buildEvidence } from "../evidence/build.ts";
 import { readBundle } from "../evidence/index.ts";
+import { ALL_COMPONENTS_OFF, ALL_COMPONENTS_ON, createSwitchableInvestigator } from "./ablation.ts";
 import { DEFAULT_PROFILES, generateSyntheticCompany } from "./generator.ts";
 import { evaluatePracticeReplay, evaluateSynthetic, PracticeCacheOracle } from "./oracle.ts";
 import { baselineV0Investigator, parsePolicyExpenseLimit } from "./runner.ts";
@@ -79,7 +80,10 @@ test("HiddenOracle seals supporting documents until requested and charges 1 simu
     expect(world.oracle.unitsUsed()).toBe(1);
 
     // Revealed documents parse cleanly through the real evidence pipeline with 0 skipped files.
-    const { docs, skipped } = await readBundle(first.docs, { doclingUrl: null });
+    const { docs, skipped } = await readBundle(first.docs, {
+      doclingUrl: null,
+      roots: [...new Set(first.docs.map((d) => dirname(d.local_path)))],
+    });
     expect(skipped).toHaveLength(0);
     const built = buildEvidence(docs, {
       dataset: "practice",
@@ -180,7 +184,7 @@ test("PracticeCacheOracle measures cache coverage & evidence/request and withhol
     expect(miss.cached).toBe(false);
     expect(miss.unitCharged).toBe(false);
 
-    const { docs } = await readBundle(hit.docs, { doclingUrl: null });
+    const { docs } = await readBundle(hit.docs, { doclingUrl: null, roots: [dir] });
     const built = buildEvidence(docs, {
       dataset: "practice",
       directory: { persons: [{ person_id: "p-00901", name: "Morgan X. Bell" }], suppliers: [] },
@@ -243,5 +247,25 @@ test("PracticeCacheOracle measures cache coverage & evidence/request and withhol
     expect(verified.entryPrecision).toBe(1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("switchable 5-component stack improves synthetic culprit recall dramatically over all-off baseline with zero decoy false positives", async () => {
+  const wOff = generateSyntheticCompany(DEFAULT_PROFILES[0]!);
+  const wOn = generateSyntheticCompany(DEFAULT_PROFILES[0]!);
+  try {
+    const offRes = await createSwitchableInvestigator("off", ALL_COMPONENTS_OFF).run(wOff.freeRecords, wOff.oracle, 20);
+    const offEval = evaluateSynthetic(wOff.profile, wOff.answerKey, offRes, wOff.oracle);
+
+    const onRes = await createSwitchableInvestigator("on", ALL_COMPONENTS_ON).run(wOn.freeRecords, wOn.oracle, 20);
+    const onEval = evaluateSynthetic(wOn.profile, wOn.answerKey, onRes, wOn.oracle);
+
+    expect(onEval.culpritsFound).toBeGreaterThan(offEval.culpritsFound);
+    expect(onEval.culpritsFound).toBeGreaterThanOrEqual(6);
+    expect(onEval.collusionCulpritsFound).toBeGreaterThanOrEqual(2);
+    expect(onEval.decoyAccusations).toBe(0);
+  } finally {
+    wOff.oracle.cleanup();
+    wOn.oracle.cleanup();
   }
 });
