@@ -372,6 +372,8 @@ export const User = z.object({
   consent_at: z.string().nullable().default(null),
   approved_by: z.string().nullable().default(null),
   approved_at: z.string().nullable().default(null),
+  /** The profile picture (`GET /api/users/{id}/avatar?v=…`, logged-in users only); null shows initials. */
+  avatar_url: z.string().nullable().default(null),
 });
 /** A started Vonage Verify request (login second factor or accusation step-up). */
 /** Public self-signup; the phone is verified (Vonage) before the account exists, then an admin approves it. */
@@ -443,6 +445,41 @@ export const AuthEvent = z.object({
   detail: z.string().nullable(),
 });
 export const AuthEventsResponse = z.object({ events: z.array(AuthEvent) });
+
+// ---- Your account (/app/account) --------------------------------------------
+
+export const ProfileUpdate = z.object({
+  name: z.string().trim().min(2).max(120),
+  organisation: z.string().trim().max(120).nullable(),
+});
+export const PasswordChange = z.object({
+  current: z.string().min(1).max(256),
+  next: z.string().min(12).max(256),
+});
+/** New 2FA phone (E.164); it is confirmed with the Verify chain on that number before it replaces the old one. */
+export const PhoneChange = z.object({ phone: z.string().regex(/^\+\d{7,15}$/) });
+export const AccountSession = z.object({
+  /** Short handle for ending this session; never the session token. */
+  session_id: z.string(),
+  created_at: z.string(),
+  expires_at: z.string(),
+  user_agent: z.string().nullable(),
+  ip: z.string().nullable(),
+  current: z.boolean(),
+});
+export const SessionsResponse = z.object({ sessions: z.array(AccountSession) });
+/** How this account signs in: what the second factor sends and whether a password still logs in. */
+export const AccountSecurity = z.object({
+  has_password: z.boolean(),
+  /** With a passkey, the password no longer logs in (README: auth). */
+  password_signs_in: z.boolean(),
+  passkeys: z.int(),
+  phone_hint: z.string(),
+  /** Verify fallback chain in order, Vonage channel names. */
+  channels: z.array(z.string()),
+  /** Whether a passkey login also asks for the phone. */
+  passkey_login_2fa: z.boolean(),
+});
 export const PersonSummary = z.object({
   person_id: z.string(),
   name: z.string(),
@@ -586,6 +623,8 @@ export type UserStatus = z.infer<typeof UserStatus>;
 export type SignupResponse = z.infer<typeof SignupResponse>;
 export type User = z.infer<typeof User>;
 export type AuthEvent = z.infer<typeof AuthEvent>;
+export type AccountSession = z.infer<typeof AccountSession>;
+export type AccountSecurity = z.infer<typeof AccountSecurity>;
 export type LoginResponse = z.infer<typeof LoginResponse>;
 export type ChallengeStatusResponse = z.infer<typeof ChallengeStatusResponse>;
 export type StepUpStatus = z.infer<typeof StepUpStatus>;

@@ -12,8 +12,12 @@
 import { z } from "zod";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import {
+  type AccountSecurity,
   ApproveBody,
   type LoginResponse,
+  PasswordChange,
+  PhoneChange,
+  ProfileUpdate,
   type Role,
   Role as RoleSchema,
   SignupRequest,
@@ -32,6 +36,7 @@ import {
   SESSION_TTL_MS,
   SIGNUP_LIMIT_IP,
   SIGNUP_LIMIT_PHONE,
+  type SessionMeta,
   type SignupRow,
   STEP_UP_TTL_MS,
   type UserRow,
@@ -63,6 +68,14 @@ const NewUser = z.object({
 });
 const ActiveBody = z.object({ active: z.boolean() });
 const SignupCode = z.object({ code: z.string().regex(/^\d{6}$/) });
+/** Profile pictures: small, and one of the formats every browser shows; the bytes are checked, not the header. */
+const AVATAR_MAX_BYTES = 1024 * 1024;
+const AVATAR_TYPES: Record<string, (b: Uint8Array) => boolean> = {
+  "image/png": (b) => b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47,
+  "image/jpeg": (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
+  "image/webp": (b) =>
+    String.fromCharCode(...b.subarray(0, 4)) === "RIFF" && String.fromCharCode(...b.subarray(8, 12)) === "WEBP",
+};
 
 /** Roles that may release an accusation (with step-up). */
 const APPROVER_ROLES: readonly Role[] = ["admin", "auditor"];
@@ -133,11 +146,17 @@ export function createAuth(store: AuthStore, env: Record<string, string | undefi
     throw new AuthError(429, "too many requests, wait a minute");
   }
 
+  /** What the browser and network say about a new session, for the account page's session list. */
+  const metaOf = (req: Req, server: Srv): SessionMeta => ({
+    userAgent: req.headers.get("user-agent"),
+    ip: clientIp(req, server),
+  });
+
   /** Starts a Verify request (the whole fallback chain) and stores the challenge. */
   async function startChallenge(
     user: { user_id: string; email: string; phone: string },
-    purpose: "login" | "stepup",
-    draftId: string | null = null,
+    purpose: "login" | "stepup" | "phone",
+    opts: { draftId?: string | null; newPhone?: string } = {},
   ): Promise<LoginResponse> {
     const v = getVerifier();
     // Every Verify request costs money and reaches a phone: capped per user, checked before Vonage is called.
@@ -145,17 +164,24 @@ export function createAuth(store: AuthStore, env: Record<string, string | undefi
       store.log(user.user_id, user.email, "2fa_limited", purpose);
       throw new AuthError(429, "too many confirmations requested, try again later");
     }
+    // A phone change is confirmed on the new number: whoever holds it proves it before it becomes the 2FA phone.
+    const to = opts.newPhone ?? user.phone;
     let verifyId: string;
     try {
-      verifyId = await v.start(user.phone);
+      verifyId = await v.start(to);
     } catch (e) {
       store.log(user.user_id, user.email, "2fa_unavailable", (e as Error).message);
       throw new AuthError(503, "second factor unavailable");
     }
-    store.log(user.user_id, user.email, purpose === "login" ? "2fa_sent" : "stepup_sent", draftId);
+    const sent = { login: "2fa_sent", stepup: "stepup_sent", phone: "phone_sent" }[purpose];
+    store.log(user.user_id, user.email, sent, opts.draftId ?? (opts.newPhone ? "•••" + to.slice(-3) : null));
     return {
-      challenge_id: store.createChallenge(user.user_id, verifyId, { purpose, draftId }),
-      phone_hint: "•••" + user.phone.slice(-3),
+      challenge_id: store.createChallenge(user.user_id, verifyId, {
+        purpose,
+        draftId: opts.draftId ?? null,
+        newPhone: opts.newPhone ?? null,
+      }),
+      phone_hint: "•••" + to.slice(-3),
       channels: [...v.workflow],
       mock: v.mock,
     };
@@ -164,16 +190,25 @@ export function createAuth(store: AuthStore, env: Record<string, string | undefi
   /** A Vonage callback (or the local mock tap) decided a challenge. */
   function settle(ch: ChallengeRow, result: CallbackOutcome, channel: string | null) {
     if (!result || !store.settleChallenge(ch.challenge_id, result, channel)) return;
-    const event = `${ch.purpose === "stepup" ? "stepup" : "2fa"}_${result}`;
+    const event = `${ch.purpose === "login" ? "2fa" : ch.purpose}_${result}`;
     store.log(ch.user_id, null, event, [channel, ch.draft_id].filter(Boolean).join(" ") || null);
   }
 
   /** Login challenge → session cookie (once). */
-  function sessionFor(ch: ChallengeRow, how: string) {
+  function sessionFor(ch: ChallengeRow, how: string, meta: SessionMeta) {
     if (!store.finishChallenge(ch.challenge_id)) throw new AuthError(410, "this login was already used, log in again");
-    const token = store.createSession(ch.user_id);
+    const token = store.createSession(ch.user_id, meta);
     store.log(ch.user_id, null, "login_ok", how);
     return { user: publicUser(store.user(ch.user_id)!), cookie: setCookie(token, SESSION_TTL_MS / 1000) };
+  }
+
+  /** Approved phone challenge → the confirmed number becomes the 2FA phone (once). */
+  function applyPhone(ch: ChallengeRow) {
+    if (!store.finishChallenge(ch.challenge_id) || !ch.new_phone)
+      throw new AuthError(410, "this confirmation was already used, start again");
+    store.setPhone(ch.user_id, ch.new_phone);
+    store.log(ch.user_id, null, "phone_changed", "•••" + ch.new_phone.slice(-3));
+    return publicUser(store.user(ch.user_id)!);
   }
 
   function stepUpStatus(userId: string, draftId: string): StepUpStatus {
@@ -188,10 +223,10 @@ export function createAuth(store: AuthStore, env: Record<string, string | undefi
     };
   }
 
-  /** A step-up challenge belongs to the logged-in user who started it. */
+  /** A step-up or phone challenge belongs to the logged-in user who started it. */
   function ownChallenge(req: Req, ch: ChallengeRow | null) {
     if (!ch) throw new AuthError(404, "unknown challenge");
-    if (ch.purpose === "stepup" && requireUser(req).user_id !== ch.user_id)
+    if (ch.purpose !== "login" && requireUser(req).user_id !== ch.user_id)
       throw new AuthError(404, "unknown challenge");
     return ch;
   }
@@ -289,27 +324,31 @@ export function createAuth(store: AuthStore, env: Record<string, string | undefi
         if (!ch) throw new AuthError(401, "code expired or too many attempts, start again");
         ownChallenge(req, ch);
         if (!(await getVerifier().check(ch.verify_id, body.code))) {
-          store.log(ch.user_id, null, ch.purpose === "stepup" ? "stepup_failed" : "login_failed", "2fa code");
+          const failed = { login: "login_failed", stepup: "stepup_failed", phone: "phone_failed" }[ch.purpose];
+          store.log(ch.user_id, null, failed, "2fa code");
           throw new AuthError(401, "code is wrong");
         }
         settle(ch, "approved", "code");
         if (ch.purpose === "stepup") return Response.json(stepUpStatus(ch.user_id, ch.draft_id!));
-        const s = sessionFor(ch, "code");
+        if (ch.purpose === "phone") return Response.json({ user: applyPhone(ch) });
+        const s = sessionFor(ch, "code", metaOf(req, server));
         return Response.json({ user: s.user }, { headers: { "Set-Cookie": s.cookie } });
       },
     },
 
     /** Polled by the browser while the phone shows the WhatsApp prompt. */
     "/api/auth/challenge/:challenge_id": {
-      GET: (req: Params<"challenge_id">) => {
+      GET: (req: Params<"challenge_id">, server?: Srv) => {
         const ch = ownChallenge(req, store.challenge(req.params.challenge_id));
         if (ch.status === "approved" && ch.purpose === "login") {
-          const s = sessionFor(ch, ch.channel ?? "callback");
+          const s = sessionFor(ch, ch.channel ?? "callback", metaOf(req, server));
           return Response.json(
             { status: "approved", channel: ch.channel, user: s.user },
             { headers: { "Set-Cookie": s.cookie } },
           );
         }
+        if (ch.status === "approved" && ch.purpose === "phone" && !ch.done)
+          return Response.json({ status: "approved", channel: ch.channel, user: applyPhone(ch) });
         return Response.json({ status: ch.status, channel: ch.channel, user: null });
       },
     },
@@ -365,7 +404,7 @@ export function createAuth(store: AuthStore, env: Record<string, string | undefi
           throw new AuthError(404, `no draft ${draft_id}`);
         if (hooks.draftProven && !(await hooks.draftProven(req, draft_id)))
           throw new AuthError(409, "Freigeben needs the proof check to say proven for this draft");
-        return Response.json(await startChallenge(user, "stepup", draft_id));
+        return Response.json(await startChallenge(user, "stepup", { draftId: draft_id }));
       },
     },
 
@@ -418,7 +457,7 @@ export function createAuth(store: AuthStore, env: Record<string, string | undefi
           refuseInactive(user);
         }
         if (passkeyLogin2fa) return Response.json({ user: null, challenge: await startChallenge(user, "login") });
-        const token = store.createSession(user.user_id);
+        const token = store.createSession(user.user_id, metaOf(req, server));
         store.log(user.user_id, user.email, "login_ok", "passkey");
         return Response.json(
           { user: publicUser(user), challenge: null },
@@ -555,7 +594,128 @@ export function createAuth(store: AuthStore, env: Record<string, string | undefi
       },
     },
 
-    "/api/me": (req: Req) => Response.json({ user: publicUser(requireUser(req)) }),
+    "/api/me": {
+      GET: (req: Req) => Response.json({ user: publicUser(requireUser(req)) }),
+      PATCH: async (req: Req) => {
+        const user = requireUser(req);
+        store.updateProfile(user.user_id, ProfileUpdate.parse(await req.json()));
+        store.log(user.user_id, user.email, "profile_changed");
+        return Response.json({ user: publicUser(store.user(user.user_id)!) });
+      },
+    },
+
+    /** How this account signs in, for the account page's security sections. */
+    "/api/me/security": {
+      GET: (req: Req) => {
+        const user = requireUser(req);
+        const keys = store.passkeys(user.user_id).length;
+        let channels: string[] = [];
+        try {
+          channels = [...getVerifier().workflow];
+        } catch {
+          // No Vonage configuration: the page says so instead of failing.
+        }
+        const security: AccountSecurity = {
+          has_password: Boolean(user.pw_hash),
+          password_signs_in: Boolean(user.pw_hash) && keys === 0,
+          passkeys: keys,
+          phone_hint: "•••" + user.phone.slice(-3),
+          channels,
+          passkey_login_2fa: passkeyLogin2fa,
+        };
+        return Response.json(security);
+      },
+    },
+
+    /** Profile picture: raw PNG, JPEG or WebP bytes (≤ 1 MB) with that Content-Type. */
+    "/api/me/avatar": {
+      PUT: async (req: Req) => {
+        const user = requireUser(req);
+        const type = (req.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
+        const bytes = new Uint8Array(await req.arrayBuffer());
+        if (!AVATAR_TYPES[type]) throw new AuthError(415, "use a PNG, JPEG or WebP picture");
+        if (bytes.length > AVATAR_MAX_BYTES) throw new AuthError(413, "the picture must be 1 MB or smaller");
+        if (!AVATAR_TYPES[type](bytes)) throw new AuthError(415, "that file is not the picture it says it is");
+        await store.setAvatar(user.user_id, { type, bytes });
+        store.log(user.user_id, user.email, "avatar_changed");
+        return Response.json({ user: publicUser(store.user(user.user_id)!) });
+      },
+      DELETE: async (req: Req) => {
+        const user = requireUser(req);
+        await store.setAvatar(user.user_id, null);
+        store.log(user.user_id, user.email, "avatar_removed");
+        return Response.json({ user: publicUser(store.user(user.user_id)!) });
+      },
+    },
+
+    /** Anyone logged in may see a colleague's picture; the URL's ?v= changes with the picture, so it caches long. */
+    "/api/users/:user_id/avatar": {
+      GET: (req: Params<"user_id">) => {
+        requireUser(req);
+        const owner = store.user(req.params.user_id);
+        if (!owner?.avatar_type) throw new AuthError(404, "no picture");
+        return new Response(Bun.file(store.avatarPath(owner.user_id)), {
+          headers: {
+            "Content-Type": owner.avatar_type,
+            "Cache-Control": "private, max-age=31536000, immutable",
+            "X-Content-Type-Options": "nosniff",
+          },
+        });
+      },
+    },
+
+    /** Change the password (needs the current one); every other session of this user ends. */
+    "/api/me/password": {
+      POST: async (req: Req) => {
+        const user = requireUser(req);
+        const body = PasswordChange.parse(await req.json());
+        if (!user.pw_hash) throw new AuthError(409, "this account signs in with a passkey and has no password");
+        if (failedLogins.blocked(user.email) || !checkPassword(body.current, user.pw_hash)) {
+          failedLogins.hit(user.email);
+          store.log(user.user_id, user.email, "password_change_failed");
+          throw new AuthError(401, "the current password is wrong");
+        }
+        store.setPassword(user.user_id, body.next);
+        const ended = store.endSessions(user.user_id, cookie(req));
+        store.log(user.user_id, user.email, "password_changed", `${ended} other sessions ended`);
+        return Response.json({ ended });
+      },
+    },
+
+    /** New 2FA phone: starts the Verify chain on that number; /api/auth/verify or a tap applies it. */
+    "/api/me/phone": {
+      POST: async (req: Req) => {
+        const user = requireUser(req);
+        const { phone } = PhoneChange.parse(await req.json());
+        if (phone === user.phone) throw new AuthError(409, "that is already your number");
+        return Response.json(await startChallenge(user, "phone", { newPhone: phone }));
+      },
+    },
+
+    "/api/me/sessions": {
+      GET: (req: Req) => Response.json({ sessions: store.sessions(requireUser(req).user_id, cookie(req)) }),
+      /** Sign out everywhere else. */
+      DELETE: (req: Req) => {
+        const user = requireUser(req);
+        const ended = store.endSessions(user.user_id, cookie(req));
+        store.log(user.user_id, user.email, "sessions_ended", `${ended} other sessions`);
+        return Response.json({ ended });
+      },
+    },
+
+    "/api/me/sessions/:session_id": {
+      DELETE: (req: Params<"session_id">) => {
+        const user = requireUser(req);
+        if (!store.endSessions(user.user_id, cookie(req), req.params.session_id))
+          throw new AuthError(404, "no such session (use Log out for this one)");
+        store.log(user.user_id, user.email, "sessions_ended", "1 session");
+        return Response.json({ ended: 1 });
+      },
+    },
+
+    "/api/me/events": {
+      GET: (req: Req) => Response.json({ events: store.userEvents(requireUser(req).user_id) }),
+    },
 
     "/api/admin/users": {
       GET: (req: Req) => {

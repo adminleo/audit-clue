@@ -1,9 +1,9 @@
 /** Users, sessions, 2FA challenges and the sign-in log (bun:sqlite; analytics stay in chDB). */
 import { Database } from "bun:sqlite";
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import type { AuthEvent, Role, User } from "@audit-clue/contracts";
+import type { AccountSession, AuthEvent, Role, User } from "@audit-clue/contracts";
 
 export const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 export const CHALLENGE_TTL_MS = 10 * 60 * 1000;
@@ -56,6 +56,9 @@ const USER_COLUMNS: Record<string, string> = {
   consent_version: "TEXT",
   approved_by: "TEXT",
   approved_at: "TEXT",
+  /** Profile picture: its MIME type (the file is state/avatars/{user_id}) and when it changed (cache key). */
+  avatar_type: "TEXT",
+  avatar_at: "TEXT",
 };
 
 /** Columns added after the first release; ALTERed into existing databases. */
@@ -66,7 +69,12 @@ const CHALLENGE_COLUMNS: Record<string, string> = {
   approved_at: "TEXT",
   channel: "TEXT",
   used: "INTEGER NOT NULL DEFAULT 0",
+  /** Purpose "phone": the number being confirmed; it replaces the user's phone once the challenge is approved. */
+  new_phone: "TEXT",
 };
+
+/** Where a session was opened, shown on the account page. */
+const SESSION_COLUMNS: Record<string, string> = { user_agent: "TEXT", ip: "TEXT" };
 
 export type UserRow = {
   user_id: string;
@@ -84,6 +92,8 @@ export type UserRow = {
   consent_version: string | null;
   approved_by: string | null;
   approved_at: string | null;
+  avatar_type: string | null;
+  avatar_at: string | null;
 };
 export type SignupRow = {
   signup_id: string;
@@ -106,7 +116,7 @@ export type SignupRow = {
   created_at: string;
   expires_at: string;
 };
-export type ChallengePurpose = "login" | "stepup";
+export type ChallengePurpose = "login" | "stepup" | "phone";
 export type ChallengeStatus = "pending" | "approved" | "rejected" | "failed" | "expired";
 export type ChallengeRow = {
   challenge_id: string;
@@ -121,6 +131,7 @@ export type ChallengeRow = {
   approved_at: string | null;
   channel: string | null;
   used: number;
+  new_phone: string | null;
 };
 export type PasskeyRow = {
   credential_id: string;
@@ -164,15 +175,24 @@ export function publicUser(u: UserRow): User {
     consent_at: u.consent_at,
     approved_by: u.approved_by,
     approved_at: u.approved_at,
+    avatar_url: u.avatar_type ? `/api/users/${u.user_id}/avatar?v=${encodeURIComponent(u.avatar_at ?? "")}` : null,
   };
 }
 
+/** Session handle shown to the user: a prefix of the token hash, never the token. */
+const sessionId = (tokenHash: string) => tokenHash.slice(0, 16);
+
+/** Where a session was opened (browser user agent, client IP), shown on the account page. */
+export type SessionMeta = { userAgent?: string | null; ip?: string | null };
+
 export class AuthStore {
   readonly db: Database;
+  readonly avatarDir: string;
 
   /** One auth database for all datasets: people log in once, whatever dataset is configured. */
   constructor(stateRoot: string) {
     mkdirSync(stateRoot, { recursive: true });
+    this.avatarDir = join(stateRoot, "avatars");
     this.db = new Database(join(stateRoot, "auth.sqlite"), { create: true, strict: true });
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     this.db.exec(SCHEMA);
@@ -196,6 +216,14 @@ export class AuthStore {
     );
     for (const [col, type] of Object.entries(CHALLENGE_COLUMNS))
       if (!have.has(col)) this.db.exec(`ALTER TABLE challenges ADD COLUMN ${col} ${type}`);
+    const sessionCols = new Set(
+      this.db
+        .query<{ name: string }, []>("PRAGMA table_info(sessions)")
+        .all()
+        .map((c) => c.name),
+    );
+    for (const [col, type] of Object.entries(SESSION_COLUMNS))
+      if (!sessionCols.has(col)) this.db.exec(`ALTER TABLE sessions ADD COLUMN ${col} ${type}`);
   }
 
   createUser(u: {
@@ -408,12 +436,12 @@ export class AuthStore {
   createChallenge(
     userId: string,
     verifyId: string,
-    opts: { purpose?: ChallengePurpose; draftId?: string | null } = {},
+    opts: { purpose?: ChallengePurpose; draftId?: string | null; newPhone?: string | null } = {},
   ): string {
     const id = randomBytes(24).toString("base64url");
     this.db
       .query(
-        "INSERT INTO challenges (challenge_id,user_id,verify_id,expires_at,purpose,draft_id) VALUES ($c,$u,$v,$x,$p,$d)",
+        "INSERT INTO challenges (challenge_id,user_id,verify_id,expires_at,purpose,draft_id,new_phone) VALUES ($c,$u,$v,$x,$p,$d,$n)",
       )
       .run({
         c: id,
@@ -422,6 +450,7 @@ export class AuthStore {
         x: later(CHALLENGE_TTL_MS),
         p: opts.purpose ?? "login",
         d: opts.draftId ?? null,
+        n: opts.newPhone ?? null,
       });
     return id;
   }
@@ -558,11 +587,20 @@ export class AuthStore {
     return row && row.expires_at >= now() ? row : null;
   }
 
-  createSession(userId: string): string {
+  createSession(userId: string, meta: SessionMeta = {}): string {
     const token = randomBytes(32).toString("base64url");
     this.db
-      .query("INSERT INTO sessions (token_hash,user_id,expires_at,created_at) VALUES ($t,$u,$x,$at)")
-      .run({ t: sha256(token), u: userId, x: later(SESSION_TTL_MS), at: now() });
+      .query(
+        "INSERT INTO sessions (token_hash,user_id,expires_at,created_at,user_agent,ip) VALUES ($t,$u,$x,$at,$ua,$ip)",
+      )
+      .run({
+        t: sha256(token),
+        u: userId,
+        x: later(SESSION_TTL_MS),
+        at: now(),
+        ua: meta.userAgent?.slice(0, 300) ?? null,
+        ip: meta.ip ?? null,
+      });
     return token;
   }
 
@@ -577,6 +615,80 @@ export class AuthStore {
 
   deleteSession(token: string) {
     this.db.query("DELETE FROM sessions WHERE token_hash = $t").run({ t: sha256(token) });
+  }
+
+  /** The user's live sessions, newest first; `current` marks the one holding `token`. */
+  sessions(userId: string, token: string | null): AccountSession[] {
+    const mine = token ? sha256(token) : "";
+    return this.db
+      .query<
+        { token_hash: string; created_at: string; expires_at: string; user_agent: string | null; ip: string | null },
+        { u: string; n: string }
+      >(
+        "SELECT token_hash, created_at, expires_at, user_agent, ip FROM sessions WHERE user_id = $u AND expires_at > $n ORDER BY created_at DESC",
+      )
+      .all({ u: userId, n: now() })
+      .map((s) => ({
+        session_id: sessionId(s.token_hash),
+        created_at: s.created_at,
+        expires_at: s.expires_at,
+        user_agent: s.user_agent,
+        ip: s.ip,
+        current: s.token_hash === mine,
+      }));
+  }
+
+  /** Ends the user's sessions except the one holding `keep`; one by id when `only` is given. Returns how many ended. */
+  endSessions(userId: string, keep: string | null, only?: string): number {
+    const keepHash = keep ? sha256(keep) : "";
+    const rows = this.db
+      .query<{ token_hash: string }, { u: string }>("SELECT token_hash FROM sessions WHERE user_id = $u")
+      .all({ u: userId })
+      .filter((s) => s.token_hash !== keepHash && (only === undefined || sessionId(s.token_hash) === only));
+    for (const s of rows) this.db.query("DELETE FROM sessions WHERE token_hash = $t").run({ t: s.token_hash });
+    return rows.length;
+  }
+
+  updateProfile(userId: string, p: { name: string; organisation: string | null }) {
+    this.db
+      .query("UPDATE users SET name = $n, organisation = $o WHERE user_id = $u")
+      .run({ u: userId, n: p.name.trim(), o: p.organisation?.trim() || null });
+  }
+
+  setPassword(userId: string, password: string) {
+    this.db.query("UPDATE users SET pw_hash = $p WHERE user_id = $u").run({ u: userId, p: hashPassword(password) });
+  }
+
+  setPhone(userId: string, phone: string) {
+    if (!/^\+\d{7,15}$/.test(phone)) throw new Error("phone must be in E.164 format");
+    this.db.query("UPDATE users SET phone = $p WHERE user_id = $u").run({ u: userId, p: phone });
+  }
+
+  avatarPath(userId: string): string {
+    // User ids are generated ("u-" + hex); the check keeps a crafted id out of the path anyway.
+    if (!/^[\w-]+$/.test(userId)) throw new Error("bad user id");
+    return join(this.avatarDir, userId);
+  }
+
+  /** Stores (or with `null` removes) the user's picture; the file is written before the row points at it. */
+  async setAvatar(userId: string, image: { type: string; bytes: Uint8Array } | null) {
+    const path = this.avatarPath(userId);
+    if (image) {
+      mkdirSync(this.avatarDir, { recursive: true });
+      await Bun.write(path, image.bytes);
+    } else rmSync(path, { force: true });
+    this.db
+      .query("UPDATE users SET avatar_type = $t, avatar_at = $at WHERE user_id = $u")
+      .run({ u: userId, t: image?.type ?? null, at: image ? now() : null });
+  }
+
+  /** The user's own sign-in log, newest first. */
+  userEvents(userId: string, limit = 20): AuthEvent[] {
+    return this.db
+      .query<AuthEvent, { u: string; l: number }>(
+        "SELECT * FROM auth_events WHERE user_id = $u ORDER BY ts DESC LIMIT $l",
+      )
+      .all({ u: userId, l: limit });
   }
 
   log(userId: string | null, email: string | null, event: string, detail: string | null = null) {

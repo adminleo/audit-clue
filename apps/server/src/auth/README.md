@@ -4,7 +4,7 @@ Users, sessions and passkeys live in `state/auth.sqlite` (bun:sqlite). Every `/a
 
 ## Flows
 
-- **Operator at a laptop: passkey.** "Use passkey" on the login page (Touch ID, Face ID, device PIN). Once a user has a passkey, their password no longer logs them in. A passkey login needs no phone confirmation unless `AUTH_PASSKEY_2FA=on`. Add a passkey on the Users page ("Your passkeys", every role). Lost device: `bun run user:clear-passkeys <email>`.
+- **Operator at a laptop: passkey.** "Use passkey" on the login page (Touch ID, Face ID, device PIN). Once a user has a passkey, their password no longer logs them in. A passkey login needs no phone confirmation unless `AUTH_PASSKEY_2FA=on`. Add a passkey on the Account page (Sign-in, every role). Lost device: `bun run user:clear-passkeys <email>`.
 - **Password login.** Password, then the Vonage second factor (always).
 - **Second factor: one Vonage Verify v2 request per challenge** runs the chain in `VONAGE_WORKFLOW`, e.g. `whatsapp_interactive,sms,voice`. The phone first gets a WhatsApp message to tap "Yes". If nobody answers within `VONAGE_CHANNEL_TIMEOUT` seconds, an SMS code follows, then a voice call. The default is `sms`, so nothing breaks without WhatsApp setup. The WhatsApp message is generic. What exactly is being approved is shown on our screen.
 - **Tap to approve.** Vonage reports the tap to `POST /api/auth/vonage/callback`, signed with a JWT (HS256, `VONAGE_SIGNATURE_SECRET`, `payload_hash` = SHA-256 of the body, `iat` at most 5 minutes old). The browser polls our own `GET /api/auth/challenge/:id` every 1.5 s, never Vonage. A typed SMS/voice code goes to `POST /api/auth/verify`. The first answer wins, and a decided challenge never changes again.
@@ -14,8 +14,9 @@ Users, sessions and passkeys live in `state/auth.sqlite` (bun:sqlite). Every `/a
 - **Limits** (`limits.ts`, in memory, one instance):
   - 20 requests per minute per IP on login, code check and passkey login.
   - 5 failed passwords in 15 minutes lock that email for 15 minutes. A locked email gets the same "email or password is wrong" answer, even with the right password, and unknown emails lock the same way.
-  - 5 Vonage Verify requests per user per hour (login and step-up together). A Verify request starts only after the first factor passed and the limits allow it.
+  - 5 Vonage Verify requests per user per hour (login, step-up and phone changes together). A Verify request starts only after the first factor passed and the limits allow it.
   - Every limit hit is written to the sign-in log (`rate_limited`, `login_locked`, `2fa_limited`).
+- **Your account** (`/api/me/*`, the logged-in user only): profile (name, organisation), picture (PNG/JPEG/WebP ≤ 1 MB, bytes checked against the type, stored as `state/avatars/{user_id}`), password change (needs the current one; a wrong one counts toward the login lock; every other session ends), and the 2FA phone. A phone change starts a Verify request with purpose `phone` **to the new number**; the number is replaced only when that phone confirms (code or tap), once. Sessions record the browser's user agent and IP at sign-in so the account page can list them; any but the current one can be ended. Every change is logged (`profile_changed`, `avatar_changed`, `password_changed`, `phone_sent`/`phone_changed`, `sessions_ended`).
 
 ## Setup
 

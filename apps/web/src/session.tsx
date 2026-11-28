@@ -4,7 +4,12 @@ import { useLocation, useNavigate } from "react-router";
 import { type User, UserResponse } from "@audit-clue/contracts";
 import { api } from "./api.ts";
 
-const SessionCtx = createContext<{ user: User; logout: () => Promise<void> } | null>(null);
+const SessionCtx = createContext<{
+  user: User;
+  logout: () => Promise<void>;
+  /** After a profile, picture or phone change: the server's new view of the user. */
+  setUser: (user: User) => void;
+} | null>(null);
 
 export function useSession() {
   const s = useContext(SessionCtx);
@@ -38,5 +43,5 @@ export function RequireSession({ children }: { children: ReactNode }) {
   }
 
   if (!user) return <div className="p-10 text-[14px] text-muted">Loading…</div>;
-  return <SessionCtx.Provider value={{ user, logout }}>{children}</SessionCtx.Provider>;
+  return <SessionCtx.Provider value={{ user, logout, setUser }}>{children}</SessionCtx.Provider>;
 }

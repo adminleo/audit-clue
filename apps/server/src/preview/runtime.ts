@@ -76,6 +76,7 @@ function guestAccess() {
     consent_at: null,
     approved_by: null,
     approved_at: null,
+    avatar_url: null,
   };
   const token = randomBytes(32).toString("hex");
   const name = "ac_preview_viewer";

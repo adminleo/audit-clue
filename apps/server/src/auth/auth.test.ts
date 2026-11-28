@@ -67,7 +67,7 @@ describe("login", () => {
     );
     expect(r.status).toBe(200);
     expect(r.headers.get("Set-Cookie")).toBeNull();
-    expect((await call(routes["/api/me"], get())).status).toBe(401);
+    expect((await call(routes["/api/me"].GET, get())).status).toBe(401);
   });
 
   test("wrong password and wrong code are refused", async () => {

@@ -6,8 +6,11 @@ import { Brand } from "./components/Brand.tsx";
 import { PreviewRevision } from "./components/PreviewRevision.tsx";
 import { RequireSession, useSession } from "./session.tsx";
 
-/** Admin tabs: one pill each. Evaluation is the only one. */
-const TABS = [{ to: "/admin", label: "Evaluation" }];
+/** Admin tabs: one pill each. */
+const TABS = [
+  { to: "/admin", label: "Evaluation" },
+  { to: "/admin/users", label: "Users" },
+];
 
 const pill = ({ isActive }: { isActive: boolean }) =>
   `rounded-full px-3.5 py-1.5 text-[14px] transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${isActive ? "bg-panel font-medium text-ink shadow-[0_1px_2px_rgba(14,15,17,0.12)]" : "text-muted hover:text-ink"}`;
