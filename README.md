@@ -34,6 +34,7 @@ free data (ledger + records zip) ──► detectors in ClickHouse (chDB) ──
 | **Google DeepMind — Gemini** | document reading (incl. scans/photos), hypothesis generation, reasoning drafts   |
 | **Vonage** Verify            | second factor on the accusation gate                                             |
 | **Aikido**                   | security scanning of this repository                                             |
+| Docling (open source)        | PDF and scan parsing with page/bbox provenance                                   |
 
 Details: [PARTNERS.md](PARTNERS.md).
 

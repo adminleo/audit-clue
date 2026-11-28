@@ -1,60 +1,122 @@
 import type { ReactNode } from "react";
-import { Link, NavLink, Outlet } from "react-router";
+import { NavLink, Outlet, useLocation } from "react-router";
 import { ConfigResponse } from "@audit-clue/contracts";
 import { type Loaded, useApi } from "./api.ts";
+import { Brand } from "./components/Brand.tsx";
+import { RequireSession, useSession } from "./session.tsx";
 
-type NavItem = readonly [to: string, label: string];
+type NavItem = { to: string; label: string; admin?: boolean; match?: string[]; exact?: boolean };
 
-export const APP_NAV: readonly NavItem[] = [
-  ["/app", "Leads"],
-  ["/app/planner", "Planner"],
-  ["/app/accuse", "Accusations"],
-  ["/app/log", "Log"],
+const NAV: { group: string; items: NavItem[] }[] = [
+  {
+    group: "Workbench",
+    items: [
+      { to: "/app", label: "Leads", exact: true, match: ["/app/person", "/app/entry", "/app/doc", "/app/zip"] },
+      { to: "/app/planner", label: "Requests" },
+      { to: "/app/accuse", label: "Accusations" },
+      { to: "/app/log", label: "Audit log" },
+    ],
+  },
+  {
+    group: "Data",
+    items: [
+      { to: "/admin", label: "Overview", exact: true },
+      { to: "/admin/records", label: "Records" },
+    ],
+  },
+  { group: "Team", items: [{ to: "/app/users", label: "Users", admin: true }] },
 ];
 
-export const ADMIN_NAV: readonly NavItem[] = [
-  ["/admin", "Overview"],
-  ["/admin/records", "Records"],
-];
+const isActive = (path: string, n: NavItem) =>
+  (n.exact ? path === n.to : path.startsWith(n.to)) || (n.match ?? []).some((m) => path.startsWith(m));
 
-/** Dataset badge, dry-run flag and unit meter, shown on every page (PAGES.md). */
-export function DatasetMeta() {
-  const { data: c } = useApi("/api/config", ConfigResponse);
-  if (!c) return null;
+function Shell() {
+  const { user, logout } = useSession();
+  const { pathname } = useLocation();
+  const config = useApi("/api/config", ConfigResponse);
+  const c = config.data;
+  const final = c?.dataset === "final";
+  const initials = user.name
+    .split(" ")
+    .map((p) => p[0])
+    .filter(Boolean)
+    .slice(0, 2)
+    .join("");
+
   return (
-    <div className="meta">
-      <span className={`badge ${c.dataset}`}>{c.dataset.toUpperCase()}</span>
-      {c.dry_run && <span className="badge dry">DRY RUN</span>}
-      <span title="metered units used / budget">
-        units {c.budget.used} / {c.budget.limit}
-      </span>
+    <div className="flex min-h-full">
+      <aside className="sticky top-0 flex h-screen w-60 shrink-0 flex-col border-r border-line bg-panel px-3 py-5">
+        <div className="px-2">
+          <Brand to="/app" />
+        </div>
+        {c && (
+          <div
+            className={`mx-2 mt-6 rounded-lg border px-3 py-2.5 ${final ? "border-final/30 bg-final/5" : "border-line bg-bg"}`}
+          >
+            <p className={`text-[12px] font-semibold uppercase tracking-wide ${final ? "text-final" : "text-ink-2"}`}>
+              {c.dataset}
+            </p>
+            <p className="mt-0.5 text-[12px] text-muted">{c.dry_run ? "Dry run · nothing is sent" : "Live requests"}</p>
+            <div className="mt-2.5 h-1 overflow-hidden rounded-full bg-line">
+              <div
+                className="h-full rounded-full bg-ink"
+                style={{ width: `${c.budget.limit ? Math.min(100, (c.budget.used / c.budget.limit) * 100) : 0}%` }}
+              />
+            </div>
+            <p className="mt-1.5 text-[12px] text-muted">
+              <span className="num text-ink">{c.budget.used}</span> of <span className="num">{c.budget.limit}</span>{" "}
+              units
+            </p>
+          </div>
+        )}
+        <nav className="mt-6 flex flex-col gap-5">
+          {NAV.map(({ group, items }) => {
+            const shown = items.filter((n) => !n.admin || user.role === "admin");
+            if (!shown.length) return null;
+            return (
+              <div key={group} className="flex flex-col gap-0.5">
+                <p className="px-2.5 pb-1 text-[11px] font-medium text-faint">{group}</p>
+                {shown.map((n) => (
+                  <NavLink
+                    key={n.to}
+                    to={n.to}
+                    end={n.exact}
+                    className={`rounded-md px-2.5 py-1.5 text-[14px] transition ${isActive(pathname, n) ? "bg-bg font-medium text-ink" : "text-muted hover:bg-bg hover:text-ink"}`}
+                  >
+                    {n.label}
+                  </NavLink>
+                ))}
+              </div>
+            );
+          })}
+        </nav>
+        <div className="mt-auto flex items-center gap-3 border-t border-line px-2 pt-4">
+          <span className="grid h-8 w-8 place-items-center rounded-full bg-ink text-[12px] font-semibold text-white">
+            {initials}
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-[13px] font-medium">{user.name}</p>
+            <p className="text-[12px] text-muted">{user.role}</p>
+          </div>
+          <button onClick={() => void logout()} className="text-[12px] text-muted hover:text-ink">
+            Log out
+          </button>
+        </div>
+      </aside>
+      <main className={`workbench ${pathname.startsWith("/admin") ? "admin" : ""} min-w-0 flex-1 px-10 py-8`}>
+        <div className="max-w-6xl">
+          <Outlet />
+        </div>
+      </main>
     </div>
   );
 }
 
-export function Layout({ area, nav, other }: { area: string; nav: readonly NavItem[]; other: NavItem }) {
+export function Layout() {
   return (
-    <>
-      <header>
-        <Link to="/" className="brand">
-          Audit Clue <span className="muted">{area}</span>
-        </Link>
-        <nav>
-          {nav.map(([to, label]) => (
-            <NavLink key={to} to={to} end={to === nav[0]?.[0]}>
-              {label}
-            </NavLink>
-          ))}
-        </nav>
-        <DatasetMeta />
-        <Link to={other[0]} className="switch">
-          {other[1]}
-        </Link>
-      </header>
-      <main>
-        <Outlet />
-      </main>
-    </>
+    <RequireSession>
+      <Shell />
+    </RequireSession>
   );
 }
 

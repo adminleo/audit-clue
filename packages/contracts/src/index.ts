@@ -236,6 +236,10 @@ export const GraphNode = z.object({
   id: z.string(),
   type: z.enum(["person", "supplier", "customer", "entry", "document", "bank_account", "address"]),
   label: z.string(),
+  /** Job title for people. */
+  title: z.string().optional(),
+  /** The person the case file is about. */
+  focus: z.boolean().optional(),
 });
 export const GraphEdge = z.object({
   source: z.string(),
@@ -243,6 +247,15 @@ export const GraphEdge = z.object({
   relation: z.string(),
   evidence_id: z.string().nullable(),
   tx_id: z.string().nullable(),
+  /** Aggregated edges (e.g. "keyed 26 invoices"): sample of the entries behind it. */
+  tx_ids: z.array(z.string()).optional(),
+  /** Edge taken from a file in the records zip. */
+  zip_path: z.string().nullable().optional(),
+  count: z.number().optional(),
+  amount: z.number().optional(),
+  detail: z.string().optional(),
+  /** `refutes` marks an exculpating link, e.g. a declared interest. */
+  stance: Stance.optional(),
 });
 export const Graph = z.object({ nodes: z.array(GraphNode), edges: z.array(GraphEdge) });
 
@@ -266,6 +279,37 @@ export const PbcRequestBody = z.object({
   reason: z.string().min(10),
   lead_id: z.string().nullable().default(null),
 });
+
+export const Role = z.enum(["admin", "auditor", "viewer"]);
+export const User = z.object({
+  user_id: z.string(),
+  email: z.string(),
+  name: z.string(),
+  role: Role,
+  /** Last three digits of the 2FA phone; the number itself never leaves the server. */
+  phone_hint: z.string(),
+  active: z.boolean(),
+  created_at: z.string(),
+  created_by: z.string().nullable(),
+});
+export const LoginResponse = z.object({ challenge_id: z.string(), phone_hint: z.string() });
+export const UserResponse = z.object({ user: User });
+export const UsersResponse = z.object({ users: z.array(User) });
+export const AuthEvent = z.object({
+  ts: z.string(),
+  user_id: z.string().nullable(),
+  email: z.string().nullable(),
+  event: z.string(),
+  detail: z.string().nullable(),
+});
+export const AuthEventsResponse = z.object({ events: z.array(AuthEvent) });
+export const PersonSummary = z.object({
+  person_id: z.string(),
+  name: z.string(),
+  title: z.string(),
+  department: z.string(),
+});
+export const PeopleResponse = z.array(PersonSummary);
 
 export const LogResponse = z.object({
   pbc: z.array(PbcLogEntry),
@@ -337,8 +381,14 @@ export type PbcLogEntry = z.infer<typeof PbcLogEntry>;
 export type AccusationDraft = z.infer<typeof AccusationDraft>;
 export type LlmCall = z.infer<typeof LlmCall>;
 export type ConfigResponse = z.infer<typeof ConfigResponse>;
+export type Role = z.infer<typeof Role>;
+export type User = z.infer<typeof User>;
+export type AuthEvent = z.infer<typeof AuthEvent>;
+export type PersonSummary = z.infer<typeof PersonSummary>;
 export type LedgerEntry = z.infer<typeof LedgerEntry>;
 export type Graph = z.infer<typeof Graph>;
+export type GraphNode = z.infer<typeof GraphNode>;
+export type GraphEdge = z.infer<typeof GraphEdge>;
 export type PersonCase = z.infer<typeof PersonCase>;
 export type PlannerNext = z.infer<typeof PlannerNext>;
 export type LogResponse = z.infer<typeof LogResponse>;

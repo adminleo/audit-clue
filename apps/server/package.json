@@ -6,7 +6,10 @@
     "dev": "bun --env-file=../../.env --watch src/index.ts",
     "start": "bun --env-file=../../.env src/index.ts",
     "ingest": "bun --env-file=../../.env src/ingest/cli.ts",
-    "test": "bun test"
+    "test": "bun test",
+    "user:bootstrap": "bun --env-file=../../.env src/auth/cli.ts bootstrap",
+    "user:dev-admin": "bun --env-file=../../.env src/auth/cli.ts dev-admin",
+    "detect": "bun --env-file=../../.env src/detectors/cli.ts"
   },
   "dependencies": {
     "@audit-clue/contracts": "workspace:*",
