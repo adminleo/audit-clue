@@ -1,12 +1,14 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Route, Routes } from "react-router";
-import { ADMIN_NAV, APP_NAV, Layout } from "./Layout.tsx";
 import { AdminDashboard } from "./admin/AdminDashboard.tsx";
 import { AdminRecords } from "./admin/AdminRecords.tsx";
 import { FigureDetail } from "./admin/FigureDetail.tsx";
 import { FiguresPage } from "./admin/FiguresPage.tsx";
-import { Landing } from "./Landing.tsx";
+import { Layout } from "./Layout.tsx";
+import { Landing } from "./pages/Landing.tsx";
+import { Login } from "./pages/Login.tsx";
+import { Users } from "./pages/Users.tsx";
 import { Accusations } from "./pages/Accusations.tsx";
 import { DocumentViewer, ZipViewer } from "./pages/DocumentViewer.tsx";
 import { Entry } from "./pages/Entry.tsx";
@@ -21,8 +23,10 @@ createRoot(document.getElementById("root")!).render(
     <BrowserRouter>
       <Routes>
         <Route index element={<Landing />} />
-        <Route path="app" element={<Layout area="Workbench" nav={APP_NAV} other={["/admin", "Admin dashboard"]} />}>
+        <Route path="login" element={<Login />} />
+        <Route path="app" element={<Layout />}>
           <Route index element={<LeadBoard />} />
+          <Route path="users" element={<Users />} />
           <Route path="person/:personId" element={<PersonCaseFile />} />
           <Route path="entry/:txId" element={<Entry />} />
           <Route path="doc/:documentId" element={<DocumentViewer />} />
@@ -31,7 +35,7 @@ createRoot(document.getElementById("root")!).render(
           <Route path="accuse/:draftId?" element={<Accusations />} />
           <Route path="log" element={<Log />} />
         </Route>
-        <Route path="admin" element={<Layout area="Admin" nav={ADMIN_NAV} other={["/app", "Open workbench"]} />}>
+        <Route path="admin" element={<Layout />}>
           <Route index element={<AdminDashboard />} />
           <Route path="figures" element={<FiguresPage />} />
           <Route path="figures/:figureId" element={<FigureDetail />} />

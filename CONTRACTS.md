@@ -119,3 +119,14 @@ cache/{dataset}/docs/{document_id}   downloaded files
 state/{dataset}/leads.json, evidence.jsonl, drafts.json
 logs/{dataset}/pbc.jsonl, accusations.jsonl
 ```
+
+## Auth and evidence graph (added on feature/auth-graph)
+
+- **Auth** (`apps/server/src/auth/`): every `/api/*` route except `/api/auth/*` requires a session.
+  `POST /api/auth/login {email, password}` → `LoginResponse {challenge_id, phone_hint}` and a Vonage Verify SMS (mock code in the server log while `VONAGE_MODE=mock`, local only).
+  `POST /api/auth/verify {challenge_id, code}` → `UserResponse` + HttpOnly cookie `ac_session` (12 h; code valid 10 min, max. 5 attempts). `POST /api/auth/logout`, `GET /api/me`.
+  Admin only: `GET/POST /api/admin/users` (`UsersResponse` / new user `{email, name, role: admin|auditor|viewer, phone (E.164), password ≥ 12}`), `PATCH /api/admin/users/:user_id {active}`, `GET /api/admin/events` (`AuthEventsResponse`).
+  Users live in `state/auth.sqlite` (bun:sqlite, scrypt hashes, hashed session tokens). `bun run user:bootstrap` creates the first admin; `bun run user:dev-admin` a local test admin.
+- **People**: `GET /api/people` → `PeopleResponse` (person_id, name, title, department) for labels.
+- **Graph**: `PersonCase.graph` is the aggregated ego graph (`graph/index.ts egoGraph`). `GraphNode` gains optional `title`, `focus`; `GraphEdge` gains optional `tx_ids` (sample of entries behind an aggregated edge), `zip_path`, `count`, `amount`, `detail`, `stance` (`refutes` = exculpating, e.g. a declared interest). All optional: existing producers and consumers stay valid.
+- **Detectors v0**: `bun run detect` writes `state/{dataset}/leads.json` (expense claims near the second-approval limit, self-approval outside delegations, approvals above the role limit), each signal with a peer base rate by job title.

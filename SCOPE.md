@@ -138,3 +138,18 @@ CSV files have a **metadata preamble** (`Record, Source, Number[, Filter, Page, 
 - No probing of the service beyond documented endpoints; one shared team token in `.env` (`AUDIT_CLUE_TOKEN`).
 - Stack: TypeScript on Bun for server and web (one language); chDB via its Node addon, which loads in Bun.
 - Ledger engine: chDB only (ClickHouse partner challenge, see PARTNERS.md). DuckDB was used once for profiling.
+
+## 7. Document extraction pipeline
+
+The free field guide on /docs shows what supporting documents look like: generated purchase orders, invoices (PDF), goods receipts, registry extracts, supplier master records (CSV), disclosure registers and correspondence (HTML). They carry machine-readable identifiers in the text (`Name (p-00031)`, `supplier-00004`, `REG-…`, `ACCT-…`, `PO-…`, payment terms).
+
+| Input                             | Step                                                           | Tool                                         |
+| --------------------------------- | -------------------------------------------------------------- | -------------------------------------------- |
+| CSV                               | skip the metadata preamble, parse the table                    | Python csv                                   |
+| HTML                              | drop style/script, read label → value pairs and tables         | HTML parser                                  |
+| PDF                               | text layer first; layout, tables and page/bbox provenance      | PDF text layer, **Docling** (Python sidecar) |
+| Image / scan                      | OCR, then vision model if OCR is weak                          | Docling OCR, **Gemini** vision               |
+| All                               | identifiers by regex, labelled fields by rule (confidence 1.0) | rules                                        |
+| Free text (correspondence, notes) | statements with verbatim quote check                           | **Gemini** structured output                 |
+
+Docling (local, open source) turns PDFs and scans into one document model with tables and page/bounding-box provenance, which the document viewer uses to highlight the quoted field. Tested on the field-guide invoice and a covenant certificate from the records zip: tables and labelled fields extracted correctly; ~17 s on first use (model load).

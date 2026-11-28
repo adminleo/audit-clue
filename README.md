@@ -35,6 +35,7 @@ free data (ledger + records zip) ──► detectors in ClickHouse (chDB) ──
 | **Vonage** Verify            | second factor on the accusation gate                                                                                     |
 | **Aikido**                   | security scanning of this repository                                                                                     |
 | **F13 Espresso**             | figures in the admin dashboard: charts, org charts, Venn, Gantt and timelines written from the ledger, plus free drawing |
+| Docling (open source)        | PDF and scan parsing with page/bbox provenance                                                                           |
 
 Details: [PARTNERS.md](PARTNERS.md).
 
