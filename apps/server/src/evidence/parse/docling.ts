@@ -2,7 +2,10 @@
  * Optional docling-serve sidecar (DOCLING_URL): layout, tables and page/bbox provenance for PDFs and OCR for images.
  * Off unless DOCLING_URL is set; the text-layer readers work without it.
  */
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
+import { inside } from "../../safe-path.ts";
 import type { Bbox, Field, ParsedDoc, Table, TextBox } from "../types.ts";
 import { clean } from "./html.ts";
 
@@ -20,6 +23,8 @@ const Cell = z.object({
   start_col_offset_idx: z.int(),
   bbox: Box.optional(),
 });
+const TaskStatus = z.object({ task_id: z.string(), task_status: z.string().default("pending") });
+
 const DoclingResponse = z.object({
   document: z.object({
     md_content: z.string().nullable().default(null),
@@ -83,20 +88,85 @@ function colonFields(boxes: TextBox[]): Field[] {
   });
 }
 
+/** How long one file may take on docling-serve before we give up and fall back to the text layer. */
+const TIMEOUT_MS = 120_000;
+
+/**
+ * docling-serve's raw answer for one file. Uses the async API (submit, then long-poll every 0.2 s): the sync
+ * `/v1/convert/file` checks its own job only every ~5 s, so it answered after ≥ 5 s although the GPU needs < 1 s.
+ * Servers without the async routes (404) get the sync call. With `cacheDir` the answer is stored under the file's
+ * SHA-256 (+ OCR flag), so a file is converted once per machine; the mapping below still runs every time.
+ */
+async function convert(
+  url: string,
+  bytes: Uint8Array,
+  filename: string,
+  http: typeof fetch,
+  cacheDir: string | null,
+  ocr: boolean,
+) {
+  const key = createHash("sha256")
+    .update(bytes)
+    .update(ocr ? "|ocr" : "|text")
+    .digest("hex");
+  // The file name is a hash we compute, never input; inside() keeps it in the cache folder regardless.
+  const path = cacheDir && inside(cacheDir, `${key}.json`);
+  if (path) {
+    try {
+      return JSON.parse(readFileSync(path, "utf8")) as unknown;
+    } catch {
+      // not cached yet (or unreadable): convert again
+    }
+  }
+  const base = url.replace(/\/+$/, "");
+  const form = () => {
+    const f = new FormData();
+    f.append("files", new Blob([bytes]), filename);
+    f.append("to_formats", "json");
+    f.append("image_export_mode", "placeholder");
+    // OCR only where there is no text layer (scans, photos): same text on text-native PDFs, less work.
+    f.append("do_ocr", String(ocr));
+    return f;
+  };
+  const fail = (what: string) => new Error(`docling ${filename}: ${what}`);
+
+  let res = await http(`${base}/v1/convert/file/async`, { method: "POST", body: form() });
+  if (res.status === 404) {
+    res = await http(`${base}/v1/convert/file`, { method: "POST", body: form() });
+  } else {
+    if (!res.ok) throw fail(`HTTP ${res.status}`);
+    const { task_id } = TaskStatus.parse(await res.json());
+    const deadline = Date.now() + TIMEOUT_MS;
+    for (;;) {
+      if (Date.now() > deadline) throw fail("timed out");
+      const poll = await http(`${base}/v1/status/poll/${encodeURIComponent(task_id)}?wait=0.2`);
+      if (!poll.ok) throw fail(`poll HTTP ${poll.status}`);
+      const { task_status } = TaskStatus.parse(await poll.json());
+      if (task_status === "success") break;
+      if (task_status === "failure") throw fail("conversion failed");
+    }
+    res = await http(`${base}/v1/result/${encodeURIComponent(task_id)}`);
+  }
+  if (!res.ok) throw fail(`HTTP ${res.status}`);
+  const body = await res.text();
+  const json = JSON.parse(body) as unknown;
+  if (path) {
+    mkdirSync(cacheDir!, { recursive: true });
+    writeFileSync(path, body);
+  }
+  return json;
+}
+
 /** Converts one file through docling-serve's /v1/convert/file and maps its document model to ParsedDoc. */
 export async function parseWithDocling(
   url: string,
   bytes: Uint8Array,
   filename: string,
   http: typeof fetch = fetch,
+  cacheDir: string | null = null,
+  ocr = true,
 ): Promise<ParsedDoc> {
-  const form = new FormData();
-  form.append("files", new Blob([bytes]), filename);
-  form.append("to_formats", "json");
-  form.append("image_export_mode", "placeholder");
-  const res = await http(`${url.replace(/\/+$/, "")}/v1/convert/file`, { method: "POST", body: form });
-  if (!res.ok) throw new Error(`docling ${filename}: HTTP ${res.status}`);
-  const doc = DoclingResponse.parse(await res.json()).document;
+  const doc = DoclingResponse.parse(await convert(url, bytes, filename, http, cacheDir, ocr)).document;
   const json = doc.json_content;
   const height = (page: number) => json?.pages[String(page)]?.size?.height;
 
