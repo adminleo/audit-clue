@@ -2,7 +2,7 @@
 # Secrets come from the environment at runtime (server .env), never from the build.
 ARG BUN_VERSION=1.4.5
 
-FROM oven/bun:${BUN_VERSION} AS bun
+FROM oven/bun:${BUN_VERSION}-slim AS bun
 
 # Install stages run on Node: vp (Vite+) needs Node >= 22 and chdb's install hook calls `node`.
 FROM node:22-bookworm-slim AS manifests
@@ -23,7 +23,7 @@ COPY . .
 RUN bun run build
 
 # Runtime: production dependencies, server source, contracts and the built web app.
-FROM oven/bun:${BUN_VERSION}-slim
+FROM bun
 ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=deps /app ./
