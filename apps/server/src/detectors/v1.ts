@@ -1269,10 +1269,13 @@ export function findingsToLeads(ds: Dataset, results: DetectorRunResult[]): Lead
             },
           ],
           suspicion_score: round3(clamp(f.weight * (1 - f.baseRate))),
-          candidate_tx: txList.map((txId) => ({
+          candidate_tx: txList.map((txId, i) => ({
             tx_id: txId,
             reason: `${f.reason} (settle via ${f.settlingDocument})`,
             expected_value: round3(clamp(f.weight)),
+            // A scheme-first finding's first entry is the one whose documents name who acted; for duplicate
+            // invoices that is the payment (it carries the bank change), which the duplicate-payment lead brings.
+            names_actor: i === 0 && !!f.subject && f.detectorId !== "duplicate_ap_altered",
           })),
         }),
       );

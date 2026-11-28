@@ -280,7 +280,14 @@ async function practiceReplay() {
     culprits: { person_id: string }[];
   };
   const known = new Set(key.culprits.flatMap((c) => c.person_id.split("|")));
-  const leads = Lead.array().parse(JSON.parse(readFileSync(confinedPath([replay.stateDir], leadsPath), "utf8")));
+  // Plan from what free data knows: names an earlier document read put on scheme-first leads are taken off again.
+  const leads = Lead.array()
+    .parse(JSON.parse(readFileSync(confinedPath([replay.stateDir], leadsPath), "utf8")))
+    .map((l) =>
+      l.subject && l.signals.some((s) => s.detector_id === "document_attribution")
+        ? { ...l, person_id: "", signals: l.signals.filter((s) => s.detector_id !== "document_attribution") }
+        : l,
+    );
   const free = loadFreeRecordsFromDir(join(practice.dataDir, "raw"));
   const run = async (budget: number) => {
     const oracle = new LocalPbcOracle(pbc);

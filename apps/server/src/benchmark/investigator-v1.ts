@@ -424,7 +424,11 @@ export function pipelineFamilies(free: FreeRecords): { families: CandidateLead[]
       return { ...l, candidateTxIds: txs, score: Math.min(1, l.score * (1 + 0.25 * shared(txs[0]!))) };
     }),
   );
-  return { families, dressing: byDetector.get("year_end_reclass") ?? [] };
+  // Results misstated without money moving: year-end reclassification and revenue cut-off (misstatement route).
+  return {
+    families,
+    dressing: [...(byDetector.get("year_end_reclass") ?? []), ...(byDetector.get("revenue_cutoff_cn") ?? [])],
+  };
 }
 
 /**
@@ -447,7 +451,10 @@ export function familiesFromLeads(leads: Lead[]): { families: CandidateLead[][];
       },
     ]);
   }
-  return { families: [...byDetector.values()], dressing: byDetector.get("year_end_reclass") ?? [] };
+  return {
+    families: [...byDetector.values()],
+    dressing: ["year_end_reclass", "revenue_cutoff_cn", "year_end_credit"].flatMap((d) => byDetector.get(d) ?? []),
+  };
 }
 
 /**
@@ -610,24 +617,34 @@ export function makeInvestigator(
       // Window dressing: no money moves, so there is no benefit to show. The documents must show the bypass
       // (approval by override or self outside every window) on the very entries the ledger shows as misstatements.
       const requested = new Set(proposedTxIds);
+      // The person may be the ledger actor or whoever the documents show bypassing the control on those entries
+      // (the clerk who released a billing hold for the rep's early sale).
       const misstated = dressing.flatMap((lead) => {
         const txIds = lead.candidateTxIds.filter((t) => requested.has(t));
         const documentIds = [...txOfDoc].filter(([, txs]) => txIds.some((t) => txs.has(t))).map(([d]) => d);
-        if (!txIds.length || proven.some((v) => v.personId === lead.personId)) return [];
-        const verdict = checkProof(
-          { person_id: lead.personId, transaction_ids: txIds, document_ids: documentIds, reasoning: "" },
-          built,
-          {
-            received: new Set(documentIds),
-            docText: new Map(docs.map((d) => [d.ref.document_id ?? "", d.text])),
-            entryDate: new Map(all.map((e) => [e.id, e.day])),
-            delegations: windows,
-          },
+        if (!txIds.length) return [];
+        const inDocs = built.evidence
+          .filter((e) => e.stance === "supports" && e.person_id && e.document_id && documentIds.includes(e.document_id))
+          .map((e) => e.person_id!);
+        const people = [...new Set([lead.personId, ...inDocs])].filter(
+          (p) => p && !proven.some((v) => v.personId === p),
         );
-        const ok = (id: string) => verdict.checks.find((c) => c.id === id)?.ok;
-        return ok("citations") && ok("names_person") && ok("concealment")
-          ? [{ personId: lead.personId, txIds, documentIds, verdict, misstatement: lead.reason }]
-          : [];
+        return people.flatMap((personId) => {
+          const verdict = checkProof(
+            { person_id: personId, transaction_ids: txIds, document_ids: documentIds, reasoning: "" },
+            built,
+            {
+              received: new Set(documentIds),
+              docText: new Map(docs.map((d) => [d.ref.document_id ?? "", d.text])),
+              entryDate: new Map(all.map((e) => [e.id, e.day])),
+              delegations: windows,
+            },
+          );
+          const ok = (id: string) => verdict.checks.find((c) => c.id === id)?.ok;
+          return ok("citations") && ok("names_person") && ok("concealment")
+            ? [{ personId, txIds, documentIds, verdict, misstatement: lead.reason }]
+            : [];
+        });
       });
       const chosen =
         gate === "proven"
