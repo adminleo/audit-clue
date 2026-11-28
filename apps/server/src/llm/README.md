@@ -20,7 +20,7 @@ curl -b cookies.txt -X POST localhost:8787/api/llm/ask -d '{"question":"Who appr
 - `ask`: tool loop (≤ 6 rounds) over read-only tools, then one structured-output call. A source counts only if it appeared in a tool result of that question (tx_id seen, zip_path seen, quote verbatim in an object carrying that document_id).
 - Tools (`tools.ts`): `list_leads, get_person, get_entry, get_evidence, planner_next`; `get_graph_path` and `get_shared_nodes` switch on when `toolDeps()` in `routes.ts` gets `graphPath` / `sharedNodes` from graph/ (WS-G). `buildTools` refuses any name outside `READ_ONLY_TOOLS`; no dependency can reach `/pbc` or `/accuse`.
 - Every call → chDB `llm_calls` (`purpose: "reasoning"`, tokens, latency, ok/error). Never prompts, never the key (scrubbed from error text too).
-- Env: `GEMINI_API_KEY`, `GEMINI_MODEL_REASON` (default `gemini-2.5-flash`), `GEMINI_TIMEOUT_MS` (default 30000). Plain `fetch` on `generativelanguage.googleapis.com/v1beta`, no SDK dependency.
+- Env: `GEMINI_API_KEY`, `GEMINI_MODEL_REASON` (default `gemini-flash-latest`, an alias that follows Google's current Flash), `GEMINI_TIMEOUT_MS` (default 30000). Plain `fetch` on `generativelanguage.googleapis.com/v1beta`, no SDK dependency.
 
 ## UI components (mounting is the UI workstream's call)
 

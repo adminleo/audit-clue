@@ -6,6 +6,7 @@
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { confinedPath } from "../safe-path.ts";
 import { parseWithDocling } from "./parse/docling.ts";
 import { parsePdf } from "./parse/pdf.ts";
 import { normalizeQuote } from "./quote.ts";
@@ -32,7 +33,8 @@ const rows: { file: string; chars: number; off: number; on: number; fOff: number
 for (const file of readdirSync(dir)
   .filter((f) => f.toLowerCase().endsWith(".pdf"))
   .sort()) {
-  const bytes = new Uint8Array(readFileSync(join(dir, file)));
+  // Only files inside the folder named on the command line are read.
+  const bytes = new Uint8Array(readFileSync(confinedPath([dir], join(dir, file))));
   const text = await parsePdf(bytes);
   const timed = async (ocr: boolean) => {
     const t = performance.now();

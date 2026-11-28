@@ -39,7 +39,7 @@ const doclingServe = (answer: () => Response | Promise<Response>, calls: string[
   }) as unknown as typeof fetch;
 
 async function fieldGuide(payments?: Map<string, InvoicePayment>) {
-  const { docs, skipped } = await readBundle(fixtureRefs());
+  const { docs, skipped } = await readBundle(fixtureRefs(), { roots: [FIXTURES] });
   return {
     docs,
     skipped,
@@ -172,7 +172,7 @@ test("docling layout (recorded docling-serve response): quotes located on the pa
   const recorded = readFileSync(join(import.meta.dir, "fixtures", "docling-02-supplier-invoice.json"), "utf8");
   const http = doclingServe(() => new Response(recorded, { headers: { "Content-Type": "application/json" } }));
   const ref = fixtureRefs().find((r) => r.filename.endsWith(".pdf"))!;
-  const { docs } = await readBundle([ref], { doclingUrl: "http://docling:5001", http });
+  const { docs } = await readBundle([ref], { doclingUrl: "http://docling:5001", http, roots: [FIXTURES] });
   expect(docs[0]!.kind).toBe("invoice");
   const res = buildEvidence(docs, { dataset: "practice", directory: { persons: [], suppliers: [] } });
   const fields = res.evidence.map((e) => e.field);
@@ -207,6 +207,7 @@ test("readReceived reads cached PBC documents, writes evidence idempotently, han
     rows: async () => [],
     exec: async () => {},
     insertCsv: async () => {},
+    insertJson: async () => {},
     hasTable: async () => false,
     close: () => {},
   };
@@ -237,7 +238,12 @@ test("bundle is read in parallel: docling calls overlap, results keep the input 
     open--;
     return Response.json({ document: { md_content: "", json_content: { texts: [], tables: [] } } });
   });
-  const { docs } = await readBundle(refs, { doclingUrl: "http://docling:5001", http: slow, concurrency: 3 });
+  const { docs } = await readBundle(refs, {
+    doclingUrl: "http://docling:5001",
+    http: slow,
+    concurrency: 3,
+    roots: [FIXTURES],
+  });
   expect(peak).toBe(3);
   expect(docs.map((d) => d.ref.zip_path)).toEqual(refs.map((r) => r.zip_path));
 });
@@ -309,9 +315,20 @@ test("a document naming ledger entries links to them; every rule quote passes th
   const facts = readFacts(parsed!, ref);
   expect(facts.facts.filter((f) => f.field.endsWith(".entry_ref")).map((f) => f.value)).toEqual(["GJ-2025-0008743"]);
 
-  const { docs } = await readBundle(fixtureRefs());
+  const { docs } = await readBundle(fixtureRefs(), { roots: [FIXTURES] });
   const res = buildEvidence(docs, { dataset: "practice", directory: { persons: [], suppliers: [] } });
   // Rule quotes are cut from the document text, so the gate must not cap any of them.
   expect(res.evidence.length).toBeGreaterThan(30);
   expect(res.evidence.filter((e) => e.confidence <= 0.3)).toEqual([]);
+});
+
+test("the parallel reader keeps the path guard: files outside the allowed folders are refused", async () => {
+  const ref = fixtureRefs()[0]!;
+  const refused = await readBundle([ref], { roots: [mkdtempSync(join(tmpdir(), "elsewhere-"))] }).then(
+    () => null,
+    (err: Error) => err.message,
+  );
+  expect(refused).toContain("outside the allowed folders");
+  const { docs } = await readBundle(fixtureRefs(), { roots: [FIXTURES] });
+  expect(docs.length).toBe(fixtureRefs().length);
 });

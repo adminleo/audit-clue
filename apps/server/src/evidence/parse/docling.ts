@@ -4,8 +4,8 @@
  */
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { z } from "zod";
+import { inside } from "../../safe-path.ts";
 import type { Bbox, Field, ParsedDoc, Table, TextBox } from "../types.ts";
 import { clean } from "./html.ts";
 
@@ -109,7 +109,8 @@ async function convert(
     .update(bytes)
     .update(ocr ? "|ocr" : "|text")
     .digest("hex");
-  const path = cacheDir && join(cacheDir, `${key}.json`);
+  // The file name is a hash we compute, never input; inside() keeps it in the cache folder regardless.
+  const path = cacheDir && inside(cacheDir, `${key}.json`);
   if (path) {
     try {
       return JSON.parse(readFileSync(path, "utf8")) as unknown;
