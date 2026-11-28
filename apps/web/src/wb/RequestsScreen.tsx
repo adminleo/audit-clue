@@ -47,6 +47,25 @@ export function RequestsScreen() {
 
 // ---- suggestions ------------------------------------------------------------------------------------
 
+/**
+ * What a request is worth: its cost (one unit per ledger entry) against the cases it can settle. A request that
+ * can settle two or more people at once is the efficient kind, so it is highlighted.
+ */
+export function ExpectedValue({ s }: { s: Pick<WbSuggestion, "units" | "settles"> }) {
+  const many = s.settles.length >= 2;
+  return (
+    <span
+      className={`inline-flex flex-wrap items-center gap-x-1.5 rounded-full px-2.5 py-0.5 text-[12px] font-medium ${
+        many ? "bg-accent text-white" : "border border-line-2 text-ink-2"
+      }`}
+    >
+      <span className="num">{n(s.units)}</span> {s.units === 1 ? "request" : "requests"} · settles{" "}
+      <span className="num">{n(s.settles.length)}</span> {s.settles.length === 1 ? "case" : "cases"}
+      {many && <span>· several people at once</span>}
+    </span>
+  );
+}
+
 /** Names that open their case; the first few, the rest on demand. */
 function CaseNames({ settles }: { settles: WbSuggestion["settles"] }) {
   const [all, setAll] = useState(false);
@@ -116,6 +135,7 @@ function SuggestionCard({
       <div className="flex items-start gap-4">
         <span className="num w-7 shrink-0 pt-0.5 text-[20px] font-semibold leading-none text-faint">{s.rank}</span>
         <div className="min-w-0 flex-1 space-y-3">
+          <ExpectedValue s={s} />
           <p className="text-[15px] font-medium leading-snug">{s.purpose}</p>
           <p className="text-[13px] text-ink-2">
             <span className="text-muted">
@@ -402,7 +422,13 @@ function RequestsList() {
           onCancel={() => setConfirming(null)}
           onConfirm={() => void send(confirming)}
         >
-          <p>{confirming.purpose}</p>
+          <ExpectedValue s={confirming} />
+          <p className="mt-3">{confirming.purpose}</p>
+          {confirming.settles.length > 0 && (
+            <p className="mt-2 text-ink-2">
+              Can settle: <CaseNames settles={confirming.settles} />
+            </p>
+          )}
           <p className="mt-3 max-h-24 overflow-auto">
             {confirming.tx_ids.length === 1 ? "Entry" : "Entries"}:{" "}
             <span className="num">{confirming.tx_ids.join(", ")}</span>

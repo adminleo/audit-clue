@@ -82,6 +82,8 @@ function cookie(req: Req): string | null {
 export type AuthHooks = {
   /** Whether `draftId` names an accusation draft in the request's dataset (step-up only binds to real drafts). */
   draftExists?: (req: Request, draftId: string) => Promise<boolean>;
+  /** Freigeben starts only when the draft's last proof check said "proven" (a wrong accusation costs points). */
+  draftProven?: (req: Request, draftId: string) => Promise<boolean>;
 };
 
 /** Pending and rejected accounts get a clear message and never a session; disabled ones the generic refusal. */
@@ -361,6 +363,8 @@ export function createAuth(store: AuthStore, env: Record<string, string | undefi
         const { draft_id } = StepUpBody.parse(await req.json());
         if (hooks.draftExists && !(await hooks.draftExists(req, draft_id)))
           throw new AuthError(404, `no draft ${draft_id}`);
+        if (hooks.draftProven && !(await hooks.draftProven(req, draft_id)))
+          throw new AuthError(409, "Freigeben needs the proof check to say proven for this draft");
         return Response.json(await startChallenge(user, "stepup", draft_id));
       },
     },

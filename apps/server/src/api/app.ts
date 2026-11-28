@@ -30,7 +30,7 @@ import { PbcClient, type PbcDocument } from "../pbc/client.ts";
 import { nextRequest } from "../planner/index.ts";
 import { Store } from "../store.ts";
 import { indexExpense } from "../review/expense.ts";
-import { proveDraft, recordOverride } from "../review/proof.ts";
+import { latestVerdicts, proveDraft, recordOverride } from "../review/proof.ts";
 import { validateDraft } from "../review/validate.ts";
 import { AuthError, createAuth } from "../auth/routes.ts";
 import { AuthStore } from "../auth/store.ts";
@@ -160,6 +160,7 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
     preview?.auth ??
     createAuth(new AuthStore(join(ROOT, "state")), Bun.env, {
       draftExists: async (req, draftId) => (await context(req)).store.drafts().some((d) => d.draft_id === draftId),
+      draftProven: async (req, draftId) => latestVerdicts((await context(req)).cfg).get(draftId)?.verdict === "proven",
     });
   const workbench: Record<string, RouteValue> = {
     "/api/config": async (req) => {

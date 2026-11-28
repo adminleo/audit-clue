@@ -4,7 +4,7 @@
  * Spends no units: only documents already received are read.
  */
 import { SubmissionPayload, type ProofOverride, type ProofVerdict } from "@audit-clue/contracts";
-import { appendTrail, trailPath } from "../audit/trail.ts";
+import { appendTrail, readTrail, trailPath } from "../audit/trail.ts";
 import type { Config } from "../config.ts";
 import type { Db } from "../db.ts";
 import { buildEvidence, readBundle, receivedRefs } from "../evidence/index.ts";
@@ -61,6 +61,20 @@ export async function proveDraft(
     failed: verdict.checks.filter((c) => !c.ok).map((c) => c.id),
   });
   return verdict;
+}
+
+export type LatestVerdict = { draft_id: string; person_id: string; verdict: ProofVerdict["verdict"]; at: string };
+
+/** The last proof check per draft, read back from the audit trail (each check is logged there by `proveDraft`). */
+export function latestVerdicts(cfg: Config): Map<string, LatestVerdict> {
+  const out = new Map<string, LatestVerdict>();
+  for (const r of readTrail(trailPath(cfg.logDir))) {
+    if (r.kind !== "proof_check") continue;
+    const p = r.payload as { draft_id?: string; person_id?: string; verdict?: ProofVerdict["verdict"] };
+    if (p.draft_id && p.person_id && p.verdict)
+      out.set(p.draft_id, { draft_id: p.draft_id, person_id: p.person_id, verdict: p.verdict, at: r.ts });
+  }
+  return out;
 }
 
 /** Records who released a draft below "proven" and why. Returns the trail record's hash. */

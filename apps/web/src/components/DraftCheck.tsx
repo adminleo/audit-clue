@@ -7,9 +7,12 @@ import { SourceChip } from "../wb/ui.tsx";
 export function DraftCheck({
   draft,
   documentLabels = {},
+  onProof,
 }: {
   draft: AccusationDraft;
   documentLabels?: Record<string, string>;
+  /** Told the verdict after each proof check (null when the draft is changed and must be checked again). */
+  onProof?: (verdict: z.infer<typeof ProofVerdict>["verdict"] | null) => void;
 }) {
   const [reasoning, setReasoning] = useState(draft.reasoning);
   const [documents, setDocuments] = useState(draft.document_ids);
@@ -26,6 +29,7 @@ export function DraftCheck({
   function reset() {
     setResult(null);
     setProof(null);
+    onProof?.(null);
     setOverrideHash("");
     setError("");
   }
@@ -67,8 +71,11 @@ export function DraftCheck({
       );
       setResult(validation);
       // The documents must prove the case on their own before the payload can be released.
-      if (validation.valid)
-        setProof(await api(`/api/drafts/${encodeURIComponent(draft.draft_id)}/proof`, ProofVerdict, post));
+      if (validation.valid) {
+        const checked = await api(`/api/drafts/${encodeURIComponent(draft.draft_id)}/proof`, ProofVerdict, post);
+        setProof(checked);
+        onProof?.(checked.verdict);
+      }
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -153,7 +160,8 @@ export function DraftCheck({
               {proof && !proven && !overrideHash && (
                 <div className="mt-3">
                   <label className="block text-[13px] font-medium" htmlFor="override-reason">
-                    Release anyway? Write why (recorded in the audit trail)
+                    Copy the payload anyway? Write why (recorded in the audit trail). Freigeben stays locked until the
+                    check says proven.
                   </label>
                   <textarea
                     id="override-reason"
@@ -167,13 +175,13 @@ export function DraftCheck({
                     disabled={overrideReason.trim().length < 20}
                     onClick={() => void recordOverride()}
                   >
-                    Record reason and release
+                    Record reason
                   </button>
                 </div>
               )}
               {overrideHash && (
                 <p className="mt-2 text-[12px] text-muted">
-                  Released below “proven”; reason recorded in the audit trail{" "}
+                  Below “proven”: the payload can be copied, Freigeben stays locked. Reason recorded in the audit trail{" "}
                   <span className="num">{overrideHash.slice(0, 12)}</span>
                 </p>
               )}

@@ -28,6 +28,7 @@ import { readReceived } from "../evidence/index.ts";
 import type { PbcClient } from "../pbc/client.ts";
 import type { Store } from "../store.ts";
 import { ensureDetectorLeads } from "../detectors/run.ts";
+import { latestVerdicts } from "../review/proof.ts";
 import { analyse, type Analysis } from "./analysis.ts";
 import { type CaseContext, caseCards, caseFile, caseRequestsUsed } from "./cases.ts";
 import { decided, Decisions } from "./decisions.ts";
@@ -245,6 +246,16 @@ export class Workbench {
         summary: exported ? `exported ${exported.at.slice(0, 16).replace("T", " ")}` : "not exported yet",
       },
     ];
+    const verdicts = latestVerdicts(this.cfg);
+    const proof = this.store
+      .drafts()
+      .filter((d) => d.dataset === this.cfg.dataset)
+      .map((d) => ({
+        draft_id: d.draft_id,
+        case_id: `c-${d.person_id}`,
+        person_id: d.person_id,
+        verdict: verdicts.get(d.draft_id)?.verdict ?? null,
+      }));
     return {
       engagement: a.engagement,
       ledger_lines: a.facts.ledgerLines,
@@ -252,6 +263,8 @@ export class Workbench {
       requests_used: this.pbc.unitsUsed(),
       request_budget: this.cfg.budget,
       dry_run: this.cfg.dryRun,
+      proof,
+      proven_people: new Set(proof.filter((p) => p.verdict === "proven").map((p) => p.person_id)).size,
       steps,
     };
   }

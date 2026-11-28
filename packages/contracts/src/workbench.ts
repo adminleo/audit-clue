@@ -101,6 +101,17 @@ export const WbProgress = z.object({
   requests_used: z.int(),
   request_budget: z.int(),
   dry_run: z.boolean(),
+  /** The last proof check (#26) of each accusation draft; null when the draft was never checked. */
+  proof: z.array(
+    z.object({
+      draft_id: z.string(),
+      case_id: z.string(),
+      person_id: z.string(),
+      verdict: z.enum(["proven", "strong", "insufficient"]).nullable(),
+    }),
+  ),
+  /** People with at least one draft whose last proof check says "proven". */
+  proven_people: z.int(),
   steps: z.array(z.object({ step: WbStep, label: z.string(), done: z.boolean(), summary: z.string() })),
 });
 
