@@ -528,6 +528,8 @@ export type Figure = z.infer<typeof Figure>;
 export type FigurePreset = z.infer<typeof FigurePreset>;
 export type EspressoStatus = z.infer<typeof EspressoStatus>;
 
+export * from "./workbench.ts";
+
 /** Schemas written to contracts/*.schema.json. */
 export const SCHEMAS = {
   person: Person,
