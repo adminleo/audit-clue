@@ -14,11 +14,13 @@ async function tail(stream: ReadableStream<Uint8Array>) {
   return (output + decoder.decode()).trim();
 }
 
-async function command(args: string[], stdin?: ReadableStream<Uint8Array>, timeout = 120_000) {
+async function command(args: string[], signal: AbortSignal, stdin?: ReadableStream<Uint8Array>, timeout = 120_000) {
+  signal.throwIfAborted();
   const child = Bun.spawn(args, {
     stdin: stdin ?? "ignore",
     stdout: "pipe",
     stderr: "pipe",
+    signal,
     env: args[0] === "git" ? gitEnv : process.env,
   });
   const timer = setTimeout(() => child.kill(), timeout);
@@ -32,11 +34,16 @@ async function command(args: string[], stdin?: ReadableStream<Uint8Array>, timeo
 }
 
 /** Build the selected GitHub revision when its Actions artifact is unavailable. The caller owns the directory and tag. */
-export async function buildSourcePreview(ref: PreviewRef, dir: string, image: string): Promise<void> {
+export async function buildSourcePreview(
+  ref: PreviewRef,
+  dir: string,
+  image: string,
+  signal: AbortSignal,
+): Promise<void> {
   if (!shaPattern.test(ref.sha) || !(ref.id === "main" || /^[1-9]\d*$/.test(ref.id))) {
     throw new Error("Invalid GitHub preview revision.");
   }
-  const localGit = (...args: string[]) => command(["git", "-C", checkout, ...args]);
+  const localGit = (...args: string[]) => command(["git", "-C", checkout, ...args], signal);
   const origin = await localGit("remote", "get-url", "origin");
   if (
     !/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)adminleo\/audit-clue(?:\.git)?\/?$/i.test(
@@ -52,8 +59,8 @@ export async function buildSourcePreview(ref: PreviewRef, dir: string, image: st
   });
   const store = await localGit("rev-parse", "--path-format=absolute", "--git-path", "objects");
   const bare = join(dir, "source.git");
-  const git = (...args: string[]) => command(["git", "--git-dir", bare, ...args]);
-  await command(["git", "init", "--bare", "--template=", bare]);
+  const git = (...args: string[]) => command(["git", "--git-dir", bare, ...args], signal);
+  await command(["git", "init", "--bare", "--template=", bare], signal);
   // Existing history is readable in-place. Fetched packfiles and refs live only in the temporary bare repo.
   await mkdir(join(bare, "objects", "info"), { recursive: true });
   await writeFile(join(bare, "objects", "info", "alternates"), store + "\n");
@@ -83,6 +90,7 @@ export async function buildSourcePreview(ref: PreviewRef, dir: string, image: st
     stdout: "pipe",
     stderr: "ignore",
     env: gitEnv,
+    signal,
   });
   try {
     // Pass only versioned repository contents; clear automatic proxy build arguments from Docker client settings.
@@ -92,7 +100,7 @@ export async function buildSourcePreview(ref: PreviewRef, dir: string, image: st
       "--build-arg",
       name.toLowerCase() + "=",
     ]);
-    await command(["docker", "build", "--tag", image, ...proxies, "-"], archive.stdout, 25 * 60_000);
+    await command(["docker", "build", "--tag", image, ...proxies, "-"], signal, archive.stdout, 25 * 60_000);
     if ((await archive.exited) !== 0) throw new Error("Git could not archive the preview tree.");
   } finally {
     if (archive.exitCode === null) archive.kill();
