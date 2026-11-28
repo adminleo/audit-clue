@@ -21,6 +21,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
     group: "Data",
     items: [
       { to: "/admin", label: "Overview", exact: true },
+      { to: "/admin/figures", label: "Figures" },
       { to: "/admin/records", label: "Records" },
     ],
   },

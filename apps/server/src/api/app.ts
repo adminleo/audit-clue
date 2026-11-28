@@ -6,6 +6,9 @@ import {
   type AdminFunnel,
   type Document,
   DraftStatus,
+  type EspressoStatus,
+  type FigurePreset,
+  FigureRequest,
   LeadStatus,
   LlmCall,
   PbcRequestBody,
@@ -13,6 +16,9 @@ import {
 import { accounts, monthly, overview, people, records } from "../admin/index.ts";
 import { type Config, loadConfig, ROOT } from "../config.ts";
 import { type Db, openDb } from "../db.ts";
+import { EspressoClient } from "../espresso/client.ts";
+import { FigureStore } from "../espresso/figures.ts";
+import { PRESETS } from "../espresso/presets.ts";
 import { entries, personCase } from "../graph/index.ts";
 import { ingest, RECORD_TABLES } from "../ingest/index.ts";
 import { PbcClient, type PbcDocument } from "../pbc/client.ts";
@@ -21,7 +27,7 @@ import { Store } from "../store.ts";
 import { AuthError, createAuth } from "../auth/routes.ts";
 import { AuthStore } from "../auth/store.ts";
 
-type Ctx = { cfg: Config; db: Db; pbc: PbcClient; store: Store };
+type Ctx = { cfg: Config; db: Db; pbc: PbcClient; store: Store; figures: FigureStore };
 
 class HttpError extends Error {
   constructor(
@@ -34,6 +40,18 @@ class HttpError extends Error {
 
 const contexts = new Map<string, Promise<Ctx>>();
 
+// One Espresso client for every dataset: its rate limit belongs to the key, not the dataset.
+const espressoCfg = loadConfig().espresso;
+const espresso = new EspressoClient(espressoCfg.apiKey, espressoCfg.baseUrl);
+const ESPRESSO_STATUS_TTL_MS = 60_000;
+let espressoStatus: { at: number; status: EspressoStatus } | null = null;
+
+/** Figure SVGs come from a third party: serve them inert (no scripts, no outside loads). */
+const FIGURE_HEADERS = {
+  "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:",
+  "X-Content-Type-Options": "nosniff",
+};
+
 /** One chDB session, PBC client and store per dataset; ingests the free data on first use. */
 function context(req: Request): Promise<Ctx> {
   const cfg = loadConfig(new URL(req.url).searchParams.get("dataset") ?? undefined);
@@ -42,7 +60,7 @@ function context(req: Request): Promise<Ctx> {
     ctx = (async () => {
       const db = await openDb(cfg);
       await ingest(cfg, db);
-      return { cfg, db, pbc: new PbcClient(cfg), store: new Store(cfg) };
+      return { cfg, db, pbc: new PbcClient(cfg), store: new Store(cfg), figures: new FigureStore(cfg, espresso) };
     })();
     ctx.catch(() => contexts.delete(cfg.dataset));
     contexts.set(cfg.dataset, ctx);
@@ -248,6 +266,90 @@ export function createServer(port: number) {
         evidence_items: store.evidence().length,
       };
       return Response.json(funnel);
+    },
+
+    "/api/admin/espresso": async () => {
+      if (!espressoStatus || Date.now() - espressoStatus.at > ESPRESSO_STATUS_TTL_MS) {
+        const base = { configured: espresso.configured, key_expires: espressoCfg.keyExpires };
+        const status: EspressoStatus = espresso.configured
+          ? await espresso.check().then(
+              () => ({ ...base, reachable: true, error: null }),
+              (err: Error) => ({ ...base, reachable: false, error: err.message }),
+            )
+          : { ...base, reachable: false, error: "ESPRESSO_API_KEY is not set in .env." };
+        espressoStatus = { at: Date.now(), status };
+      }
+      return Response.json(espressoStatus.status);
+    },
+
+    "/api/admin/figures": {
+      GET: async (req) => Response.json((await context(req)).figures.list()),
+      POST: async (req) => {
+        if (!espresso.configured) throw new HttpError(503, "ESPRESSO_API_KEY is not set in .env.");
+        const input = FigureRequest.parse(await req.json());
+        return Response.json((await context(req)).figures.draw(input), { status: 202 });
+      },
+    },
+
+    "/api/admin/figures/presets": async (req) => {
+      const { db, store, figures } = await context(req);
+      const presets: FigurePreset[] = await Promise.all(
+        PRESETS.map(async (p) => {
+          const built = await p.build(db, store);
+          return {
+            preset_id: p.preset_id,
+            title: p.title,
+            description: p.description,
+            request: "request" in built ? built.request : null,
+            unavailable: "unavailable" in built ? built.unavailable : null,
+            figure: figures.latestForPreset(p.preset_id),
+          };
+        }),
+      );
+      return Response.json(presets);
+    },
+
+    // The server writes a preset's request from the data; the body only says whether to redraw.
+    "/api/admin/figures/presets/:preset_id": {
+      POST: async (req) => {
+        if (!espresso.configured) throw new HttpError(503, "ESPRESSO_API_KEY is not set in .env.");
+        const presetId = param(req, "preset_id");
+        const spec = PRESETS.find((p) => p.preset_id === presetId);
+        if (!spec) throw new HttpError(404, `no figure preset ${presetId}`);
+        const { db, store, figures } = await context(req);
+        const built = await spec.build(db, store);
+        if ("unavailable" in built) throw new HttpError(409, built.unavailable);
+        const { fresh } = z.object({ fresh: z.boolean().default(false) }).parse(await req.json().catch(() => ({})));
+        const input = FigureRequest.parse({ request: built.request, fresh });
+        return Response.json(figures.draw(input, spec.preset_id), { status: 202 });
+      },
+    },
+
+    "/api/admin/figures/:figure_id": async (req) => {
+      const figureId = param(req, "figure_id");
+      const figure = (await context(req)).figures.get(figureId);
+      if (!figure) throw new HttpError(404, `no figure ${figureId}`);
+      return Response.json(figure);
+    },
+
+    "/api/admin/figures/:figure_id/svg": async (req) => {
+      const { figures } = await context(req);
+      const figureId = param(req, "figure_id");
+      const figure = figures.get(figureId);
+      if (figure?.status !== "done") throw new HttpError(404, `no drawing for ${figureId}`);
+      return new Response(Bun.file(figures.svgPath(figure.figure_id)), {
+        headers: { ...FIGURE_HEADERS, "Content-Type": "image/svg+xml" },
+      });
+    },
+
+    "/api/admin/figures/:figure_id/png": async (req) => {
+      const { figures } = await context(req);
+      const figureId = param(req, "figure_id");
+      const figure = figures.get(figureId);
+      if (!figure?.has_photo) throw new HttpError(404, `no photo for ${figureId}`);
+      return new Response(Bun.file(figures.pngPath(figure.figure_id)), {
+        headers: { ...FIGURE_HEADERS, "Content-Type": "image/png" },
+      });
     },
 
     "/api/*": () => {

@@ -3,6 +3,8 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter, Route, Routes } from "react-router";
 import { AdminDashboard } from "./admin/AdminDashboard.tsx";
 import { AdminRecords } from "./admin/AdminRecords.tsx";
+import { FigureDetail } from "./admin/FigureDetail.tsx";
+import { FiguresPage } from "./admin/FiguresPage.tsx";
 import { Layout } from "./Layout.tsx";
 import { Landing } from "./pages/Landing.tsx";
 import { Login } from "./pages/Login.tsx";
@@ -35,6 +37,8 @@ createRoot(document.getElementById("root")!).render(
         </Route>
         <Route path="admin" element={<Layout />}>
           <Route index element={<AdminDashboard />} />
+          <Route path="figures" element={<FiguresPage />} />
+          <Route path="figures/:figureId" element={<FigureDetail />} />
           <Route path="records/:table?" element={<AdminRecords />} />
         </Route>
       </Routes>

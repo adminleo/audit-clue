@@ -307,3 +307,236 @@
     color: var(--ink);
   }
 }
+
+/* Figures (F13 Espresso, apps/web/src/admin/Figure*), scoped like the rest of the admin styles. */
+@layer components {
+  .admin .section-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+  .admin .small {
+    font-size: 12px;
+  }
+  .admin button.primary {
+    background: var(--accent);
+  }
+  .admin a.button {
+    display: inline-block;
+    border: 1px solid var(--line-2);
+    border-radius: 8px;
+    background: var(--panel);
+    padding: 6px 12px;
+    color: var(--ink);
+    font-size: 14px;
+    text-decoration: none;
+  }
+  .admin a.button:hover {
+    border-color: var(--ink);
+  }
+  .admin .figure-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(22rem, 100%), 1fr));
+    gap: 1rem;
+  }
+  .admin .figure-tile {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--panel);
+    padding: 16px;
+  }
+  .admin .figure-tile h3 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+  }
+  .admin .figure-tile header p {
+    margin: 2px 0 0;
+    font-size: 13px;
+  }
+  .admin .figure-tile footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 12px;
+    margin-top: auto;
+  }
+  .admin .figure-tile details {
+    flex: 1;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .admin .figure-tile details p {
+    margin: 6px 0 0;
+  }
+  .admin .figure-img {
+    display: block;
+    width: 100%;
+    height: auto;
+    max-height: 28rem;
+    object-fit: contain;
+  }
+  .admin .figure-state {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 12px;
+    min-height: 12rem;
+    border-radius: 8px;
+    background: var(--bg);
+    padding: 16px;
+    font-size: 14px;
+  }
+  .admin .drawing-bar {
+    display: block;
+    height: 3px;
+    border-radius: 2px;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent) 0 0 / 40% 100% no-repeat var(--line);
+    animation: drawing 1.4s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  }
+  .admin .studio {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-width: 60rem;
+  }
+  .admin .studio textarea {
+    resize: vertical;
+  }
+  .admin .studio .row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1.25rem;
+  }
+  .admin .studio .row button {
+    margin-left: auto;
+  }
+  .admin .studio p {
+    margin: 0;
+  }
+  .admin .examples {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .admin .examples button {
+    border: 1px solid var(--line-2);
+    border-radius: 999px;
+    background: var(--panel);
+    padding: 2px 10px;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 400;
+  }
+  .admin .examples button:hover {
+    border-color: var(--ink);
+    color: var(--ink);
+  }
+  .admin .gallery {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
+    gap: 1rem;
+  }
+  .admin .gallery figure {
+    margin: 0;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--panel);
+    padding: 8px;
+  }
+  .admin .gallery .figure-img {
+    height: 9rem;
+  }
+  .admin .gallery .figure-state {
+    min-height: 9rem;
+    font-size: 12px;
+  }
+  .admin .gallery figcaption {
+    display: -webkit-box;
+    margin-top: 6px;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 12px;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+  .admin .figure-detail {
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(16rem, 1fr);
+    align-items: start;
+    gap: 2rem;
+  }
+  .admin .figure-stage {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--panel);
+    padding: 16px;
+  }
+  .admin .figure-stage .figure-img {
+    max-height: 75vh;
+  }
+  .admin .blend {
+    display: grid;
+  }
+  .admin .blend img {
+    grid-area: 1 / 1;
+    width: 100%;
+    height: auto;
+    max-height: 75vh;
+    object-fit: contain;
+    transition: opacity 80ms linear;
+  }
+  .admin .blend-control {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    margin-top: 12px;
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .admin .meta-list {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 4px 16px;
+    font-size: 14px;
+  }
+  .admin .meta-list dt {
+    color: var(--muted);
+  }
+  .admin .meta-list dd {
+    margin: 0;
+  }
+  .admin .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 1rem;
+  }
+}
+
+@keyframes drawing {
+  from {
+    background-position: -40% 0;
+  }
+  to {
+    background-position: 140% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .admin .drawing-bar {
+    animation: none;
+  }
+}
+
+@media (max-width: 800px) {
+  .admin .figure-detail {
+    grid-template-columns: 1fr;
+  }
+}
