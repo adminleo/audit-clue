@@ -10,7 +10,7 @@ import { ENTER, EXIT, fade, scrollBehavior } from "../motion.tsx";
 import { PdfViewer } from "../pdf/PdfViewer.tsx";
 import { useWb } from "./data.tsx";
 import { land, launchFlight } from "./flight.ts";
-import { EntryOriginals, OriginalView, SheetFrame } from "./original.tsx";
+import { EntryOriginals, OriginalView, SheetFrame, SheetTable } from "./original.tsx";
 import { useWide } from "./ui.tsx";
 
 type DrawerCtx = {
@@ -239,10 +239,21 @@ function KeyRows({ rows }: { rows: WbRows }) {
     marked.length && marked.length < rows.rows.length ? marked.slice(0, KEY_ROWS) : rows.rows.slice(0, KEY_ROWS);
   const shown = all ? rows : { ...rows, rows: key, shown: key.length };
   return (
-    <div className="px-3 pb-2 pt-1">
-      <RowsTable rows={shown} dense fresh={all ? new Set(rows.rows.filter((r) => !key.includes(r))) : undefined} />
+    <div>
+      <SheetTable
+        head={rows.columns.map((c) => c.label)}
+        numeric={rows.columns.map((c) => c.numeric)}
+        rows={shown.rows.map((r) => ({
+          n: rows.rows.indexOf(r) + 1,
+          highlight: r.highlight,
+          cells: r.cells.map((cell, j) => (TX_PATTERN.test(cell) ? <EntryCell key={j} id={cell} /> : cell)),
+        }))}
+      />
       {!all && rows.rows.length > key.length && (
-        <button onClick={() => setAll(true)} className="mt-1 text-[13px] font-medium text-accent hover:underline">
+        <button
+          onClick={() => setAll(true)}
+          className="px-3.5 py-2 text-[13px] font-medium text-accent hover:underline"
+        >
           Show all {rows.total.toLocaleString("en-US")} rows
         </button>
       )}

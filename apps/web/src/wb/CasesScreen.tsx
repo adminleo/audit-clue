@@ -27,7 +27,6 @@ import { AnalystColumnLabels, AnalystPersonRow } from "./AnalystPersonRow.tsx";
 import { n } from "./format.ts";
 import { TagLegend } from "./tags.tsx";
 import { ScanButton } from "./scan.tsx";
-import { SecondOpinion } from "./opinion.tsx";
 import { Btn, ErrorLine, PageWorking, useWide } from "./ui.tsx";
 
 const Cards = z.array(WbCaseCardSchema);
@@ -255,11 +254,6 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
             <div className={i >= 0 ? "mt-10" : ""}>
               <CaseAccusation personId={personId} />
             </div>
-            {i >= 0 && (
-              <div className="mt-10">
-                <SecondOpinion caseId={caseId} />
-              </div>
-            )}
           </div>
         </div>
         {wide && (
