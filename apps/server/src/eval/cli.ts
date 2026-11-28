@@ -15,8 +15,15 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { DEFAULT_PROFILES, generateSyntheticCompany, HARDENED_PROFILES } from "../benchmark/generator.ts";
-import { detectPipelineProven, pipelineFamilies, planRequests } from "../benchmark/investigator-v1.ts";
-import { evaluateSynthetic } from "../benchmark/oracle.ts";
+import { Lead } from "@audit-clue/contracts";
+import {
+  detectPipelineProven,
+  makeInvestigator,
+  pipelineFamilies,
+  planRequests,
+} from "../benchmark/investigator-v1.ts";
+import { evaluateSynthetic, LocalPbcOracle } from "../benchmark/oracle.ts";
+import { loadFreeRecordsFromDir } from "../benchmark/practice.ts";
 import type { AnswerKey, CompanyProfile, FreeRecords } from "../benchmark/types.ts";
 import { loadConfig, ROOT } from "../config.ts";
 import { openDb } from "../db.ts";
@@ -79,6 +86,9 @@ type SetScore = {
   units: number;
   units_per_found: number | null;
   innocents_named_before_documents: number;
+  /** Culprits who never prepare or approve a ledger entry: only a document can name them. */
+  off_ledger_found: number;
+  off_ledger_culprits: number;
   /** Spearman of (planned rank, damage) over culprits, sign flipped: 1 = biggest damage is planned first. */
   severity_agreement: number | null;
 };
@@ -113,6 +123,9 @@ function spearman(xs: number[], ys: number[]): number | null {
   return da && db ? num / Math.sqrt(da * db) : null;
 }
 
+/** Per planted scheme, over every company of every set: criteria C1 (surfaced) and C3/C4 (named and proven). */
+const perScheme = new Map<string, { planted: number; surfaced: number; named: number }>();
+
 /** Before any document: innocents a lead pins on a planted scheme's entries, and the planned rank of each culprit. */
 function planShape(free: FreeRecords, key: AnswerKey) {
   const culprits = new Set(key.schemes.flatMap((s) => s.culpritIds));
@@ -145,7 +158,17 @@ function planShape(free: FreeRecords, key: AnswerKey) {
 }
 
 async function scoreSet(profiles: readonly CompanyProfile[]): Promise<SetScore> {
-  const s = { companies: 0, culprits: 0, found: 0, wrong: 0, lookalikes: 0, units: 0, innocents: 0 };
+  const s = {
+    companies: 0,
+    culprits: 0,
+    found: 0,
+    wrong: 0,
+    lookalikes: 0,
+    units: 0,
+    innocents: 0,
+    offLedger: 0,
+    offLedgerFound: 0,
+  };
   const pairs: [number, number][] = [];
   for (const profile of profiles) {
     const world = generateSyntheticCompany(profile);
@@ -161,6 +184,25 @@ async function scoreSet(profiles: readonly CompanyProfile[]): Promise<SetScore> 
       s.wrong += r.falseAccusations;
       s.lookalikes += r.decoyAccusations;
       s.units += r.unitsUsed;
+      const candidates = new Set(
+        pipelineFamilies(world.freeRecords)
+          .families.flat()
+          .flatMap((l) => l.candidateTxIds),
+      );
+      for (const scheme of world.answerKey.schemes) {
+        const k = scheme.schemeId.replace(/^(solo|collusion|hard)_/, "");
+        const row = perScheme.get(k) ?? { planted: 0, surfaced: 0, named: 0 };
+        row.planted++;
+        if (scheme.guiltyTxIds.some((t) => candidates.has(t))) row.surfaced++;
+        if (scheme.culpritIds.every((c) => !r.missedCulpritIds.includes(c))) row.named++;
+        perScheme.set(k, row);
+      }
+      const actors = new Set(world.freeRecords.ledger.flatMap((l) => [l.preparerId, l.approverId]));
+      const offLedger = [...new Set(world.answerKey.schemes.flatMap((x) => x.culpritIds))].filter(
+        (c) => !actors.has(c),
+      );
+      s.offLedger += offLedger.length;
+      s.offLedgerFound += offLedger.filter((c) => !r.missedCulpritIds.includes(c)).length;
     } finally {
       world.oracle.cleanup();
     }
@@ -178,6 +220,8 @@ async function scoreSet(profiles: readonly CompanyProfile[]): Promise<SetScore> 
     units: s.units,
     units_per_found: s.found ? round(s.units / s.found) : null,
     innocents_named_before_documents: s.innocents,
+    off_ledger_found: s.offLedgerFound,
+    off_ledger_culprits: s.offLedger,
     severity_agreement: rho === null ? null : round(-rho),
   };
 }
@@ -215,6 +259,47 @@ async function practiceRanking() {
   }
 }
 
+/**
+ * Practice replay, local only: the planner and proof check on the Practice free data, answered from documents the
+ * team already received (`bun run replay:build`, then `bun run e2e -- --dataset local-practice-replay` for its
+ * leads). Named and wrong count against the answer key; units are the fewest that name as many.
+ */
+async function practiceReplay() {
+  const practice = loadConfig("practice");
+  const replay = loadConfig("local-practice-replay");
+  const labels = join(practice.stateDir, "labels");
+  const keyPath = inside(labels, "answer-key.json");
+  const leadsPath = inside(replay.stateDir, "leads.json");
+  const pbc = join(replay.dataDir, "pbc");
+  if (![keyPath, leadsPath, pbc, join(practice.dataDir, "raw")].every((p) => existsSync(p))) return null;
+  const key = JSON.parse(readFileSync(confinedPath([labels], keyPath), "utf8")) as {
+    culprits: { person_id: string }[];
+  };
+  const known = new Set(key.culprits.flatMap((c) => c.person_id.split("|")));
+  const leads = Lead.array().parse(JSON.parse(readFileSync(confinedPath([replay.stateDir], leadsPath), "utf8")));
+  const free = loadFreeRecordsFromDir(join(practice.dataDir, "raw"));
+  const run = async (budget: number) => {
+    const oracle = new LocalPbcOracle(pbc);
+    const res = await makeInvestigator("proven", { leads }).run(free, oracle, budget);
+    const accused = new Set(res.accusations.map((a) => a.personId));
+    return {
+      named: [...accused].filter((p) => known.has(p)).length,
+      wrong: [...accused].filter((p) => !known.has(p)).length,
+      units: oracle.unitsUsed(),
+    };
+  };
+  const full = await run(BUDGET * 2);
+  let fewest = full;
+  for (let b = 1; b < full.units; b++) {
+    const r = await run(b);
+    if (r.named >= full.named) {
+      fewest = r;
+      break;
+    }
+  }
+  return { known: known.size, named: full.named, wrong: full.wrong, units_to_name: fewest.units, budget: BUDGET * 2 };
+}
+
 async function goldenReplay() {
   const cfg = loadConfig("practice");
   if (!existsSync(join(cfg.dataDir, "raw"))) return null;
@@ -244,8 +329,16 @@ const synthetic = {
   hardened: await scoreSet(HARDENED_PROFILES),
   holdout: await scoreSet(HOLDOUT_PROFILES),
 };
-const local = values["synthetic-only"] ? null : { golden: await goldenReplay(), practice: await practiceRanking() };
-const scorecard = { at: new Date().toISOString(), budget_per_company: BUDGET, synthetic, ...local };
+const local = values["synthetic-only"]
+  ? null
+  : { golden: await goldenReplay(), practice: await practiceRanking(), replay: await practiceReplay() };
+const scorecard = {
+  at: new Date().toISOString(),
+  budget_per_company: BUDGET,
+  synthetic,
+  per_scheme: Object.fromEntries(perScheme),
+  ...local,
+};
 
 const outDir = join(ROOT, "state", "eval");
 mkdirSync(outDir, { recursive: true });
@@ -253,13 +346,18 @@ writeFileSync(join(outDir, "scorecard.json"), JSON.stringify(scorecard, null, 2)
 
 const cell = (v: number | null) => (v === null ? "–" : String(v));
 console.log(
-  "| Set | Companies | Found | Wrong | Look-alikes | Units | Units / found | Innocents named early | Severity |",
+  "| Set | Companies | Found | Wrong | Look-alikes | Units | Units / found | Innocents named early | Off-ledger found | Severity |",
 );
-console.log("|---|---|---|---|---|---|---|---|---|");
+console.log("|---|---|---|---|---|---|---|---|---|---|");
 for (const [name, s] of Object.entries(synthetic))
   console.log(
-    `| ${name} | ${s.companies} | ${s.found}/${s.culprits} | ${s.wrong} | ${s.lookalikes} | ${s.units} | ${cell(s.units_per_found)} | ${s.innocents_named_before_documents} | ${cell(s.severity_agreement)} |`,
+    `| ${name} | ${s.companies} | ${s.found}/${s.culprits} | ${s.wrong} | ${s.lookalikes} | ${s.units} | ${cell(s.units_per_found)} | ${s.innocents_named_before_documents} | ${s.off_ledger_found}/${s.off_ledger_culprits} | ${cell(s.severity_agreement)} |`,
   );
+console.log("\nPer scheme, all synthetic companies (criteria in eval/CRITERIA.md):");
+console.log("| Scheme | Planted | C1 surfaced before documents | C3+C4 named and proven |");
+console.log("|---|---|---|---|");
+for (const [k, r] of [...perScheme].sort((a, b) => a[0].localeCompare(b[0])))
+  console.log(`| ${k} | ${r.planted} | ${r.surfaced} | ${r.named} |`);
 if (local) {
   const g = local.golden;
   console.log(
@@ -272,6 +370,12 @@ if (local) {
     p
       ? `Practice: ${p.in_top_10} of ${p.known_culprit_ids} known culprit IDs in the top 10, ${p.in_top_20} in the top 20, ${p.in_any_lead} in any of ${p.person_leads} person leads; ${p.scheme_first_leads_in_top_20} scheme-first leads in the top 20`
       : "Practice: no local answer key",
+  );
+  const r = local.replay;
+  console.log(
+    r
+      ? `Practice replay (received documents only): ${r.named} of ${r.known} named, ${r.wrong} wrong, ${r.units_to_name} requests to name them (${r.units_to_name && r.named ? (r.units_to_name / r.named).toFixed(1) : "–"} per person)`
+      : "Practice replay: no local-practice-replay dataset (bun run replay:build, then bun run e2e -- --dataset local-practice-replay)",
   );
 }
 

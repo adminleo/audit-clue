@@ -6,7 +6,7 @@
  * numbers. The leads only decide which entries to request; who is accused comes from the documents alone, and only
  * when the proof check says "proven" (or "strong" for the comparison variant).
  */
-import type { EvidenceItem } from "@audit-clue/contracts";
+import type { EvidenceItem, Lead } from "@audit-clue/contracts";
 import { buildEvidence, type Directory, type EntryOwner } from "../evidence/build.ts";
 import { readBundle } from "../evidence/index.ts";
 import { checkProof, type ProofVerdict } from "../evidence/proof.ts";
@@ -427,6 +427,48 @@ export function pipelineFamilies(free: FreeRecords): { families: CandidateLead[]
   return { families, dressing: byDetector.get("year_end_reclass") ?? [] };
 }
 
+/**
+ * Candidate leads from a written leads.json (what `bun run detect` ships, including the database-only detectors),
+ * one family per detector. Scheme-first leads keep an empty person.
+ */
+export function familiesFromLeads(leads: Lead[]): { families: CandidateLead[][]; dressing: CandidateLead[] } {
+  const byDetector = new Map<string, CandidateLead[]>();
+  for (const l of leads) {
+    const d = l.signals[0]?.detector_id ?? l.lead_id;
+    byDetector.set(d, [
+      ...(byDetector.get(d) ?? []),
+      {
+        leadId: l.lead_id,
+        personId: l.person_id,
+        patternId: l.pattern_id,
+        score: l.suspicion_score,
+        reason: l.hypothesis,
+        candidateTxIds: l.candidate_tx.map((c) => c.tx_id),
+      },
+    ]);
+  }
+  return { families: [...byDetector.values()], dressing: byDetector.get("year_end_reclass") ?? [] };
+}
+
+/**
+ * Leads in score order (the merged leads.json order): every lead's first entry, then their second ones. Merged
+ * scores already count each detector once, so no family can crowd the plan the way raw hit counts would.
+ */
+export function planByScore(families: CandidateLead[][]): { txId: string; lead: CandidateLead }[] {
+  const leads = families.flat().sort((a, b) => b.score - a.score);
+  const out: { txId: string; lead: CandidateLead }[] = [];
+  const seen = new Set<string>();
+  for (let round = 0; round < 3; round++)
+    for (const lead of leads) {
+      const txId = lead.candidateTxIds[round];
+      if (txId && !seen.has(txId)) {
+        seen.add(txId);
+        out.push({ txId, lead });
+      }
+    }
+  return out;
+}
+
 /** Leads of one family after another (best first in each), so one noisy detector cannot spend the whole budget. */
 export function planRequests(families: CandidateLead[][]): { txId: string; lead: CandidateLead }[] {
   const queues = families.map((f) => [...f].sort((a, b) => b.score - a.score));
@@ -452,16 +494,27 @@ export function planRequests(families: CandidateLead[][]): { txId: string; lead:
  */
 export function makeInvestigator(
   gate: "proven" | "strong",
-  source: "families" | "pipeline" = "families",
+  source: "families" | "pipeline" | { leads: Lead[] } = "families",
 ): Investigator {
+  // Planned from the shipped pipeline (in memory, or its leads.json): stops on proven people and subjects.
+  const planned = source !== "families";
   return {
-    name: source === "pipeline" ? `detect-pipeline (${gate})` : `answer-key-v1 (${gate})`,
+    name:
+      source === "families"
+        ? `answer-key-v1 (${gate})`
+        : source === "pipeline"
+          ? `detect-pipeline (${gate})`
+          : `detect leads (${gate})`,
     async run(free: FreeRecords, oracle: BenchmarkOracle, budget: number): Promise<InvestigatorResult> {
       const all = entries(free);
       const personByEmp = new Map(free.staff.map((p) => [p.employeeNo, p.personId]));
       const windows = delegationWindows(free);
       const { families, dressing } =
-        source === "pipeline" ? pipelineFamilies(free) : detectorFamilies(free, all, windows);
+        source === "families"
+          ? detectorFamilies(free, all, windows)
+          : source === "pipeline"
+            ? pipelineFamilies(free)
+            : familiesFromLeads(source.leads);
       const directory: Directory = {
         persons: free.staff.map((p) => ({ person_id: p.personId, name: p.name, title: p.title })),
         suppliers: free.suppliers.map((s) => ({ supplier_id: s.supplierId, name: s.name })),
@@ -479,7 +532,7 @@ export function makeInvestigator(
       const txOfDoc = new Map<string, Set<string>>();
       const traces: RequestTrace[] = [];
       const proposedTxIds: string[] = [];
-      const plan = planRequests(families);
+      const plan = typeof source === "object" ? planByScore(families) : planRequests(families);
       /**
        * People the documents so far prove, and scheme-first leads (no person yet: a supplier or employee record)
        * whose requested entry is already cited by a proven case: their remaining candidates are not worth a unit.
@@ -493,12 +546,7 @@ export function makeInvestigator(
       for (const { txId, lead } of plan) {
         if (oracle.unitsUsed() >= budget) break;
         // Stop on a proven lead unless one not yet proven is also a candidate on this entry.
-        if (
-          source === "pipeline" &&
-          proved.has(who(lead)) &&
-          ![...(wanters.get(txId) ?? [])].some((p) => !proved.has(p))
-        )
-          continue;
+        if (planned && proved.has(who(lead)) && ![...(wanters.get(txId) ?? [])].some((p) => !proved.has(p))) continue;
         if (!lead.personId) askedFor.set(lead.leadId, [...(askedFor.get(lead.leadId) ?? []), txId]);
         proposedTxIds.push(txId);
         const res = oracle.request(txId, lead.reason, lead.leadId);
@@ -520,7 +568,7 @@ export function makeInvestigator(
           refutingItems: single.evidence.filter((e) => e.stance === "refutes").length,
           graphEdges: single.edges.length,
         });
-        if (source === "pipeline" && read.length) {
+        if (planned && read.length) {
           const sofar = buildEvidence(docs, { dataset: "practice", directory, entryOwners });
           const cited = new Set<string>();
           for (const v of proveEveryone(sofar.evidence, sofar, docs, txOfDoc, all, windows))
@@ -632,8 +680,17 @@ function proveEveryone(
         ...[...documentIds, ...naming].flatMap((d) => [...(txOfDoc.get(d) ?? [])]),
       ]),
     ];
+    // Cite the whole request bundle the person's own findings came in: the account holder or payee setup that
+    // corroborates a finding sits next to it, without naming the person itself.
+    const ownBundles = new Set(documentIds.flatMap((d) => [...(txOfDoc.get(d) ?? [])]));
+    const bundleDocs = [...txOfDoc].filter(([, txs]) => [...txs].some((t) => ownBundles.has(t))).map(([d]) => d);
     const verdict = checkProof(
-      { person_id: personId, transaction_ids: txIds, document_ids: documentIds, reasoning: "" },
+      {
+        person_id: personId,
+        transaction_ids: txIds,
+        document_ids: [...new Set([...documentIds, ...bundleDocs])],
+        reasoning: "",
+      },
       built,
       {
         received: new Set(docs.flatMap((d) => (d.ref.document_id ? [d.ref.document_id] : []))),
@@ -642,7 +699,7 @@ function proveEveryone(
         delegations: windows,
       },
     );
-    return { personId, txIds, documentIds, verdict };
+    return { personId, txIds, documentIds: [...new Set([...documentIds, ...bundleDocs])], verdict };
   });
 }
 
