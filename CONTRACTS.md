@@ -41,6 +41,7 @@ Transitions belong to the planner (B). The detectors (A) only create `open` lead
 
 One fact read from one document, tied to one field.
 `evidence_id, dataset, lead_id|null, person_id|null, source ("pbc"|"zip"), document_id|null, zip_path|null, tx_id|null, field (e.g. "registry.owner", "invoice.payment_terms", "bank_account"), extracted_value, compared_to {source, value}|null, stance ("supports"|"refutes"|"neutral"), quote (verbatim text from the document, ≤500 chars), extractor ("rule"|"llm"|"human"), confidence (0..1), page|null`.
+Optional `bbox {l, t, r, b}|null`: where the quote sits on `page`, in PDF points with a top-left origin (set when the reader knew the layout, e.g. Docling), for the document viewer's highlight.
 Rule: an LLM-extracted item with `confidence < 0.7` cannot by itself move a lead to `proven`.
 
 ### Document (cache record) — `document.schema.json`
