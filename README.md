@@ -54,6 +54,25 @@ bun run dev                      # API http://localhost:8787 + web http://localh
 
 The first start downloads the free data (no token needed) into `data/{dataset}/raw/` and loads it into chDB. `bun run ingest` reloads it (stop the server first). Production: `bun run build && bun run start` serves API and web on :8787.
 
+## Run the whole pipeline, or bring your own company
+
+```bash
+bun run e2e                                # current dataset: ingest → detect → graph → evidence → golden → trail
+bun run e2e -- --dataset local-acme        # a company of your own, from local files only
+```
+
+`e2e` stops at the first failing step and never spends units: on `practice` and `final` it only reads documents already received.
+
+A `local-<name>` dataset is a company you bring yourself; nothing about it is sent to the Audit Clue API:
+
+```
+data/local-acme/raw/ledger.csv(.gz)        # same columns as the Practice ledger
+data/local-acme/raw/records.zip            # or an unpacked data/local-acme/records/ folder
+data/local-acme/pbc/<entry number>/*       # the documents behind an entry (PDF, HTML, CSV, images)
+```
+
+Requests in the workbench and in `e2e` read from `pbc/`, with the same cache, log, repeat and budget rules as the API (`AUDIT_CLUE_BUDGET_LOCAL_ACME`, default 1000). Review it with `AUDIT_CLUE_DATASET=local-acme bun run dev`.
+
 ## Repository layout
 
 | Path                                                                       | Content                                                                         |

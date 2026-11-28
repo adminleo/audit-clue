@@ -9,7 +9,9 @@ const timestamp = () => z.iso.datetime({ offset: true });
 const unit = () => z.number().min(0).max(1);
 
 export const DATASETS = ["practice", "final"] as const;
-export const Dataset = z.enum(DATASETS);
+/** `local-<name>`: a company whose ledger, records and documents sit in `data/local-<name>/`; never sent to the API. */
+export const LocalDataset = z.string().regex(/^local-[a-z0-9][a-z0-9-]{0,39}$/);
+export const Dataset = z.union([z.enum(DATASETS), LocalDataset]);
 export const PatternId = z.enum([
   "P0",
   "P1",

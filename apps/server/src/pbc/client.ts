@@ -2,12 +2,15 @@
  * The only way to call /pbc. Caches every response per transaction ID, never repeats an ID,
  * logs every attempt with a reason, enforces a per-dataset unit budget and supports dry-run.
  *
+ * A local dataset (`local-<name>`) answers from `data/<dataset>/pbc/<tx_id>/` instead of the API:
+ * same cache, log, repeat and budget rules, nothing leaves the machine.
+ *
  * Units are counted from our own log of live requests (one per tx_id) and, before every live
  * request, from the server's metered_units for the whole team: the token is shared, so a
  * teammate's requests count against the same budget. Requests run one at a time (≤1 call per
  * second, SCOPE §3), so budget and repeat checks never race.
  */
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { z } from "zod";
 import { PbcLogEntry, TxId, type Unavailable } from "@audit-clue/contracts";
@@ -39,6 +42,8 @@ export class PbcClient {
   readonly pbcDir: string;
   readonly docDir: string;
   readonly logPath: string;
+  /** Documents of a local dataset, one folder per transaction ID. */
+  readonly localDir: string;
   private queue: Promise<unknown> = Promise.resolve();
   private lastSentAt = 0;
 
@@ -49,6 +54,7 @@ export class PbcClient {
     this.pbcDir = join(cfg.cacheDir, "pbc");
     this.docDir = join(cfg.cacheDir, "docs");
     this.logPath = join(cfg.logDir, "pbc.jsonl");
+    this.localDir = join(cfg.dataDir, "pbc");
     for (const dir of [this.pbcDir, this.docDir, cfg.logDir]) mkdirSync(dir, { recursive: true });
   }
 
@@ -146,6 +152,7 @@ export class PbcClient {
         error: `budget ${this.cfg.budget} would be exceeded (${used} used)`,
       });
     }
+    if (this.cfg.local) return this.serveLocal(ids, base, used);
     if (this.cfg.dryRun) return this.append({ ...base, mode: "dry_run" });
 
     // The team may have spent units elsewhere with the same token; without that number we do not spend.
@@ -209,6 +216,59 @@ export class PbcClient {
     });
   }
 
+  /** Answers a request from the local dataset's folders, shaped like the API's response. */
+  private async serveLocal(
+    ids: string[],
+    base: Omit<z.input<typeof PbcLogEntry>, "mode">,
+    used: number,
+  ): Promise<PbcLogEntry> {
+    const documents: PbcDocument[] = [];
+    const unavailable: Unavailable[] = [];
+    for (const t of ids) {
+      const dir = inside(this.localDir, TxId.parse(t));
+      const files = existsSync(dir)
+        ? readdirSync(dir)
+            .filter((f) => !f.startsWith("."))
+            .sort()
+        : [];
+      if (!files.length)
+        unavailable.push({ reference: t, status: "not_found", reason: "no documents in the local dataset" });
+      for (const f of files) {
+        const name = safeFileName(f);
+        documents.push({
+          document_id: `${t}-${documents.length + 1}`,
+          filename: name,
+          content_type: Bun.file(inside(dir, name)).type.split(";")[0] ?? "application/octet-stream",
+          bytes: statSync(inside(dir, name)).size,
+          download_path: `/local/${t}/${name}`,
+        });
+      }
+    }
+    const data: PbcResponse = {
+      request_id: `local-${Date.now()}`,
+      documents,
+      unavailable,
+      metered: { transaction_units: ids.length },
+    };
+    for (const t of ids) {
+      await Bun.write(
+        inside(this.pbcDir, `${TxId.parse(t)}.json`),
+        JSON.stringify({ ...data, _requested_ids: ids }, null, 2),
+      );
+    }
+    const budget = { limit: this.cfg.budget, used_before: used, used_after: used + ids.length };
+    return this.append({
+      ...base,
+      mode: "live",
+      units_charged: ids.length,
+      http_status: 200,
+      request_id: data.request_id ?? null,
+      budget,
+      document_ids: documents.map((d) => d.document_id),
+      unavailable,
+    });
+  }
+
   // ---- documents (downloads are not metered, SCOPE F10) ---------------------
   /** Cache file for a document. Its ID and name come from the API, so both are checked before they touch the disk. */
   localPath(doc: Pick<PbcDocument, "document_id" | "filename">): string {
@@ -229,6 +289,11 @@ export class PbcClient {
   async download(doc: PbcDocument): Promise<string> {
     const path = this.localPath(doc);
     if (existsSync(path)) return path;
+    if (this.cfg.local) {
+      const [, , txId, name] = doc.download_path.split("/");
+      copyFileSync(inside(inside(this.localDir, TxId.parse(txId ?? "")), safeFileName(name ?? "")), path);
+      return path;
+    }
     const res = await this.http(this.downloadUrl(doc.download_path), { headers: this.headers() });
     if (!res.ok) throw new Error(`download ${doc.document_id} failed: HTTP ${res.status}`);
     const body = new Uint8Array(await res.arrayBuffer());
