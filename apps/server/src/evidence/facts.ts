@@ -160,7 +160,9 @@ function subjectOf(doc: ParsedDoc, kind: DocKind): Subject {
       get(/registry no|registration number/i)?.match(ID.registry)?.[0] ??
       (kind === "invoice" ? (doc.text.match(ID.registry)?.[0] ?? null) : null),
     person_id:
-      [/^person id$/i, /^filter$/i, /^employee$/i].map((re) => get(re)?.match(ID.person)?.[0]).find(Boolean) ?? recordsField.match(ID.person)?.[0] ?? null,
+      [/^person id$/i, /^filter$/i, /^employee$/i].map((re) => get(re)?.match(ID.person)?.[0]).find(Boolean) ??
+      recordsField.match(ID.person)?.[0] ??
+      null,
     account: doc.title.match(ID.account)?.[0] ?? null,
   };
 }
@@ -284,7 +286,12 @@ function tableFacts(t: Table, prefix: string, subject: Subject): Fact[] {
         .filter(Boolean)
         .join(" | ");
 
-      const base = { quote: newVal, page: t.page, party: actor, detail: [record, `${fld}: ${oldVal} ? ${newVal}`].join(" ? ") };
+      const base = {
+        quote: newVal,
+        page: t.page,
+        party: actor,
+        detail: [record, `${fld}: ${oldVal} ? ${newVal}`].join(" ? "),
+      };
       facts.push({ ...base, field: `${prefix}.change`, value: `${fld}: ${newVal}` });
       const onBehalf = newVal.match(/approved as (p-\d{5})/i)?.[1];
       if (onBehalf && onBehalf !== actor.person_id)
@@ -507,10 +514,18 @@ export function readFacts(doc: ParsedDoc, ref: DocRef): DocFacts {
             !p.person_id && subject.person_id && (rule.name === "employee" || rule.name === "claimant")
               ? { name: p.name, person_id: subject.person_id }
               : p;
-          const target = (rule.name === "account_holder" || rule.name === "payee_name") && subject.account
-            ? { kind: "bank_account" as const, id: subject.account, label: subject.account } : undefined;
+          const target =
+            (rule.name === "account_holder" || rule.name === "payee_name") && subject.account
+              ? { kind: "bank_account" as const, id: subject.account, label: subject.account }
+              : undefined;
           if (rule.relation !== "holds_account" || target) {
-            facts.push({ ...base, value: resolved.person_id ?? resolved.name, relation: rule.relation, party: resolved, target });
+            facts.push({
+              ...base,
+              value: resolved.person_id ?? resolved.name,
+              relation: rule.relation,
+              party: resolved,
+              target,
+            });
           }
         }
         break;
