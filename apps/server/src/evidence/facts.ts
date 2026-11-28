@@ -13,9 +13,11 @@ export const ID = {
   po: /\bPO-\d+\b/,
   invoice: /\bINV-\d+\b/,
   receipt: /\bGR-\d+\b/,
+  entry: /\bGJ-\d{4}-\d{7}\b/,
 };
 
-const EMPTY = new Set(["", "-", "none", "none recorded", "n/a"]);
+// "name as keyed on the payment" = the setup record kept no name of its own.
+const EMPTY = new Set(["", "-", "none", "none recorded", "n/a", "name as keyed on the payment"]);
 const isEmpty = (v: string) => EMPTY.has(v.trim().toLowerCase());
 
 /** "Zara K. Pemwood (p-00031)" → name + staff ID; a bare name keeps person_id null for later resolution. */
@@ -71,8 +73,25 @@ const LABELS: LabelRule[] = [
   { re: /^accepted by$|^received by$/i, name: "accepted_by", read: "party", relation: "accepted" },
   { re: /^onboarded by$|^set up by$|^created by$/i, name: "onboarded_by", read: "party", relation: "onboarded" },
   { re: /^approved by$|^authori[sz]ed by$/i, name: "approved_by", read: "party", relation: "approved" },
-  { re: /remittance account|bank account|account (no|number)|^iban$/i, name: "bank_account", read: "account" },
-  { re: /^registered address$|^address$/i, name: "address", read: "address", relation: "registered_at" },
+  {
+    re: /remittance account|bank account|account (no|number)|^iban$|payroll account|reimbursement account|^paid to account$/i,
+    name: "bank_account",
+    read: "account",
+  },
+  {
+    re: /^registered address$|^address$|^home address$|^holder address$|^address as keyed$/i,
+    name: "address",
+    read: "address",
+    relation: "registered_at",
+  },
+  { re: /^account holder$/i, name: "account_holder", read: "party", relation: "holds_account" },
+  { re: /^payee name as keyed$/i, name: "payee_name", read: "party", relation: "holds_account" },
+  { re: /^total claimed$/i, name: "claimed", read: "amount" },
+  { re: /^first payment$/i, name: "first_payment", read: "id", id: ID.entry },
+  { re: /^prepared by$/i, name: "prepared_by", read: "party" },
+  { re: /^approval recorded by$/i, name: "approval_recorded_by", read: "party" },
+  { re: /^approval route$/i, name: "approval_route", read: "text" },
+  { re: /^supplier onboarded by$/i, name: "onboarded_by", read: "party", relation: "onboarded" },
   { re: /^payment terms$|^terms( \(days\))?$/i, name: "payment_terms", read: "terms" },
   { re: /^registry no\.?$|^registration (no\.?|number)$/i, name: "registry_no", read: "id", id: ID.registry },
   { re: /^(order |invoice )?total( due)?$|^amount due$/i, name: "amount", read: "amount" },
@@ -100,7 +119,9 @@ function subjectOf(doc: ParsedDoc, kind: DocKind): Subject {
     registry_no:
       get(/registry no|registration number/i)?.match(ID.registry)?.[0] ??
       (kind === "invoice" ? (doc.text.match(ID.registry)?.[0] ?? null) : null),
-    person_id: get(/^filter$|^employee$/i)?.match(ID.person)?.[0] ?? null,
+    person_id:
+      [/^person id$/i, /^filter$/i, /^employee$/i].map((re) => get(re)?.match(ID.person)?.[0]).find(Boolean) ?? null,
+    account: doc.title.match(ID.account)?.[0] ?? null,
   };
 }
 
@@ -200,6 +221,53 @@ function tableFacts(t: Table, prefix: string, subject: Subject): Fact[] {
       });
     }
   }
+  // Change history: who changed which field of which record ("approved as p-…", bank notices, created records).
+  const changedBy = col(/^changed by$/i);
+  const field = col(/^field$/i);
+  const newValue = col(/^new value$/i);
+  if (changedBy >= 0 && field >= 0 && newValue >= 0) {
+    const oldValue = col(/^old value$/i);
+    const record = col(/^record$/i);
+    for (const r of t.rows) {
+      const p = party(r[changedBy] ?? "");
+      if (!p) continue;
+      const [what, before, after, rec] = [
+        r[field] ?? "",
+        oldValue >= 0 ? r[oldValue] : "",
+        r[newValue] ?? "",
+        r[record],
+      ];
+      const base = { quote: after, page: t.page, party: p, detail: [rec, `${what}: ${before} → ${after}`].join(" · ") };
+      facts.push({ ...base, field: `${prefix}.change`, value: `${what}: ${after}` });
+      const onBehalf = after.match(/approved as (p-\d{5})/i)?.[1];
+      if (onBehalf && onBehalf !== p.person_id)
+        facts.push({
+          ...base,
+          field: `${prefix}.approval_override`,
+          value: `${p.person_id ?? p.name} recorded approval as ${onBehalf}`,
+        });
+      else if (onBehalf)
+        facts.push({ ...base, field: `${prefix}.self_approval`, value: `${onBehalf} approved own entry` });
+      const acct = after.match(ID.account)?.[0];
+      if (acct && /bank|account|remittance/i.test(what))
+        facts.push({
+          ...base,
+          field: `${prefix}.bank_change`,
+          value: acct,
+          relation: "changed_bank",
+          target: { kind: "bank_account", id: acct, label: acct },
+        });
+      const created = rec?.match(ID.person)?.[0];
+      if (created && /^created$/i.test(after))
+        facts.push({
+          ...base,
+          field: `${prefix}.created_record`,
+          value: created,
+          relation: "created_record",
+          target: { kind: "person", id: created, label: created },
+        });
+    }
+  }
   return facts;
 }
 
@@ -225,7 +293,13 @@ export function readFacts(doc: ParsedDoc, ref: DocRef): DocFacts {
     switch (rule.read) {
       case "party": {
         const p = party(f.value);
-        if (p) facts.push({ ...base, value: p.person_id ?? p.name, relation: rule.relation, party: p });
+        // An account holder holds the record's account, not the record's supplier.
+        const target =
+          (rule.name === "account_holder" || rule.name === "payee_name") && subject.account
+            ? { kind: "bank_account" as const, id: subject.account, label: subject.account }
+            : undefined;
+        if (p && (rule.relation !== "holds_account" || target))
+          facts.push({ ...base, value: p.person_id ?? p.name, relation: rule.relation, party: p, target });
         break;
       }
       case "account": {
@@ -295,5 +369,27 @@ export function readFacts(doc: ParsedDoc, ref: DocRef): DocFacts {
         });
     }
   }
+  // A receipt prints its total in running text ("Total USD 395.63"), not as a labelled field.
+  if (/^receipt\b/i.test(doc.title) || /\bReceipt No\.?\s/.test(doc.text)) {
+    const m = doc.text.match(/\bTotal\s*\|?\s*(?:USD\s*)?([\d,]+\.\d{2})/);
+    if (m) facts.push({ field: `${prefix}.receipt_total`, value: m[1]!.replaceAll(",", ""), quote: m[0], page: null });
+  }
+
+  // Approval recorded by someone other than the approver it names (an override on someone else's behalf).
+  const byName = (name: string) => facts.find((f) => f.field === `${prefix}.${name}`)?.party;
+  const approver = byName("approved_by");
+  const recorder = byName("approval_recorded_by");
+  if (approver && recorder && (approver.person_id ?? approver.name) !== (recorder.person_id ?? recorder.name))
+    facts.push({
+      field: `${prefix}.approval_override`,
+      value: `${recorder.person_id ?? recorder.name} recorded approval as ${approver.person_id ?? approver.name}`,
+      quote: doc.fields.find((f) => /^approval recorded by$/i.test(f.label))!.value,
+      page: null,
+      party: recorder,
+    });
+
+  // Ledger entries a document names (e.g. a change history about an entry) link it to the ledger (pattern from #6).
+  for (const entry of new Set(doc.text.match(new RegExp(ID.entry.source, "g")) ?? []))
+    facts.push({ field: `${prefix}.entry_ref`, value: entry, quote: entry, page: null });
   return { ref, kind, title: doc.title, text: doc.text, subject, facts, ...(doc.boxes ? { boxes: doc.boxes } : {}) };
 }

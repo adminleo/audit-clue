@@ -1,0 +1,397 @@
+/**
+ * The auditor workbench (PAGES.md): steps Intake → How it should work → Tests → Cases → Requests → Report.
+ * Everything the AI places is a draft (`decided: null`, drawn dashed); an auditor decision makes it solid
+ * and carries who decided and when. Money is a decimal string; counts always come with their total.
+ */
+import { z } from "zod";
+
+const timestamp = () => z.iso.datetime({ offset: true });
+const money = () => z.string().regex(/^-?\d+(\.\d+)?$/);
+
+// ---- decisions (every auditor action, undoable, logged with its reason) ----------------------
+
+export const WbTargetKind = z.enum(["case", "rule", "test", "file", "explanation", "suggestion", "report"]);
+export const WbTarget = z.object({ kind: WbTargetKind, id: z.string().min(1) });
+
+export const WbActor = z.object({ user_id: z.string(), name: z.string() });
+
+export const WbDecision = z.object({
+  decision_id: z.string(),
+  target: WbTarget,
+  /** e.g. investigate, support, dismiss, clear, conclude, accept, edit, reject, pursue, note, confirm_reading, skip */
+  action: z.string(),
+  reason: z.string().nullable(),
+  /** Action payload: the edited rule text, a note, a conclusion kind. */
+  value: z.string().nullable(),
+  by: WbActor,
+  at: timestamp(),
+  undone: z.object({ by: WbActor, at: timestamp(), reason: z.string().nullable() }).nullable(),
+});
+
+export const WbDecisionBody = z.object({
+  target: WbTarget,
+  action: z.string().min(1).max(40),
+  reason: z.string().trim().max(2000).nullable().default(null),
+  value: z.string().max(4000).nullable().default(null),
+});
+
+export const WbUndoBody = z.object({ reason: z.string().trim().max(2000).nullable().default(null) });
+
+/** Set on anything an auditor decided (drawn solid; hover shows who and when). Null = AI draft (dashed). */
+export const WbDecided = z.object({
+  decision_id: z.string(),
+  action: z.string(),
+  by: z.string(),
+  at: timestamp(),
+  reason: z.string().nullable(),
+});
+
+// ---- sources (the evidence drawer) ------------------------------------------------------------
+
+/** A source chip or a clickable number: opens the drawer on `source_id`. */
+export const WbSourceRef = z.object({ source_id: z.string(), label: z.string() });
+
+export const WbColumn = z.object({ label: z.string(), numeric: z.boolean(), mono: z.boolean() });
+export const WbRows = z.object({
+  columns: z.array(WbColumn),
+  rows: z.array(z.object({ cells: z.array(z.string()), highlight: z.boolean(), note: z.string().nullable() })),
+  /** Rows behind the view; `shown` may be fewer. */
+  total: z.int(),
+  shown: z.int(),
+});
+
+export const WbChart = z.object({
+  title: z.string(),
+  unit: z.string().nullable(),
+  bars: z.array(
+    z.object({ label: z.string(), value: z.number(), highlight: z.boolean(), value_label: z.string().nullable() }),
+  ),
+});
+
+export const WbPassage = z.object({
+  text: z.string(),
+  highlights: z.array(z.object({ start: z.int(), end: z.int() })),
+  open_url: z.string().nullable(),
+  /** The original is a PDF: show the page itself (same highlights, found by text search). */
+  pdf_url: z.string().nullable(),
+});
+
+export const WbSourceView = z.object({
+  source_id: z.string(),
+  /** "Source · Payroll" */
+  title: z.string(),
+  /** "Employee 428802 · Jan 2025 – Jan 2026" */
+  scope: z.string(),
+  /** Only where the shape tells the story. */
+  chart: WbChart.nullable(),
+  rows: WbRows.nullable(),
+  passage: WbPassage.nullable(),
+  more: z.object({ label: z.string(), source_id: z.string() }).nullable(),
+  /** "How this was computed": the rule in words and the query. */
+  computed: z.object({ rule: z.string(), query: z.string() }),
+});
+
+// ---- shell -----------------------------------------------------------------------------------
+
+export const WbStep = z.enum(["intake", "rules", "tests", "cases", "requests", "report"]);
+export const WbProgress = z.object({
+  engagement: z.string(),
+  ledger_lines: z.int(),
+  record_files: z.int(),
+  requests_used: z.int(),
+  request_budget: z.int(),
+  dry_run: z.boolean(),
+  steps: z.array(z.object({ step: WbStep, label: z.string(), done: z.boolean(), summary: z.string() })),
+});
+
+export const WbSearchHit = z.object({
+  kind: z.enum(["case", "person", "entry", "file", "rule", "test"]),
+  label: z.string(),
+  detail: z.string(),
+  to: z.string().nullable(),
+  source_id: z.string().nullable(),
+});
+
+// ---- intake ----------------------------------------------------------------------------------
+
+export const WbIntakeFile = z.object({
+  file_id: z.string(),
+  path: z.string(),
+  kind: z.enum(["ledger", "csv", "html", "pdf"]),
+  title: z.string(),
+  status: z.enum(["read", "check"]),
+  /** Why the reading needs a look ("no text layer", "3 of 12 fields found"). */
+  why: z.string().nullable(),
+  fields: z.int(),
+  rows: z.int().nullable(),
+  decided: WbDecided.nullable(),
+});
+
+export const WbIntake = z.object({ files: z.array(WbIntakeFile), read: z.int(), total: z.int() });
+
+export const WbField = z.object({
+  name: z.string(),
+  value: z.string(),
+  /** Text originals: character span in `original.text`. */
+  start: z.int().nullable(),
+  end: z.int().nullable(),
+  /** Table originals: [row, column] in `original.table.rows`. */
+  cell: z.tuple([z.int(), z.int()]).nullable(),
+  confidence: z.number().min(0).max(1),
+});
+
+export const WbIntakeDoc = z.object({
+  file: WbIntakeFile,
+  original: z.object({
+    text: z.string().nullable(),
+    table: z.object({ columns: z.array(z.string()), rows: z.array(z.array(z.string())) }).nullable(),
+    /** The file itself, when it can be served (records files); null for the ledger. */
+    raw_url: z.string().nullable(),
+  }),
+  fields: z.array(WbField),
+});
+
+// ---- how it should work: people, rulebook, act alone -------------------------------------------
+
+export const WbPersonRow = z.object({
+  person_id: z.string(),
+  employee_no: z.string(),
+  name: z.string(),
+  title: z.string(),
+  department: z.string(),
+  /** Short markers: "acts alone", "declared interest", "delegate". */
+  flags: z.array(z.string()),
+});
+
+export const WbPersonPage = z.object({
+  person: WbPersonRow.extend({
+    site: z.string(),
+    manager: z.object({ person_id: z.string(), name: z.string() }).nullable(),
+  }),
+  sections: z.array(
+    z.object({
+      title: z.enum(["Staff directory", "Authority matrix", "Access rights", "Delegations", "Disclosures"]),
+      source: WbSourceRef,
+      facts: z.array(z.object({ label: z.string(), value: z.string() })),
+      /** What an empty section means ("No interests declared"). */
+      empty: z.string().nullable(),
+    }),
+  ),
+  cases: z.array(z.object({ case_id: z.string(), state: z.string() })),
+});
+
+export const WbRuleStatus = z.enum(["proposed", "accepted", "edited", "rejected"]);
+export const WbRule = z.object({
+  rule_id: z.string(),
+  title: z.string(),
+  /** Plain-language test, after any auditor edit. */
+  test: z.string(),
+  original_test: z.string(),
+  policy: z.object({ doc: z.string(), label: z.string(), quote: z.string(), source: WbSourceRef }).nullable(),
+  /** Whether free data can test it, or only requested documents. */
+  tested_on: z.enum(["ledger", "documents"]),
+  test_id: z.string().nullable(),
+  status: WbRuleStatus,
+  decided: WbDecided.nullable(),
+});
+
+export const WbActAlone = z.object({
+  role: z.string(),
+  title: z.string(),
+  people: z.array(z.object({ person_id: z.string(), name: z.string() })),
+  rights: z.array(z.string()),
+  why: z.string(),
+  source: WbSourceRef,
+});
+
+export const WbRulebook = z.object({ rules: z.array(WbRule), act_alone: z.array(WbActAlone) });
+
+// ---- tests -----------------------------------------------------------------------------------
+
+export const WbTestStatus = z.enum(["open", "pursued", "dismissed"]);
+export const WbTest = z.object({
+  test_id: z.string(),
+  rule_id: z.string(),
+  title: z.string(),
+  population: z.object({ total: z.int(), unit: z.string() }),
+  /** Exception lines; explained + unexplained = exceptions. */
+  exceptions: z.int(),
+  explained: z.int(),
+  unexplained: z.int(),
+  explanation: z.string().nullable(),
+  amount: money(),
+  people: z.array(z.object({ person_id: z.string(), name: z.string() })),
+  status: WbTestStatus,
+  decided: WbDecided.nullable(),
+  notes: z.array(z.object({ text: z.string(), by: z.string(), at: timestamp() })),
+  source: WbSourceRef,
+});
+
+// ---- cases -----------------------------------------------------------------------------------
+
+export const WbCaseState = z.enum(["lead", "investigating", "supported", "concluded", "cleared"]);
+export const WbStrength = z.enum(["indication", "supported", "proven"]);
+export const WbConclusion = z.enum(["fraud", "error", "no_issue"]);
+
+export const WbCaseCard = z.object({
+  case_id: z.string(),
+  person_id: z.string(),
+  name: z.string(),
+  /** "Account exec · Jan pay 24×" */
+  reason: z.string(),
+  strength: WbStrength,
+  state: WbCaseState,
+  /** Money at stake (sort key within a group). */
+  amount: money(),
+  conclusion: WbConclusion.nullable(),
+  /** The auditor's last decision on the case; null while the AI placed it. */
+  decided: WbDecided.nullable(),
+});
+
+export const WbQuestion = z.object({
+  /** null → "Nothing found". */
+  finding: z.string().nullable(),
+  number: z.string().nullable(),
+  source: WbSourceRef.nullable(),
+});
+
+export const WbExplanation = z.object({
+  explanation_id: z.string(),
+  question: z.string(),
+  status: z.enum(["unlikely", "open", "explains"]),
+  reason: z.string(),
+  source: WbSourceRef.nullable(),
+});
+
+export const WbCaseFile = z.object({
+  card: WbCaseCard,
+  role: z.string(),
+  department: z.string(),
+  manager: z.string().nullable(),
+  /** The auditor confirmed the evidence strength (status chip turns solid). */
+  strength_decided: WbDecided.nullable(),
+  could: WbQuestion,
+  did: WbQuestion,
+  gain: WbQuestion,
+  explanations: z.array(WbExplanation),
+  /** An explanation explains it: the case is suggested for clearing. */
+  suggest_clear: z.boolean(),
+  done: z.array(z.object({ text: z.string(), source: WbSourceRef.nullable() })),
+  your_call: z.object({
+    label: z.string(),
+    consequence: z.string(),
+    kind: z.enum(["request", "clear", "support", "conclude"]),
+    suggestion_id: z.string().nullable(),
+  }),
+  /** Opened in the drawer when the case is selected. */
+  default_source: z.string(),
+  tests: z.array(z.string()),
+});
+
+// ---- requests --------------------------------------------------------------------------------
+
+export const WbSuggestion = z.object({
+  suggestion_id: z.string(),
+  rank: z.int(),
+  /** Button text: "Request commission calc" */
+  label: z.string(),
+  purpose: z.string(),
+  tx_ids: z.array(z.string()),
+  units: z.int(),
+  settles: z.array(z.object({ case_id: z.string(), name: z.string() })),
+  outcomes: z.array(z.object({ if: z.string(), then: z.string() })),
+  status: z.enum(["suggested", "sent", "skipped"]),
+  decided: WbDecided.nullable(),
+  source: WbSourceRef,
+});
+
+export const WbSent = z.object({
+  request_key: z.string(),
+  ts: timestamp(),
+  tx_ids: z.array(z.string()),
+  reason: z.string(),
+  mode: z.string(),
+  units: z.int(),
+  documents: z.array(z.object({ document_id: z.string(), filename: z.string() })),
+  error: z.string().nullable(),
+});
+
+export const WbRequests = z.object({
+  used: z.int(),
+  budget: z.int(),
+  dry_run: z.boolean(),
+  suggestions: z.array(WbSuggestion),
+  sent: z.array(WbSent),
+});
+
+export const WbSendBody = z.object({ confirm: z.literal(true) });
+
+export const WbReturned = z.object({
+  request: WbSent,
+  documents: z.array(
+    z.object({ document_id: z.string(), filename: z.string(), content_type: z.string(), raw_url: z.string() }),
+  ),
+  ledger: WbRows,
+  checks: z.array(
+    z.object({
+      label: z.string(),
+      status: z.enum(["match", "contradiction", "open"]),
+      detail: z.string(),
+      source: WbSourceRef.nullable(),
+      /** Verbatim text the check read, and from which document: marked on that document's page. */
+      quote: z.string().nullable(),
+      document_id: z.string().nullable(),
+    }),
+  ),
+});
+
+// ---- report ----------------------------------------------------------------------------------
+
+export const WbReportRow = z.object({
+  case_id: z.string(),
+  person: z.string(),
+  conclusion: z.string(),
+  state: WbCaseState,
+  severity: z.enum(["high", "medium", "low"]),
+  amount: money(),
+  strength: WbStrength,
+  requests_used: z.int(),
+  decided: WbDecided.nullable(),
+});
+
+export const WbReport = z.object({ rows: z.array(WbReportRow), requests_used: z.int(), decisions: z.int() });
+
+export type WbTarget = z.infer<typeof WbTarget>;
+export type WbDecision = z.infer<typeof WbDecision>;
+export type WbDecisionBody = z.infer<typeof WbDecisionBody>;
+export type WbDecided = z.infer<typeof WbDecided>;
+export type WbSourceRef = z.infer<typeof WbSourceRef>;
+export type WbRows = z.infer<typeof WbRows>;
+export type WbChart = z.infer<typeof WbChart>;
+export type WbPassage = z.infer<typeof WbPassage>;
+export type WbSourceView = z.infer<typeof WbSourceView>;
+export type WbStep = z.infer<typeof WbStep>;
+export type WbProgress = z.infer<typeof WbProgress>;
+export type WbSearchHit = z.infer<typeof WbSearchHit>;
+export type WbIntakeFile = z.infer<typeof WbIntakeFile>;
+export type WbIntake = z.infer<typeof WbIntake>;
+export type WbField = z.infer<typeof WbField>;
+export type WbIntakeDoc = z.infer<typeof WbIntakeDoc>;
+export type WbPersonRow = z.infer<typeof WbPersonRow>;
+export type WbPersonPage = z.infer<typeof WbPersonPage>;
+export type WbRule = z.infer<typeof WbRule>;
+export type WbActAlone = z.infer<typeof WbActAlone>;
+export type WbRulebook = z.infer<typeof WbRulebook>;
+export type WbTest = z.infer<typeof WbTest>;
+export type WbCaseState = z.infer<typeof WbCaseState>;
+export type WbStrength = z.infer<typeof WbStrength>;
+export type WbCaseCard = z.infer<typeof WbCaseCard>;
+export type WbQuestion = z.infer<typeof WbQuestion>;
+export type WbExplanation = z.infer<typeof WbExplanation>;
+export type WbCaseFile = z.infer<typeof WbCaseFile>;
+export type WbSuggestion = z.infer<typeof WbSuggestion>;
+export type WbSent = z.infer<typeof WbSent>;
+export type WbRequests = z.infer<typeof WbRequests>;
+export type WbReturned = z.infer<typeof WbReturned>;
+export type WbReportRow = z.infer<typeof WbReportRow>;
+export type WbReport = z.infer<typeof WbReport>;

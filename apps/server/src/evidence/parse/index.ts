@@ -12,9 +12,14 @@ export type ImageReader = (bytes: Uint8Array, filename: string, contentType: str
 export type ParseOptions = {
   /** docling-serve base URL; when set, PDFs and images go through it (text layer stays the fallback). */
   doclingUrl?: string | null;
+  /** Where docling answers are cached by file hash (e.g. state/<dataset>/docling-cache); off when unset. */
+  doclingCacheDir?: string | null;
   imageReader?: ImageReader | null;
   http?: typeof fetch;
 };
+
+/** Characters of extracted text below which a PDF counts as a scan and goes through OCR. */
+const MIN_TEXT_LAYER = 20;
 
 export type FileKind = "csv" | "html" | "pdf" | "image" | "unknown";
 
@@ -36,7 +41,9 @@ export async function parseFile(
   opts: ParseOptions = {},
 ): Promise<ParsedDoc | null> {
   const kind = fileKind(contentType, filename);
-  const docling = opts.doclingUrl ? () => parseWithDocling(opts.doclingUrl!, bytes, filename, opts.http) : null;
+  const docling = opts.doclingUrl
+    ? (ocr: boolean) => parseWithDocling(opts.doclingUrl!, bytes, filename, opts.http, opts.doclingCacheDir, ocr)
+    : null;
   switch (kind) {
     case "csv":
       return parseCsv(new TextDecoder().decode(bytes));
@@ -46,7 +53,8 @@ export async function parseFile(
       const text = await parsePdf(bytes);
       if (!docling) return text;
       try {
-        const layout = await docling();
+        // A PDF with a text layer needs no OCR (same text, less work); scans without one do.
+        const layout = await docling(text.text.trim().length < MIN_TEXT_LAYER);
         // The text layer stays the verbatim baseline (title, fields); docling adds fields it missed, its tables
         // and the positioned text used to locate quotes on the page.
         const seen = new Set(text.fields.map((f) => `${f.label.toLowerCase()}|${f.value}`));
@@ -65,7 +73,7 @@ export async function parseFile(
       }
     }
     case "image":
-      if (docling) return docling();
+      if (docling) return docling(true);
       return opts.imageReader ? opts.imageReader(bytes, filename, contentType) : null;
     default:
       return null;

@@ -75,7 +75,7 @@ function RecordsTable({ table }: { table: string }) {
                         <td key={r.columns[j]}>
                           {v.split(PERSON_IDS).map((part, k) =>
                             k % 2 ? (
-                              <Link key={k} to={`/app/person/${part}`}>
+                              <Link key={k} to={`/app/rules/people/${part}`}>
                                 {part}
                               </Link>
                             ) : (

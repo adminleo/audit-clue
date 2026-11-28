@@ -11,12 +11,8 @@ const NAV: { group: string; items: NavItem[] }[] = [
   {
     group: "Workbench",
     items: [
-      { to: "/app", label: "Leads", exact: true, match: ["/app/person", "/app/entry", "/app/doc", "/app/zip"] },
-      { to: "/app/reviews", label: "Evidence reviews" },
-      { to: "/app/graph", label: "Graph" },
-      { to: "/app/planner", label: "Requests" },
-      { to: "/app/accuse", label: "Accusations" },
-      { to: "/app/log", label: "Audit log" },
+      { to: "/app/cases", label: "Open the workbench" },
+      { to: "/app/graph", label: "Evidence graph" },
     ],
   },
   {
@@ -27,7 +23,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
       { to: "/admin/records", label: "Records" },
     ],
   },
-  { group: "Team", items: [{ to: "/app/users", label: "Users" }] },
+  { group: "Team", items: [{ to: "/admin/users", label: "Users" }] },
 ];
 
 const isActive = (path: string, n: NavItem) =>

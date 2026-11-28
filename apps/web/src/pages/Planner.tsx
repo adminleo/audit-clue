@@ -4,11 +4,13 @@ import { z } from "zod";
 import { ConfigResponse, PbcLogEntry, PLANNER_BATCH_LIMIT, PlannerNext, TxId } from "@audit-clue/contracts";
 import { api, useApi } from "../api.ts";
 import { Async } from "../Layout.tsx";
+import { useWbCtx } from "../wb/data.tsx";
 
 const Next = PlannerNext.nullable();
 const Received = z.array(z.string());
 
 export function Planner() {
+  const { refresh } = useWbCtx();
   const config = useApi("/api/config", ConfigResponse);
   const next = useApi("/api/planner/next", Next);
   const received = useApi("/api/planner/received", Received);
@@ -54,7 +56,7 @@ export function Planner() {
       config.reload();
       next.reload();
       received.reload();
-      window.dispatchEvent(new Event("audit:budget-changed"));
+      refresh();
     } catch (err) {
       setResult((err as Error).message);
     } finally {

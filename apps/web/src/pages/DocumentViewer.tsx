@@ -5,7 +5,6 @@ import { useApi } from "../api.ts";
 import { Async } from "../Layout.tsx";
 
 const DocumentResponse = z.object({ document: Document, evidence: z.array(EvidenceItem) });
-const ZipResponse = z.object({ zip_path: z.string(), evidence: z.array(EvidenceItem) });
 
 function EvidenceList({ evidence }: { evidence: EvidenceItem[] }) {
   if (!evidence.length) return <p className="muted">No evidence extracted from this record yet.</p>;
@@ -39,8 +38,8 @@ export function DocumentViewer() {
   return (
     <Async state={state}>
       {({ document, evidence }) => (
-        <div className="split">
-          <iframe className="viewer" title={document.filename} src={`/api/documents/${document.document_id}/raw`} />
+        <div className="grid gap-5 lg:grid-cols-2">
+          <iframe sandbox="" className="h-[70vh] w-full rounded-lg border border-line" title={document.filename} src={`/api/documents/${document.document_id}/raw`} />
           <div>
             <h1>{document.filename}</h1>
             <p>
@@ -51,24 +50,6 @@ export function DocumentViewer() {
                 </Link>
               ))}
             </p>
-            <EvidenceList evidence={evidence} />
-          </div>
-        </div>
-      )}
-    </Async>
-  );
-}
-
-export function ZipViewer() {
-  const zipPath = useParams()["*"] ?? "";
-  const state = useApi(`/api/zip/${zipPath}`, ZipResponse);
-  return (
-    <Async state={state}>
-      {({ evidence }) => (
-        <div className="split">
-          <iframe className="viewer" title={zipPath} src={`/api/zip/${zipPath}?raw=1`} />
-          <div>
-            <h1>{zipPath}</h1>
             <EvidenceList evidence={evidence} />
           </div>
         </div>

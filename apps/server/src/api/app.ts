@@ -32,6 +32,7 @@ import { validateDraft } from "../review/validate.ts";
 import { AuthError, createAuth } from "../auth/routes.ts";
 import { AuthStore } from "../auth/store.ts";
 import { llmRoutes } from "../llm/routes.ts";
+import { WbError, workbenchRoutes } from "../workbench/routes.ts";
 
 type Ctx = { cfg: Config; db: Db; pbc: PbcClient; store: Store; figures: FigureStore };
 
@@ -426,6 +427,9 @@ export function createServer(port: number) {
       return { ...ctx, docIds: documentIdsByTx(ctx.pbc) };
     }),
 
+    // Auditor workbench (workbench/): steps, cases, requests, report; decisions carry the session user.
+    ...workbenchRoutes(context, auth.requireUser),
+
     "/api/*": () => {
       throw new HttpError(404, "no such endpoint");
     },
@@ -458,7 +462,11 @@ export function createServer(port: number) {
 
     error(err) {
       const status =
-        err instanceof HttpError || err instanceof AuthError ? err.status : err instanceof z.ZodError ? 400 : 500;
+        err instanceof HttpError || err instanceof AuthError || err instanceof WbError
+          ? err.status
+          : err instanceof z.ZodError
+            ? 400
+            : 500;
       if (status === 500) console.error(err);
       // Internal errors stay in the server log; the client gets no stack or internals.
       const error = status === 500 ? "internal error" : err instanceof z.ZodError ? z.prettifyError(err) : err.message;
