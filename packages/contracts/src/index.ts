@@ -293,6 +293,7 @@ export const PbcRequestBody = z.object({
 });
 
 export const Role = z.enum(["admin", "auditor", "viewer"]);
+export const UserStatus = z.enum(["pending", "active", "rejected", "disabled"]);
 export const User = z.object({
   user_id: z.string(),
   email: z.string(),
@@ -303,8 +304,37 @@ export const User = z.object({
   active: z.boolean(),
   created_at: z.string(),
   created_by: z.string().nullable(),
+  /** Self-signups start as pending until an admin approves (with a role) or rejects them. */
+  status: UserStatus.default("active"),
+  organisation: z.string().nullable().default(null),
+  consent_at: z.string().nullable().default(null),
+  approved_by: z.string().nullable().default(null),
+  approved_at: z.string().nullable().default(null),
 });
 /** A started Vonage Verify request (login second factor or accusation step-up). */
+/** Public self-signup; the phone is verified (Vonage) before the account exists, then an admin approves it. */
+export const SignupRequest = z.object({
+  name: z.string().trim().min(2).max(120),
+  email: z.email(),
+  organisation: z.string().trim().min(2).max(160),
+  phone: z.string().regex(/^\+\d{7,15}$/),
+  method: z.enum(["password", "passkey"]),
+  /** Required when method = password. */
+  password: z.string().min(12).max(256).optional(),
+  /** Terms + privacy; must be true, the server records time and text version. */
+  consent: z.literal(true),
+});
+export const SignupResponse = z.object({
+  signup_id: z.string(),
+  phone_hint: z.string(),
+  channels: z.array(z.string()).default(["sms"]),
+  mock: z.boolean().default(false),
+});
+/** `phone_verified`: the passkey step is next; `submitted`: waiting for an admin. Same answer for a taken email. */
+export const SignupStatus = z.object({
+  status: z.enum(["pending", "phone_verified", "submitted", "rejected", "failed", "expired"]),
+});
+export const ApproveBody = z.object({ role: Role });
 export const LoginResponse = z.object({
   challenge_id: z.string(),
   phone_hint: z.string(),
@@ -540,6 +570,8 @@ export type AccusationDraft = z.infer<typeof AccusationDraft>;
 export type LlmCall = z.infer<typeof LlmCall>;
 export type ConfigResponse = z.infer<typeof ConfigResponse>;
 export type Role = z.infer<typeof Role>;
+export type UserStatus = z.infer<typeof UserStatus>;
+export type SignupResponse = z.infer<typeof SignupResponse>;
 export type User = z.infer<typeof User>;
 export type AuthEvent = z.infer<typeof AuthEvent>;
 export type LoginResponse = z.infer<typeof LoginResponse>;
