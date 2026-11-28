@@ -373,7 +373,12 @@ export function createServer(port: number) {
 
   return Bun.serve({
     port,
-    routes: { ...auth.routes, ...protect(workbench, auth.requireUser) },
+    routes: {
+      // Liveness only (Docker HEALTHCHECK): no data, no login.
+      "/api/health": () => Response.json({ ok: true }),
+      ...auth.routes,
+      ...protect(workbench, auth.requireUser),
+    },
 
     // Production: serve the built web app (apps/web/dist) with SPA fallback.
     async fetch(req) {
