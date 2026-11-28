@@ -1,115 +1,53 @@
 import type { ReactNode } from "react";
-import { NavLink, Outlet, useLocation } from "react-router";
-import { ConfigResponse } from "@audit-clue/contracts";
-import { type Loaded, useApi } from "./api.ts";
-import { Brand } from "./components/Brand.tsx";
-import { RequireSession, useSession } from "./session.tsx";
+import { Link, NavLink, Outlet, useLocation } from "react-router";
+import type { Loaded } from "./api.ts";
+import { RequireSession } from "./session.tsx";
+import { TopBar } from "./workspace/TopBar.tsx";
 
-type NavItem = { to: string; label: string; admin?: boolean; match?: string[]; exact?: boolean };
-
-const NAV: { group: string; items: NavItem[] }[] = [
-  {
-    group: "Workbench",
-    items: [
-      { to: "/app", label: "Leads", exact: true, match: ["/app/person", "/app/entry", "/app/doc", "/app/zip"] },
-      { to: "/app/graph", label: "Graph" },
-      { to: "/app/planner", label: "Requests" },
-      { to: "/app/accuse", label: "Accusations" },
-      { to: "/app/log", label: "Audit log" },
-    ],
-  },
-  {
-    group: "Data",
-    items: [
-      { to: "/admin", label: "Overview", exact: true },
-      { to: "/admin/figures", label: "Figures" },
-      { to: "/admin/records", label: "Records" },
-    ],
-  },
-  { group: "Team", items: [{ to: "/app/users", label: "Users", admin: true }] },
+const DATA_TABS = [
+  { to: "/admin", label: "Overview", end: true },
+  { to: "/admin/records", label: "Records" },
+  { to: "/admin/figures", label: "Figures" },
 ];
 
-const isActive = (path: string, n: NavItem) =>
-  (n.exact ? path === n.to : path.startsWith(n.to)) || (n.match ?? []).some((m) => path.startsWith(m));
-
+/** No sidebar: the top bar is the only global UI. The workspace fills the screen; other pages sit in a column. */
 function Shell() {
-  const { user, logout } = useSession();
   const { pathname } = useLocation();
-  const config = useApi("/api/config", ConfigResponse);
-  const c = config.data;
-  const final = c?.dataset === "final";
-  const initials = user.name
-    .split(" ")
-    .map((p) => p[0])
-    .filter(Boolean)
-    .slice(0, 2)
-    .join("");
+  const workspace = pathname === "/app" || pathname.startsWith("/app/person/") || pathname.startsWith("/app/guide");
+  const admin = pathname.startsWith("/admin");
 
   return (
-    <div className="flex min-h-full">
-      <aside className="sticky top-0 flex h-screen w-60 shrink-0 flex-col border-r border-line bg-panel px-3 py-5">
-        <div className="px-2">
-          <Brand to="/app" />
-        </div>
-        {c && (
-          <div
-            className={`mx-2 mt-6 rounded-lg border px-3 py-2.5 ${final ? "border-final/30 bg-final/5" : "border-line bg-bg"}`}
-          >
-            <p className={`text-[12px] font-semibold uppercase tracking-wide ${final ? "text-final" : "text-ink-2"}`}>
-              {c.dataset}
-            </p>
-            <p className="mt-0.5 text-[12px] text-muted">{c.dry_run ? "Dry run · nothing is sent" : "Live requests"}</p>
-            <div className="mt-2.5 h-1 overflow-hidden rounded-full bg-line">
-              <div
-                className="h-full rounded-full bg-ink"
-                style={{ width: `${c.budget.limit ? Math.min(100, (c.budget.used / c.budget.limit) * 100) : 0}%` }}
-              />
-            </div>
-            <p className="mt-1.5 text-[12px] text-muted">
-              <span className="num text-ink">{c.budget.used}</span> of <span className="num">{c.budget.limit}</span>{" "}
-              units
-            </p>
-          </div>
-        )}
-        <nav className="mt-6 flex flex-col gap-5">
-          {NAV.map(({ group, items }) => {
-            const shown = items.filter((n) => !n.admin || user.role === "admin");
-            if (!shown.length) return null;
-            return (
-              <div key={group} className="flex flex-col gap-0.5">
-                <p className="px-2.5 pb-1 text-[11px] font-medium text-faint">{group}</p>
-                {shown.map((n) => (
+    <div className="flex h-screen flex-col">
+      <TopBar />
+      {workspace ? (
+        <Outlet />
+      ) : (
+        <main className={`workbench ${admin ? "admin" : ""} min-w-0 flex-1 overflow-y-auto px-10 py-8 max-md:px-5`}>
+          <div className="mx-auto max-w-6xl">
+            {admin ? (
+              <nav className="mb-6 flex gap-1 border-b border-line" aria-label="Data">
+                {DATA_TABS.map((t) => (
                   <NavLink
-                    key={n.to}
-                    to={n.to}
-                    end={n.exact}
-                    className={`rounded-md px-2.5 py-1.5 text-[14px] transition ${isActive(pathname, n) ? "bg-bg font-medium text-ink" : "text-muted hover:bg-bg hover:text-ink"}`}
+                    key={t.to}
+                    to={t.to}
+                    end={t.end}
+                    className={({ isActive }) =>
+                      `-mb-px border-b-2 px-3 py-2 text-[14px] no-underline ${isActive ? "border-ink font-medium text-ink" : "border-transparent text-muted hover:text-ink"}`
+                    }
                   >
-                    {n.label}
+                    {t.label}
                   </NavLink>
                 ))}
-              </div>
-            );
-          })}
-        </nav>
-        <div className="mt-auto flex items-center gap-3 border-t border-line px-2 pt-4">
-          <span className="grid h-8 w-8 place-items-center rounded-full bg-ink text-[12px] font-semibold text-white">
-            {initials}
-          </span>
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-[13px] font-medium">{user.name}</p>
-            <p className="text-[12px] text-muted">{user.role}</p>
+              </nav>
+            ) : (
+              <Link to="/app" className="mb-4 inline-block text-[13px] text-muted">
+                ← Workspace
+              </Link>
+            )}
+            <Outlet />
           </div>
-          <button onClick={() => void logout()} className="text-[12px] text-muted hover:text-ink">
-            Log out
-          </button>
-        </div>
-      </aside>
-      <main className={`workbench ${pathname.startsWith("/admin") ? "admin" : ""} min-w-0 flex-1 px-10 py-8`}>
-        <div className="max-w-6xl">
-          <Outlet />
-        </div>
-      </main>
+        </main>
+      )}
     </div>
   );
 }

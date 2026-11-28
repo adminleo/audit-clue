@@ -13,9 +13,10 @@ import { Accusations } from "./pages/Accusations.tsx";
 import { DocumentViewer, ZipViewer } from "./pages/DocumentViewer.tsx";
 import { Entry } from "./pages/Entry.tsx";
 import { GraphExplorer } from "./pages/GraphExplorer.tsx";
-import { LeadBoard } from "./pages/LeadBoard.tsx";
 import { Log } from "./pages/Log.tsx";
 import { PersonCaseFile } from "./pages/PersonCaseFile.tsx";
+import { Workspace } from "./workspace/Workspace.tsx";
+import { LeadBoard } from "./pages/LeadBoard.tsx";
 import { Planner } from "./pages/Planner.tsx";
 import "./style.css";
 
@@ -26,9 +27,12 @@ createRoot(document.getElementById("root")!).render(
         <Route index element={<Landing />} />
         <Route path="login" element={<Login />} />
         <Route path="app" element={<Layout />}>
-          <Route index element={<LeadBoard />} />
+          <Route index element={<Workspace />} />
           <Route path="users" element={<Users />} />
-          <Route path="person/:personId" element={<PersonCaseFile />} />
+          <Route path="person/:personId" element={<Workspace />} />
+          <Route path="guide/:personId?" element={<Workspace />} />
+          <Route path="leads" element={<LeadBoard />} />
+          <Route path="case/:personId" element={<PersonCaseFile />} />
           <Route path="entry/:txId" element={<Entry />} />
           <Route path="doc/:documentId" element={<DocumentViewer />} />
           <Route path="zip/*" element={<ZipViewer />} />
