@@ -34,7 +34,8 @@ export async function proveDraft(
   const payload = SubmissionPayload.parse(input);
   const received = await receivedRefs(pbc);
   const cited = received.filter((r) => r.document_id && payload.document_ids.includes(r.document_id));
-  const { docs } = await readBundle(cited, { doclingUrl: Bun.env.DOCLING_URL || null });
+  // Cited documents are received PBC files: read only from the folder the client wrote them to.
+  const { docs } = await readBundle(cited, { doclingUrl: Bun.env.DOCLING_URL || null, roots: [pbc.docDir] });
   const built = buildEvidence(docs, {
     dataset: cfg.dataset,
     directory: await loadDirectory(db),

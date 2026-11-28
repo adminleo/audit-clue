@@ -3,6 +3,7 @@ import { type FormEvent, useCallback, useEffect, useId, useMemo, useRef, useStat
 import { Link } from "react-router";
 import { Graph, type GraphEdge, type GraphNode } from "@audit-clue/contracts";
 import { api, useApi } from "../api.ts";
+import { useDrawer } from "../wb/drawer.tsx";
 
 export const edgeKey = (e: GraphEdge) => [e.source, e.target, e.relation, e.document_id ?? e.zip_path ?? ""].join("|");
 export const relationText = (e: GraphEdge) => e.relation.replaceAll("_", " ");
@@ -16,31 +17,25 @@ export function mergeGraphs(a: Graph, b: Graph): Graph {
   return { nodes: [...nodes.values()], edges: [...edges.values()] };
 }
 
-/** Where an edge comes from: document quote, records file, ledger entries. Every link is clickable. */
+/** Where an edge comes from: document quote, records file, ledger entries. Each opens the evidence drawer. */
 export function EdgeSources({ edge }: { edge: GraphEdge }) {
+  const { open } = useDrawer();
+  const link = (sourceId: string, label: string) => (
+    <button type="button" onClick={() => open(sourceId)} className="num text-[13px] text-accent hover:underline">
+      {label}
+    </button>
+  );
   return (
     <ul className="m-0 mt-1 list-none space-y-1">
       {edge.document_id && (
         <li className="text-[13px]">
-          <Link to={`/app/doc/${encodeURIComponent(edge.document_id)}`} className="num">
-            {edge.document_id}
-          </Link>
+          {link(`doc:${edge.document_id}`, edge.document_id)}
           {edge.quote && <q className="ml-2 text-ink-2">{edge.quote}</q>}
         </li>
       )}
-      {edge.zip_path && (
-        <li>
-          <Link to={`/app/zip/${edge.zip_path}`} className="num text-[13px]">
-            records/{edge.zip_path}
-          </Link>
-        </li>
-      )}
+      {edge.zip_path && <li>{link(`zip:${edge.zip_path}`, `records/${edge.zip_path}`)}</li>}
       {edge.tx_ids?.map((t) => (
-        <li key={t}>
-          <Link to={`/app/entry/${t}`} className="num text-[13px]">
-            {t}
-          </Link>
-        </li>
+        <li key={t}>{link(`tx:${t}`, t)}</li>
       ))}
     </ul>
   );

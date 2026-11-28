@@ -1,0 +1,92 @@
+/** /api/wb/*: the auditor workbench (PAGES.md). Registered in api/app.ts behind the session guard. */
+import { WbDecisionBody, WbSendBody, WbUndoBody } from "@audit-clue/contracts";
+import type { Config } from "../config.ts";
+import type { Db } from "../db.ts";
+import type { PbcClient } from "../pbc/client.ts";
+import type { Store } from "../store.ts";
+import { Workbench, WbError } from "./engine.ts";
+
+type WbCtx = { cfg: Config; db: Db; pbc: PbcClient; store: Store };
+type Req = Request & { params: Record<string, string> };
+type Actor = { user_id: string; name: string };
+
+export { WbError };
+
+export function workbenchRoutes(context: (req: Request) => Promise<WbCtx>, requireUser: (req: Request) => Actor) {
+  const benches = new Map<string, Workbench>();
+  const bench = async (req: Request) => {
+    const ctx = await context(req);
+    let wb = benches.get(ctx.cfg.dataset);
+    if (!wb) benches.set(ctx.cfg.dataset, (wb = new Workbench(ctx.cfg, ctx.db, ctx.pbc, ctx.store)));
+    return wb;
+  };
+  const actor = (req: Request): Actor => {
+    const u = requireUser(req);
+    return { user_id: u.user_id, name: u.name };
+  };
+  const query = (req: Request, name: string) => new URL(req.url).searchParams.get(name) ?? "";
+  const required = (req: Request, name: string) => {
+    const v = query(req, name);
+    if (!v) throw new WbError(400, `missing ${name}`);
+    return v;
+  };
+  const json = (body: unknown) => Response.json(body);
+
+  return {
+    "/api/wb/progress": async (req: Req) => json(await (await bench(req)).progress()),
+    "/api/wb/search": async (req: Req) => json(await (await bench(req)).search(query(req, "q"))),
+    "/api/wb/source": async (req: Req) => json(await (await bench(req)).source(required(req, "id"))),
+
+    "/api/wb/intake": async (req: Req) => json(await (await bench(req)).intake()),
+    "/api/wb/intake/file": async (req: Req) => json(await (await bench(req)).intakeDoc(required(req, "id"))),
+
+    "/api/wb/rules": async (req: Req) => json(await (await bench(req)).rulebook()),
+    "/api/wb/people": async (req: Req) => json(await (await bench(req)).people(query(req, "q"))),
+    "/api/wb/people/:person_id": async (req: Req) => json(await (await bench(req)).person(req.params.person_id ?? "")),
+
+    "/api/wb/tests": async (req: Req) => json(await (await bench(req)).tests()),
+
+    "/api/wb/cases": async (req: Req) => json(await (await bench(req)).cases()),
+    "/api/wb/cases/:case_id": async (req: Req) => json(await (await bench(req)).caseFile(req.params.case_id ?? "")),
+
+    "/api/wb/requests": async (req: Req) => json(await (await bench(req)).requests()),
+    "/api/wb/requests/:suggestion_id/send": {
+      // Sending spends units: the body must carry the explicit confirmation the dialog collects.
+      POST: async (req: Req) => {
+        WbSendBody.parse(await req.json());
+        return json(await (await bench(req)).send(req.params.suggestion_id ?? "", actor(req)));
+      },
+    },
+    "/api/wb/requests/returned/:key": async (req: Req) => json(await (await bench(req)).returned(req.params.key ?? "")),
+
+    "/api/wb/report": async (req: Req) => json(await (await bench(req)).report()),
+    "/api/wb/report/workpaper.html": async (req: Req) =>
+      new Response(await (await bench(req)).workpaper(actor(req)), {
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Disposition": 'attachment; filename="workpaper.html"',
+        },
+      }),
+    "/api/wb/report/decisions.csv": async (req: Req) =>
+      new Response((await bench(req)).decisionLog(actor(req)), {
+        headers: {
+          "Content-Type": "text/csv; charset=utf-8",
+          "Content-Disposition": 'attachment; filename="decision-log.csv"',
+        },
+      }),
+
+    "/api/wb/decisions": {
+      GET: async (req: Req) => json((await bench(req)).decisions.all()),
+      POST: async (req: Req) => {
+        const body = WbDecisionBody.parse(await req.json());
+        return json(await (await bench(req)).decide(body, actor(req)));
+      },
+    },
+    "/api/wb/decisions/:decision_id/undo": {
+      POST: async (req: Req) => {
+        const { reason } = WbUndoBody.parse(await req.json().catch(() => ({})));
+        return json((await bench(req)).undo(req.params.decision_id ?? "", actor(req), reason));
+      },
+    },
+  };
+}

@@ -51,7 +51,7 @@ export async function loadPayments(db: Db, bundle: DocFacts[]): Promise<Map<stri
   return out;
 }
 
-/** Owners of the ledger entries named as "First payment" on payee setup records (payroll / expense memos). */
+/** Owners of the ledger entries named as "first payment" on payee setup records (payroll / expense memos). */
 export async function loadEntryOwners(db: Db, bundle: DocFacts[]): Promise<Map<string, EntryOwner>> {
   const out = new Map<string, EntryOwner>();
   const entries = [

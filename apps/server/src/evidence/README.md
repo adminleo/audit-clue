@@ -23,3 +23,29 @@ highlight. Tests use a recorded docling-serve response (`fixtures/docling-02-sup
 
 Node ids: person `p-00031` (or `name:<Full Name>` off the staff list), supplier `supplier-00004` (or `supplier:<Name>`),
 account `ACCT-…`, address `address:<as printed>`.
+
+## Docling: one path, fast (with #6 by Julius Stoerk)
+
+| Piece                         | What it does                                                                                                                                                                                                                                           |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `parse/docling.ts`            | official `docling-serve` via its **async API** (submit, long-poll 0.2 s; the sync route waits ≥ 5 s per file). `do_ocr` only for scans/images (text layer < 20 chars). Raw answers cached in `state/{dataset}/docling-cache/<sha256 + OCR flag>.json`. |
+| `index.ts` `readBundle`       | 8 files at once, results in input order.                                                                                                                                                                                                               |
+| `quote.ts` `verifyQuote` (#6) | every EvidenceItem quote must appear in the document text (whitespace/case normalised); otherwise confidence ≤ 0.3. Use it for any LLM-extracted quote too.                                                                                            |
+| `facts.ts` `ID.entry` (#6)    | ledger entry numbers (`GJ-YYYY-NNNNNNN`) named in a document become `<kind>.entry_ref` facts.                                                                                                                                                          |
+| `bench.ts` (#6 method)        | `bun run docling:bench <dir>`: seconds and text fidelity per PDF, with and without OCR.                                                                                                                                                                |
+
+Measured on the GPU (T4), 18 free Practice PDFs: median 0.61 s without OCR, 0.85 s with OCR, fidelity 97.5–100 %
+in both modes; whole set 8.4 s cold through `readBundle`, 0.1 s from the cache.
+
+**No GPU?** Run the same server on CPU, same API, no code change:
+
+```bash
+docker run --rm -p 5001:5001 ghcr.io/docling-project/docling-serve-cpu:latest
+# .env: DOCLING_URL=http://localhost:5001   (slower: ~4 s per PDF without OCR on a laptop, measured in #6)
+```
+
+Delete the cache folder after changing the request options (`do_ocr`, `to_formats`); mapping changes need no flush.
+
+## Offline CPU benchmark
+
+The standalone [CPU extraction benchmark](../../../../services/docling/README.md) reproduces the original measurements for tiered extraction. The workbench uses the byte-upload `docling-serve` integration described above.

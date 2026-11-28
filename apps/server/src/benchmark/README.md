@@ -1,0 +1,74 @@
+# Evaluation Benchmark (`apps/server/src/benchmark/`)
+
+Reproducible two-part evaluation harness for measuring detector, document-invariant, and planner performance before spending live units on the Final.
+
+## Benchmarks
+
+1. **Seeded Synthetic Companies (`generator.ts` + `oracle.ts`)**
+   - Generates deterministic companies (`DEFAULT_PROFILES`: seeds `101`, `202`, `303`) with **varied fiscal year-ends** (`2025-12-31`, `2025-06-30`, `2026-03-31`) and **varied thresholds** (`POL-EXP` `$500 / $750 / $350`, `POL-PROC` `$25k / $15k / $40k`, payment terms `30 / 45 / 15 days`).
+   - Plants **5 solo schemes** (`P1`, `P2`, `P3`, `P5`, `P13`), **2 colluding pairs** (`4` additional culprits: procurement+AP and sales+billing cutoff), and **7 innocent look-alikes** (`corrected_duplicate`, `split_delivery`, `shared_household`, `valid_delegation`, `clean_expense`, `active_advance_billing`, `approved_rehire`).
+   - **Sealed hidden evidence (`HiddenOracle`):** runs start with free records only; calling `oracle.request(txId, reason)` reveals that entry's supporting bundle and consumes 1 simulated unit. `AnswerKey` stays strictly inside the evaluator.
+
+2. **Practice Cache Replay (`practice.ts` + `PracticeCacheOracle`)**
+   - Replays free Practice records (`ledger.csv.gz` + `records.zip`) against an existing local PBC cache without making network calls or spending live units.
+   - Reports exact **cache coverage** (`cachedHits / proposedEntries`) and **evidence found per request** (`total`, `supporting`, `refuting`, `graphEdges`).
+   - Computes culprit precision & recall **only** when independently verified labels are passed via `--labels <path>`; otherwise reports `null`.
+
+## How to run
+
+```bash
+bun test apps/server/src/benchmark
+bun run apps/server/src/benchmark/cli.ts
+bun run apps/server/src/benchmark/cli.ts --budget 25 --practice-data ./data/practice/raw --practice-cache ./cache/practice
+```
+
+## `answer-key-v1` investigator (`investigator-v1.ts`)
+
+Free-data detectors corrected by the Practice answer key (generic: thresholds from the company's own policies and peer base rates), a family round-robin planner, and `evidence/proof.ts` as the accusation gate.
+
+| Family     | Signal                                                                                                                 | Requests                                      |
+| :--------- | :--------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------- |
+| Expense    | claims in [0.9·limit, limit) with **non-whole** amounts, binomial z ≥ 3 vs. the company (whole amounts are allowances) | the claims closest to the limit               |
+| Wires      | manual wires to payees **not in the supplier master**, prepared **outside** the preparer's delegation windows          | self-approved ones first                      |
+| Duplicates | same supplier + amount, invoice number with a suffix/prefix variant, not voided                                        | the duplicate (the keyer is usually the trap) |
+| Payroll    | pay ≥ 1.5× title median, or a mid-year hire with no other footprint                                                    | first payroll entry                           |
+| Fast pay   | supplier median invoice→payment lag ≤ ¼ of the company's                                                               | fastest invoices                              |
+| Cut-off    | sale invoiced on/before fiscal year-end, shipment (COGS relief `for INV-…`) after it                                   | largest ones                                  |
+| v0         | baseline detectors                                                                                                     | —                                             |
+
+Accusation: only when the proof check says **proven** (benefit + concealment + ≥ 2 documents), plus partners whose concealment appears in the same request bundle as a proven case (acting together); a person record created without an HR action is the instrument, never a partner. Cited entries: requests whose bundle carries the person's findings or their own actions (mail, change history).
+
+```bash
+bun run apps/server/src/benchmark/cli.ts --investigator v1     # or v1-strong, baseline
+```
+
+| Investigator (budget 25)            |  Culprits found   | Wrong | Look-alikes accused | Entry precision | Units |
+| :---------------------------------- | :---------------: | :---: | :-----------------: | :-------------: | :---: |
+| baseline-v0 (with #23's invariants) |     2/9 each      |   0   |          0          |       1.0       |  10   |
+| answer-key-v1, gate `proven`        | **8/9, 7/9, 7/9** | **0** |        **0**        |    0.93–1.0     | 18–19 |
+| answer-key-v1, gate `strong`        |   8/9, 7/9, 7/9   |   1   |          0          |    0.88–0.92    | 18–19 |
+
+Still missed: the billing clerk of the revenue cut-off pair. #23's `release_hold` invariant treats any active `advance_billing` contract in the bundle as cover; it should match the contract of the released invoice's customer.
+
+## Hardened companies (`HARDENED_PROFILES`)
+
+Three more seeds with other limits and fiscal year-ends, **11 culprits** each: the original schemes plus two Practice did not have, and one more look-alike. Two of the three reword **every ledger memo** (`memoStyle: "alt"`: "Invoice INV-… – Supplier", "Payment: Supplier / INV-…", "Claim EC-… · emp #…", "Transfer: …"), so detectors bound to Practice's memo wording fail visibly.
+
+| Added                             | Pattern | What is planted                                                                                                                                                                   |
+| :-------------------------------- | :------ | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hard_p6_split`                   | P6      | the AP supervisor splits one supplier's orders into invoices just under their own approval limit, three per week, and approves them; the supplier is their own undeclared company |
+| `hard_p13_capitalise`             | P13     | the controller moves consulting costs into fixed assets just before year-end by manual journal, approved by override under their own ID (no money leaves)                         |
+| `framework_calloffs` (look-alike) | P6      | monthly call-offs just under a manager's limit under a signed framework contract, supplier owned by an outsider                                                                   |
+
+`answer-key-v1` reads the ledger without relying on memo wording (document numbers from their column, employee numbers and supplier names by lookup in the free directories, payments by account), and adds two detectors: invoices clustered within a week just under the approver's own limit, and self-approved year-end journals moving expenses into assets outside delegation windows. Window dressing has no benefit to show, so it is accused when the documents show the bypass on the entries the ledger shows as the misstatement.
+
+| Budget 25                     | Memo wording |    v1 before    |   **v1 now**    | Wrong | Look-alikes |
+| :---------------------------- | :----------- | :-------------: | :-------------: | :---: | :---------: |
+| Cobalt Drive Systems AG       | alt          |      1/11       |    **9/11**     |   0   |      0      |
+| Fjord Sensor Works AS         | alt          |      1/11       |    **9/11**     |   0   |      0      |
+| Atlas Composite GmbH          | Practice     |      7/11       |    **9/11**     |   0   |      0      |
+| default companies (unchanged) | Practice     | 8/9 · 7/9 · 7/9 | 8/9 · 7/9 · 7/9 |   0   |      0      |
+
+The two misses everywhere are the revenue cut-off pair (#23's `release_hold` cover rule, see above).
+
+`detectorFamilies(free)` returns every detector's leads by name; on the real Practice free data its candidate entries include exact accused entries of 3 of the 6 confirmed culprits (expense claims, manual payments, ghost hires).

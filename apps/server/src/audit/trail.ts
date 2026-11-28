@@ -5,6 +5,7 @@
  */
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { confinedPath } from "../safe-path.ts";
 
 export type TrailRecord = {
   seq: number;
@@ -50,10 +51,11 @@ export function appendTrail(path: string, kind: string, payload: Record<string, 
 export type TrailProblem = { seq: number; problem: string };
 
 /**
- * Recomputes the chain and, for `document` records, re-hashes the stored file (`payload.path`, `payload.sha256`).
+ * Recomputes the chain and, for `document` records, re-hashes the stored file (`payload.path`, `payload.sha256`),
+ * reading only inside `docRoots`.
  * Returns every problem found; an empty list means the trail and the files are as recorded.
  */
-export function verifyTrail(path: string): { records: number; problems: TrailProblem[] } {
+export function verifyTrail(path: string, docRoots: readonly string[]): { records: number; problems: TrailProblem[] } {
   const records = readTrail(path);
   const problems: TrailProblem[] = [];
   let prev = GENESIS;
@@ -65,7 +67,15 @@ export function verifyTrail(path: string): { records: number; problems: TrailPro
     if (hashOf(body) !== hash) problems.push({ seq: r.seq, problem: "record was edited after it was written" });
     prev = hash;
     if (r.kind === "document") {
-      const file = typeof r.payload.path === "string" ? r.payload.path : "";
+      const recorded = typeof r.payload.path === "string" ? r.payload.path : "";
+      // The trail is data: a recorded path is only followed inside the document folders.
+      let file: string;
+      try {
+        file = confinedPath(docRoots, recorded);
+      } catch {
+        problems.push({ seq: r.seq, problem: `path outside the document folders: ${recorded}` });
+        return;
+      }
       if (!existsSync(file)) problems.push({ seq: r.seq, problem: `file missing: ${file}` });
       else if (sha256(new Uint8Array(readFileSync(file))) !== r.payload.sha256)
         problems.push({ seq: r.seq, problem: `file changed since download: ${file}` });
