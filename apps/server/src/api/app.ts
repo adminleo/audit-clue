@@ -26,6 +26,7 @@ import { nextRequest } from "../planner/index.ts";
 import { Store } from "../store.ts";
 import { AuthError, createAuth } from "../auth/routes.ts";
 import { AuthStore } from "../auth/store.ts";
+import { llmRoutes } from "../llm/routes.ts";
 
 type Ctx = { cfg: Config; db: Db; pbc: PbcClient; store: Store; figures: FigureStore };
 
@@ -351,6 +352,12 @@ export function createServer(port: number) {
         headers: { ...FIGURE_HEADERS, "Content-Type": "image/png" },
       });
     },
+
+    // Gemini layer (llm/): read-only, 503 without GEMINI_API_KEY.
+    ...llmRoutes(async (req) => {
+      const ctx = await context(req);
+      return { ...ctx, docIds: documentIdsByTx(ctx.pbc) };
+    }),
 
     "/api/*": () => {
       throw new HttpError(404, "no such endpoint");
