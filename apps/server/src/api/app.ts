@@ -17,6 +17,7 @@ import { accounts, monthly, overview, people, records } from "../admin/index.ts"
 import { type Config, loadConfig, ROOT } from "../config.ts";
 import { type Db, openDb } from "../db.ts";
 import { withSecurityHeaders } from "./headers.ts";
+import { previewHealth } from "./preview-health.ts";
 import { EspressoClient } from "../espresso/client.ts";
 import { FigureStore } from "../espresso/figures.ts";
 import { PRESETS } from "../espresso/presets.ts";
@@ -29,6 +30,8 @@ import { Store } from "../store.ts";
 import { AuthError, createAuth } from "../auth/routes.ts";
 import { AuthStore } from "../auth/store.ts";
 import { llmRoutes } from "../llm/routes.ts";
+import { loadLlmConfig } from "../llm/model.ts";
+import type { PreviewRuntime } from "../preview/runtime.ts";
 import { WbError, workbenchRoutes } from "../workbench/routes.ts";
 
 type Ctx = { cfg: Config; db: Db; pbc: PbcClient; store: Store; figures: FigureStore };
@@ -42,13 +45,7 @@ class HttpError extends Error {
   }
 }
 
-const contexts = new Map<string, Promise<Ctx>>();
-
-// One Espresso client for every dataset: its rate limit belongs to the key, not the dataset.
-const espressoCfg = loadConfig().espresso;
-const espresso = new EspressoClient(espressoCfg.apiKey, espressoCfg.baseUrl);
 const ESPRESSO_STATUS_TTL_MS = 60_000;
-let espressoStatus: { at: number; status: EspressoStatus } | null = null;
 
 /** Figure SVGs come from a third party: serve them inert (no scripts, no outside loads). */
 const FIGURE_HEADERS = {
@@ -57,20 +54,28 @@ const FIGURE_HEADERS = {
 };
 
 /** One chDB session, PBC client and store per dataset; ingests the free data on first use. */
-function context(req: Request): Promise<Ctx> {
-  const cfg = loadConfig(new URL(req.url).searchParams.get("dataset") ?? undefined);
-  let ctx = contexts.get(cfg.dataset);
-  if (!ctx) {
-    ctx = (async () => {
-      const db = await openDb(cfg);
-      await ingest(cfg, db);
-      await ensureGraph(db, cfg.dataset);
-      return { cfg, db, pbc: new PbcClient(cfg), store: new Store(cfg), figures: new FigureStore(cfg, espresso) };
-    })();
-    ctx.catch(() => contexts.delete(cfg.dataset));
-    contexts.set(cfg.dataset, ctx);
-  }
-  return ctx;
+function makeContext(espresso: EspressoClient, preview?: PreviewRuntime) {
+  const contexts = new Map<string, Promise<Ctx>>();
+  return (req: Request): Promise<Ctx> => {
+    const dataset = new URL(req.url).searchParams.get("dataset") ?? undefined;
+    if (preview && dataset !== undefined && dataset !== preview.cfg.dataset)
+      throw new HttpError(404, "only the synthetic dataset is available");
+    const cfg = preview?.cfg ?? loadConfig(dataset);
+    let ctx = contexts.get(cfg.dataset);
+    if (!ctx) {
+      ctx = (async () => {
+        const db = preview?.db ?? (await openDb(cfg));
+        if (!preview) {
+          await ingest(cfg, db);
+          await ensureGraph(db, cfg.dataset);
+        }
+        return { cfg, db, pbc: new PbcClient(cfg), store: new Store(cfg), figures: new FigureStore(cfg, espresso) };
+      })();
+      ctx.catch(() => contexts.delete(cfg.dataset));
+      contexts.set(cfg.dataset, ctx);
+    }
+    return ctx;
+  };
 }
 
 /** Received PBC documents with the transaction IDs whose requests returned them. */
@@ -102,7 +107,7 @@ export function safeJoin(dir: string, relative: string): string {
 const WEB_DIST = join(ROOT, "apps", "web", "dist");
 
 type Handler = (req: Request & { params: Record<string, string> }) => Response | Promise<Response>;
-type RouteValue = Handler | Partial<Record<"GET" | "POST" | "PATCH" | "DELETE", Handler>>;
+export type RouteValue = Handler | Partial<Record<"GET" | "POST" | "PATCH" | "DELETE", Handler>>;
 
 function param(req: { params: Record<string, string> }, name: string): string {
   const v = req.params[name];
@@ -111,7 +116,7 @@ function param(req: { params: Record<string, string> }, name: string): string {
 }
 
 /** Wraps every route so it needs a logged-in user (the `/api/*` 404 fallback included). */
-function protect<T extends Record<string, RouteValue>>(routes: T, requireUser: (req: Request) => unknown): T {
+function protect(routes: Record<string, RouteValue>, requireUser: (req: Request) => unknown) {
   return mapHandlers(routes, (h) => (req) => {
     requireUser(req);
     return h(req);
@@ -119,7 +124,7 @@ function protect<T extends Record<string, RouteValue>>(routes: T, requireUser: (
 }
 
 /** Applies `wrap` to every handler of a route map, plain or per method. */
-function mapHandlers<T extends object>(routes: T, wrap: (h: Handler) => Handler): T {
+function mapHandlers(routes: object, wrap: (h: Handler) => Handler): Record<string, RouteValue> {
   return Object.fromEntries(
     Object.entries(routes as Record<string, RouteValue>).map(([path, v]) => [
       path,
@@ -127,7 +132,7 @@ function mapHandlers<T extends object>(routes: T, wrap: (h: Handler) => Handler)
         ? wrap(v)
         : Object.fromEntries(Object.entries(v).map(([m, h]) => [m, wrap(h as Handler)])),
     ]),
-  ) as T;
+  );
 }
 
 /** Every route answer gets the security headers (errors get them in `error`). */
@@ -136,10 +141,17 @@ const secured =
   async (req) =>
     withSecurityHeaders(await h(req));
 
-export function createServer(port: number) {
-  const auth = createAuth(new AuthStore(join(ROOT, "state")), Bun.env, {
-    draftExists: async (req, draftId) => (await context(req)).store.drafts().some((d) => d.draft_id === draftId),
-  });
+export function createServer(port: number, options: { preview?: PreviewRuntime; hostname?: string } = {}) {
+  const preview = options.preview;
+  const espressoCfg = (preview?.cfg ?? loadConfig()).espresso;
+  const espresso = new EspressoClient(espressoCfg.apiKey, espressoCfg.baseUrl);
+  let espressoStatus: { at: number; status: EspressoStatus } | null = null;
+  const context = makeContext(espresso, preview);
+  const auth =
+    preview?.auth ??
+    createAuth(new AuthStore(join(ROOT, "state")), Bun.env, {
+      draftExists: async (req, draftId) => (await context(req)).store.drafts().some((d) => d.draft_id === draftId),
+    });
   const workbench: Record<string, RouteValue> = {
     "/api/config": async (req) => {
       const { cfg, pbc } = await context(req);
@@ -373,10 +385,13 @@ export function createServer(port: number) {
     }),
 
     // Gemini layer (llm/): read-only, 503 without GEMINI_API_KEY.
-    ...llmRoutes(async (req) => {
-      const ctx = await context(req);
-      return { ...ctx, docIds: documentIdsByTx(ctx.pbc) };
-    }),
+    ...llmRoutes(
+      async (req) => {
+        const ctx = await context(req);
+        return { ...ctx, docIds: documentIdsByTx(ctx.pbc) };
+      },
+      { llm: loadLlmConfig(preview ? {} : Bun.env) },
+    ),
 
     // Auditor workbench (workbench/): steps, cases, requests, report; decisions carry the session user.
     ...workbenchRoutes(context, auth.requireUser),
@@ -388,12 +403,13 @@ export function createServer(port: number) {
 
   return Bun.serve({
     port,
+    hostname: options.hostname,
     routes: mapHandlers(
       {
         // Liveness only (Docker HEALTHCHECK): no data, no login.
-        "/api/health": () => Response.json({ ok: true }),
+        "/api/health": () => Response.json(previewHealth(Boolean(options.preview), Bun.env)),
         ...auth.routes,
-        ...protect(workbench, auth.requireUser),
+        ...protect(preview ? preview.readRoutes(workbench) : workbench, auth.requireUser),
       },
       secured,
     ),

@@ -1,4 +1,4 @@
-import { StrictMode } from "react";
+import { type PropsWithChildren, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router";
 import { AdminDashboard } from "./admin/AdminDashboard.tsx";
@@ -6,6 +6,7 @@ import { AdminRecords } from "./admin/AdminRecords.tsx";
 import { FigureDetail } from "./admin/FigureDetail.tsx";
 import { FiguresPage } from "./admin/FiguresPage.tsx";
 import { Layout } from "./Layout.tsx";
+import { PreviewProvider } from "./components/PreviewRevision.tsx";
 import { GraphExplorer } from "./pages/GraphExplorer.tsx";
 import { Landing } from "./pages/Landing.tsx";
 import { Legal } from "./pages/Legal.tsx";
@@ -14,6 +15,7 @@ import { Signup } from "./pages/Signup.tsx";
 import { Users } from "./pages/Users.tsx";
 import { AccusationScreen } from "./wb/AccusationsScreen.tsx";
 import { CasesScreen } from "./wb/CasesScreen.tsx";
+import { ChatScreen } from "./wb/ChatScreen.tsx";
 import { IntakeScreen } from "./wb/IntakeScreen.tsx";
 import { ReportScreen } from "./wb/ReportScreen.tsx";
 import { RequestsScreen } from "./wb/RequestsScreen.tsx";
@@ -27,8 +29,16 @@ const Page = ({ children }: { children: React.ReactNode }) => (
   <div className="workbench mx-auto w-full max-w-6xl px-8 py-8">{children}</div>
 );
 
+function AppRoot({ children }: PropsWithChildren) {
+  return (
+    <StrictMode>
+      <PreviewProvider>{children}</PreviewProvider>
+    </StrictMode>
+  );
+}
+
 createRoot(document.getElementById("root")!).render(
-  <StrictMode>
+  <AppRoot>
     <BrowserRouter>
       <Routes>
         <Route index element={<Landing />} />
@@ -41,6 +51,7 @@ createRoot(document.getElementById("root")!).render(
           <Route path="rules/*" element={<RulesScreen />} />
           <Route path="tests" element={<TestsScreen />} />
           <Route path="cases/:caseId?" element={<CasesScreen />} />
+          <Route path="chat" element={<ChatScreen />} />
           <Route path="requests" element={<RequestsScreen />} />
           <Route path="requests/sent/:key" element={<RequestsScreen />} />
           <Route path="report" element={<ReportScreen />} />
@@ -72,5 +83,5 @@ createRoot(document.getElementById("root")!).render(
         </Route>
       </Routes>
     </BrowserRouter>
-  </StrictMode>,
+  </AppRoot>,
 );

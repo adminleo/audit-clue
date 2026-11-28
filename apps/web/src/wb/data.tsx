@@ -2,7 +2,16 @@
  * Workbench data: every screen reads /api/wb/* through `useWb`, and every auditor action goes through `useDecide`,
  * which logs the decision with its reason, refreshes all screens, and offers an Undo for a few seconds.
  */
-import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { z } from "zod";
 import { WbDecision, type WbDecisionBody } from "@audit-clue/contracts";
 import { api } from "../api.ts";
@@ -44,6 +53,24 @@ export function useWbCtx() {
   return c;
 }
 
+// ---- loading indicator: how many workbench reads are in flight ---------------------------------------
+let inFlight = 0;
+const listeners = new Set<() => void>();
+const bump = (d: number) => {
+  inFlight += d;
+  for (const l of listeners) l();
+};
+/** True while any workbench read is on its way (drives the loading bar under the header). */
+export function useLoading(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    () => inFlight > 0,
+  );
+}
+
 export type Loaded<T> = { data?: T; error?: string; loading: boolean; reload: () => void };
 
 /** GET a workbench resource; refetches whenever any decision is made. Keeps old data while reloading. */
@@ -54,10 +81,13 @@ export function useWb<T extends z.ZodType>(path: string | null, schema: T): Load
   useEffect(() => {
     if (!path) return;
     let live = true;
-    api(path, schema).then(
-      (data) => live && setState({ data, key: path }),
-      (err: Error) => live && setState({ error: err.message, key: path }),
-    );
+    bump(1);
+    api(path, schema)
+      .then(
+        (data) => live && setState({ data, key: path }),
+        (err: Error) => live && setState({ error: err.message, key: path }),
+      )
+      .finally(() => bump(-1));
     return () => {
       live = false;
     };

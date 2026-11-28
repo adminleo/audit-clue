@@ -1,6 +1,6 @@
 /** File paths built from values we do not control (IDs and names from the Audit Clue API) stay inside their folder. */
 import { realpathSync } from "node:fs";
-import { basename, resolve, sep } from "node:path";
+import { basename, relative, resolve, sep } from "node:path";
 
 /** IDs used as file names: letters, digits, dot, dash, underscore; no leading dot, no separators. */
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -47,4 +47,16 @@ export function assertInside(roots: readonly string[], path: string): string {
   });
   if (!ok) throw new UnsafePathError("path outside the allowed folders");
   return path;
+}
+
+/**
+ * The path to read for `path`, rebuilt from the allowed folder it lies in: `inside(root, relative part)` after the
+ * `assertInside` check, so the read never uses the incoming string itself.
+ */
+export function confinedPath(roots: readonly string[], path: string): string {
+  assertInside(roots, path);
+  const lexical = resolve(path);
+  const root = roots.map((r) => resolve(r)).find((r) => lexical === r || lexical.startsWith(r + sep));
+  if (!root) throw new UnsafePathError("path outside the allowed folders");
+  return inside(root, relative(root, lexical));
 }

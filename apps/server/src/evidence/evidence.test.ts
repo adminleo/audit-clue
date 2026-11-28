@@ -8,7 +8,9 @@ import type { Db } from "../db.ts";
 import { PbcClient } from "../pbc/client.ts";
 import { buildEvidence, type InvoicePayment, normAddr, normName } from "./build.ts";
 import { readBundle, readReceived } from "./index.ts";
+import { readFacts } from "./facts.ts";
 import { parseFile } from "./parse/index.ts";
+import { verifyQuote } from "./quote.ts";
 import type { DocRef } from "./types.ts";
 
 const FIXTURES = join(import.meta.dir, "fixtures", "field-guide");
@@ -27,8 +29,17 @@ const fixtureRefs = (): DocRef[] =>
       lead_id: "L-1",
     }));
 
+/** A fake docling-serve with the async API: submit → poll (done at once) → result from `answer`. */
+const doclingServe = (answer: () => Response | Promise<Response>, calls: string[] = []) =>
+  (async (url: string) => {
+    calls.push(url);
+    if (url.endsWith("/v1/convert/file/async")) return Response.json({ task_id: "t1", task_status: "pending" });
+    if (url.includes("/v1/status/poll/")) return Response.json({ task_id: "t1", task_status: "success" });
+    return answer();
+  }) as unknown as typeof fetch;
+
 async function fieldGuide(payments?: Map<string, InvoicePayment>) {
-  const { docs, skipped } = await readBundle(fixtureRefs());
+  const { docs, skipped } = await readBundle(fixtureRefs(), { roots: [FIXTURES] });
   return {
     docs,
     skipped,
@@ -116,29 +127,34 @@ test("name normalisation keeps first name and surname exact", () => {
 test("docling is optional: used when configured, text layer as fallback, images need a reader", async () => {
   const pdf = new Uint8Array(readFileSync(join(FIXTURES, "02-supplier-invoice.pdf")));
   const calls: string[] = [];
-  const docling = (async (url: string) => {
-    calls.push(url);
-    return Response.json({
-      document: {
-        md_content: "",
-        json_content: {
-          texts: [
-            { text: "Invoice", label: "title", prov: [{ page_no: 1, bbox: { l: 10, t: 10, r: 60, b: 20 } }] },
-            {
-              text: "Remittance account: ACCT-111122223333",
-              prov: [{ page_no: 1, bbox: { l: 10, t: 30, r: 200, b: 40 } }],
-            },
-          ],
-          tables: [],
+  const docling = doclingServe(
+    () =>
+      Response.json({
+        document: {
+          md_content: "",
+          json_content: {
+            texts: [
+              { text: "Invoice", label: "title", prov: [{ page_no: 1, bbox: { l: 10, t: 10, r: 60, b: 20 } }] },
+              {
+                text: "Remittance account: ACCT-111122223333",
+                prov: [{ page_no: 1, bbox: { l: 10, t: 30, r: 200, b: 40 } }],
+              },
+            ],
+            tables: [],
+          },
         },
-      },
-    });
-  }) as unknown as typeof fetch;
+      }),
+    calls,
+  );
   const viaDocling = await parseFile(pdf, "inv.pdf", "application/pdf", {
     doclingUrl: "http://docling:5001",
     http: docling,
   });
-  expect(calls).toEqual(["http://docling:5001/v1/convert/file"]);
+  expect(calls).toEqual([
+    "http://docling:5001/v1/convert/file/async",
+    "http://docling:5001/v1/status/poll/t1?wait=0.2",
+    "http://docling:5001/v1/result/t1",
+  ]);
   expect(viaDocling?.fields).toContainEqual({ label: "Remittance account", value: "ACCT-111122223333", page: 1 });
   expect(viaDocling?.fields.find((f) => f.label === "PAYMENT TERMS")?.value).toBe("30 days");
 
@@ -154,10 +170,9 @@ test("docling is optional: used when configured, text layer as fallback, images 
 
 test("docling layout (recorded docling-serve response): quotes located on the page, no duplicate fields", async () => {
   const recorded = readFileSync(join(import.meta.dir, "fixtures", "docling-02-supplier-invoice.json"), "utf8");
-  const http = (async () =>
-    new Response(recorded, { headers: { "Content-Type": "application/json" } })) as unknown as typeof fetch;
+  const http = doclingServe(() => new Response(recorded, { headers: { "Content-Type": "application/json" } }));
   const ref = fixtureRefs().find((r) => r.filename.endsWith(".pdf"))!;
-  const { docs } = await readBundle([ref], { doclingUrl: "http://docling:5001", http });
+  const { docs } = await readBundle([ref], { doclingUrl: "http://docling:5001", http, roots: [FIXTURES] });
   expect(docs[0]!.kind).toBe("invoice");
   const res = buildEvidence(docs, { dataset: "practice", directory: { persons: [], suppliers: [] } });
   const fields = res.evidence.map((e) => e.field);
@@ -229,7 +244,7 @@ async function runSyntheticBundle(
       lead_id: "L-INV",
     };
   });
-  const { docs, skipped } = await readBundle(refs, { doclingUrl: null });
+  const { docs, skipped } = await readBundle(refs, { doclingUrl: null, roots: [dir] });
   expect(skipped).toHaveLength(0);
   const res = buildEvidence(docs, { dataset: "practice", directory });
   for (const item of res.evidence) {
@@ -411,7 +426,7 @@ test("invariant 2: workflow overrides catch forged approval, bank redirect, and 
 
   const bankChg = evidence.find((e) => e.field === "change_history.bank_change")!;
   expect(bankChg).toMatchObject({ stance: "supports", person_id: "p-00812", extracted_value: "ACCT-555566667777" });
-  expect(has(edges, "p-00812", "changed", "ACCT-555566667777")?.stance).toBe("supports");
+  expect(has(edges, "p-00812", "changed_bank", "ACCT-555566667777")?.stance).toBe("supports");
 
   const expiredRel = evidence.find((e) => e.field === "change_history.release_hold")!;
   expect(expiredRel.stance).toBe("supports");
@@ -442,6 +457,56 @@ test("invariant 2: workflow overrides catch forged approval, bank redirect, and 
     },
   ]);
   expect(activeRes.evidence.find((e) => e.field === "change_history.release_hold")?.stance).toBe("refutes");
+});
+
+test("release_hold: only the released invoice's own customer's contract can cover it", async () => {
+  const contract = (customer: string, ref: string, start: string, end: string) =>
+    `<!doctype html><html><head><title>Customer contract file ${customer}</title></head><body>
+      <table><tr><th>Party ID</th><td>${customer}</td></tr></table>
+      <table><thead><tr><th>Reference</th><th>Contract type</th><th>Signed on</th><th>Term start</th><th>Term end</th><th>Contract value</th></tr></thead>
+      <tbody><tr><td>${ref}</td><td>advance_billing</td><td>${start}</td><td>${start}</td><td>${end}</td><td>100,000.00</td></tr></tbody></table>
+      </body></html>`;
+  const release = (tx: string, customer: string) => ({
+    id: `D-CH-${tx}`,
+    filename: `entry_change_history-${tx}.csv`,
+    content: [
+      "Record,Change history about a ledger entry",
+      'Source,"Example Corp"',
+      `Journal entry,${tx}`,
+      `Records,"${tx}, ${customer}"`,
+      "",
+      "Changed at,Changed by,Record,Record type,Field,Old value,New value",
+      `2025-12-29 09:23,Pat K. Reed (p-00813),${tx},sales,release_hold,awaiting shipment,released`,
+    ].join("\n"),
+  });
+  // Customer A's own contract expired; customer B's active contract sits in the same bundle.
+  const res = await runSyntheticBundle([
+    release("GJ-2025-0001005", "customer-000820"),
+    {
+      id: "D-CT-A",
+      filename: "contract_file-customer-000820.html",
+      content: contract("customer-000820", "CT-1", "2024-01-01", "2025-06-30"),
+    },
+    {
+      id: "D-CT-B",
+      filename: "contract_file-customer-000821.html",
+      content: contract("customer-000821", "CT-2", "2025-01-01", "2026-12-31"),
+    },
+  ]);
+  const rel = res.evidence.find((e) => e.field === "change_history.release_hold")!;
+  expect(rel.stance).toBe("supports");
+  expect(rel.compared_to?.value).toContain("expired");
+
+  // The same release with its own customer's active contract stays covered.
+  const covered = await runSyntheticBundle([
+    release("GJ-2025-0001006", "customer-000821"),
+    {
+      id: "D-CT-B2",
+      filename: "contract_file-customer-000821.html",
+      content: contract("customer-000821", "CT-2", "2025-01-01", "2026-12-31"),
+    },
+  ]);
+  expect(covered.evidence.find((e) => e.field === "change_history.release_hold")?.stance).toBe("refutes");
 });
 
 test("invariant 3: expense claim vs. receipt flags partial overclaim without refuting, and refutes exact clean claim", async () => {
@@ -502,7 +567,7 @@ test("invariant 3: expense claim vs. receipt flags partial overclaim without ref
         <table><tr><td>Receipt No.</td><td>R1003</td></tr><tr><td>Total</td><td>USD 64.20</td></tr></table></body></html>`,
     },
   ]);
-  expect(clean.evidence.find((e) => e.field === "claim_form.amount")?.stance).toBe("refutes");
+  expect(clean.evidence.find((e) => e.field === "claim_form.claimed")?.stance).toBe("refutes");
 });
 
 test("invariant 4: payroll ghost-hire flags record created with no HR action and clears approved HR action", async () => {
@@ -556,4 +621,115 @@ test("invariant 4: payroll ghost-hire flags record created with no HR action and
   ]);
   expect(legit.evidence.find((e) => e.field === "change_history.hr_action")?.stance).toBe("refutes");
   expect(legit.evidence.some((e) => e.stance === "supports")).toBe(false);
+});
+
+test("bundle is read in parallel: docling calls overlap, results keep the input order", async () => {
+  const pdf = join(FIXTURES, "02-supplier-invoice.pdf");
+  const refs: DocRef[] = Array.from({ length: 6 }, (_, i) => ({
+    ...fixtureRefs()[1]!,
+    filename: `inv-${i}.pdf`,
+    zip_path: `inv-${i}.pdf`,
+    local_path: pdf,
+  }));
+  let open = 0;
+  let peak = 0;
+  const slow = doclingServe(async () => {
+    peak = Math.max(peak, ++open);
+    await Bun.sleep(20);
+    open--;
+    return Response.json({ document: { md_content: "", json_content: { texts: [], tables: [] } } });
+  });
+  const { docs } = await readBundle(refs, {
+    doclingUrl: "http://docling:5001",
+    http: slow,
+    concurrency: 3,
+    roots: [FIXTURES],
+  });
+  expect(peak).toBe(3);
+  expect(docs.map((d) => d.ref.zip_path)).toEqual(refs.map((r) => r.zip_path));
+});
+
+test("docling answers are cached by file hash: the same file is converted once", async () => {
+  const pdf = new Uint8Array(readFileSync(join(FIXTURES, "02-supplier-invoice.pdf")));
+  const cacheDir = join(mkdtempSync(join(tmpdir(), "docling-cache-")), "cache");
+  let calls = 0;
+  const docling = doclingServe(() => {
+    calls++;
+    return Response.json({
+      document: {
+        md_content: "",
+        json_content: {
+          texts: [
+            { text: "Remittance account: ACCT-111122223333", prov: [{ page_no: 1, bbox: { l: 1, t: 1, r: 9, b: 9 } }] },
+          ],
+          tables: [],
+        },
+      },
+    });
+  });
+  const opts = { doclingUrl: "http://docling:5001", http: docling, doclingCacheDir: cacheDir };
+  const first = await parseFile(pdf, "a.pdf", "application/pdf", opts);
+  const second = await parseFile(pdf, "renamed.pdf", "application/pdf", opts);
+  expect(calls).toBe(1);
+  expect(readdirSync(cacheDir)).toHaveLength(1);
+  expect(second?.fields).toEqual(first!.fields);
+  expect(second?.fields).toContainEqual({ label: "Remittance account", value: "ACCT-111122223333", page: 1 });
+});
+
+test("text-native PDFs skip OCR, images get it; servers without the async API get the sync call", async () => {
+  const pdf = new Uint8Array(readFileSync(join(FIXTURES, "02-supplier-invoice.pdf")));
+  const sent: { url: string; ocr: unknown }[] = [];
+  const syncOnly = (async (url: string, init?: RequestInit) => {
+    sent.push({ url, ocr: init?.body instanceof FormData ? init.body.get("do_ocr") : null });
+    if (url.endsWith("/async")) return new Response("not found", { status: 404 });
+    return Response.json({ document: { md_content: "", json_content: { texts: [], tables: [] } } });
+  }) as unknown as typeof fetch;
+  const opts = { doclingUrl: "http://docling:5001", http: syncOnly };
+  expect((await parseFile(pdf, "inv.pdf", "application/pdf", opts))?.format).toBe("docling");
+  await parseFile(new Uint8Array([0xff, 0xd8]), "scan.jpg", "image/jpeg", opts);
+  expect(sent).toEqual([
+    { url: "http://docling:5001/v1/convert/file/async", ocr: "false" },
+    { url: "http://docling:5001/v1/convert/file", ocr: "false" },
+    { url: "http://docling:5001/v1/convert/file/async", ocr: "true" },
+    { url: "http://docling:5001/v1/convert/file", ocr: "true" },
+  ]);
+});
+
+test("quote gate (#6): verbatim across line breaks keeps confidence, anything else is capped at 0.3", () => {
+  const docText = "Payment terms:\n   30 days   |   Total due USD 2,524.28";
+  expect(verifyQuote("Payment terms: 30 days", docText, 0.95)).toEqual({ verified: true, confidence: 0.95 });
+  expect(verifyQuote("Payment terms: 60 days", docText, 0.95)).toEqual({ verified: false, confidence: 0.3 });
+  expect(verifyQuote("", docText, 1).verified).toBe(false);
+});
+
+test("a document naming ledger entries links to them; every rule quote passes the gate", async () => {
+  const csv = [
+    "Record,Change history about a ledger entry",
+    'Source,"Exemplar Manufacturing, Inc."',
+    "Journal entry,GJ-2025-0008743",
+    "",
+    "Changed at,Changed by,Record,Field,Old value,New value",
+    "2025-02-13 09:00,Zara K. Pemwood (p-00031),supplier-00004,bank,ACCT-111111,ACCT-222222",
+  ].join("\n");
+  const parsed = await parseFile(new TextEncoder().encode(csv), "history.csv", "text/csv");
+  const ref = { ...fixtureRefs()[0]!, filename: "history.csv", zip_path: "history.csv" };
+  const facts = readFacts(parsed!, ref);
+  expect(facts.facts.filter((f) => f.field.endsWith(".entry_ref")).map((f) => f.value)).toEqual(["GJ-2025-0008743"]);
+
+  const { docs } = await readBundle(fixtureRefs(), { roots: [FIXTURES] });
+  const res = buildEvidence(docs, { dataset: "practice", directory: { persons: [], suppliers: [] } });
+  // Rule quotes are cut from the document text, so the gate must not cap any of them.
+  expect(res.evidence.length).toBeGreaterThan(30);
+  expect(res.evidence.filter((e) => e.confidence <= 0.3)).toEqual([]);
+});
+
+test("the parallel reader keeps the path guard: files outside the allowed folders are refused", async () => {
+  const ref = fixtureRefs()[0]!;
+  const refused = await readBundle([ref], { roots: [mkdtempSync(join(tmpdir(), "elsewhere-"))] }).then(
+    () => null,
+    (err: Error) => err.message,
+  );
+  expect(refused).toContain("outside the allowed folders");
+  const { docs } = await readBundle(fixtureRefs(), { roots: [FIXTURES] });
+  expect(docs.length).toBe(fixtureRefs().length);
 });

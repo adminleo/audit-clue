@@ -431,7 +431,9 @@ export function makeInvestigator(gate: "proven" | "strong"): Investigator {
         if (oracle.unitsUsed() >= budget) break;
         proposedTxIds.push(txId);
         const res = oracle.request(txId, lead.reason, lead.leadId);
-        const { docs: read } = res.docs.length ? await readBundle(res.docs, { doclingUrl: null }) : { docs: [] };
+        const { docs: read } = res.docs.length
+          ? await readBundle(res.docs, { doclingUrl: null, roots: [oracle.documentRoot] })
+          : { docs: [] };
         for (const d of read)
           if (d.ref.document_id)
             txOfDoc.set(d.ref.document_id, (txOfDoc.get(d.ref.document_id) ?? new Set()).add(txId));

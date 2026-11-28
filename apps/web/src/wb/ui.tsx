@@ -5,7 +5,7 @@
  * - accent = something waiting on the auditor;
  * - every number and every source chip opens the evidence drawer.
  */
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { WbDecided, WbSourceRef, WbStrength } from "@audit-clue/contracts";
 import { useDrawer } from "./drawer.tsx";
 import { when } from "./format.ts";
@@ -293,6 +293,18 @@ export function Empty({ children }: { children: ReactNode }) {
     <p className="rounded-lg border border-dashed border-line-2 px-4 py-6 text-center text-[13px] text-muted">
       {children}
     </p>
+  );
+}
+
+/** True on wide screens (≥ 1024 px): evidence docks as a column there; on phones and tablets it opens as a sheet. */
+export function useWide(): boolean {
+  return useSyncExternalStore(
+    (l) => {
+      const m = window.matchMedia("(min-width: 1024px)");
+      m.addEventListener("change", l);
+      return () => m.removeEventListener("change", l);
+    },
+    () => window.matchMedia("(min-width: 1024px)").matches,
   );
 }
 

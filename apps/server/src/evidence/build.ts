@@ -5,6 +5,7 @@
  */
 import type { Dataset, EvidenceItem, GraphEdge, GraphNode } from "@audit-clue/contracts";
 import type { Bbox, DocFacts, Fact, PartyRef, TextBox } from "./types.ts";
+import { verifyQuote } from "./quote.ts";
 
 type Stance = EvidenceItem["stance"];
 
@@ -29,7 +30,7 @@ export type BuildContext = {
   directory: Directory;
   /** By invoice number (INV-…). */
   payments?: Map<string, InvoicePayment>;
-  /** Ledger entry → the employee it paid (payroll / expense memo), for "First payment" on payee setup records. */
+  /** Ledger entry → the employee it pays (payroll / expense memo), for "first payment" on payee setup records. */
   entryOwners?: Map<string, EntryOwner>;
 };
 
@@ -166,7 +167,7 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
         stance: "neutral",
         quote: f.quote.slice(0, 500),
         extractor: "rule",
-        confidence: f.confidence ?? 1,
+        confidence: verifyQuote(f.quote, d.text, f.confidence ?? 1).confidence,
         page: f.page,
       };
       drafts.push({ item, fact: f, doc: d, party, subject: subj?.id ?? null });
@@ -360,11 +361,19 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
     }
   }
 
-  const advanceContracts = byField("contract.term").filter((c) => /advance_billing/i.test(c.fact.value));
+  const allAdvanceContracts = byField("contract.term").filter((c) => /advance_billing/i.test(c.fact.value));
   const noContracts = byField("contract.none");
+  /** The customer a record is about (a contract file's party, a change history's records), when it names one. */
+  const customerOf = (d: DocFacts) => `${d.title}\n${d.text}`.match(/\bcustomer-\d{6}\b/)?.[0] ?? null;
   for (const dr of byField(".release_hold")) {
     const releaseDate = dr.fact.detail?.match(/\b(\d{4}-\d{2}-\d{2})\b/)?.[1] ?? null;
     if (!releaseDate) continue;
+    // Only the released invoice's own customer's contract can cover the release; another customer's active
+    // contract in the same bundle covers nothing.
+    const customer = customerOf(dr.doc);
+    const advanceContracts = customer
+      ? allAdvanceContracts.filter((c) => customerOf(c.doc) === customer)
+      : allAdvanceContracts;
     const covering = advanceContracts.find((c) => {
       const m = c.fact.value.match(/(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})/);
       return m ? m[1]! <= releaseDate && releaseDate <= m[2]! : false;
@@ -389,11 +398,11 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
         docLabel(expired.doc),
         `released after advance_billing contract expired (${expired.fact.detail})`,
       );
-    } else if (noContracts.length) {
+    } else if (noContracts.some((c) => !customer || customerOf(c.doc) === customer)) {
       set(
         dr,
         "supports",
-        docLabel(noContracts[0]!.doc),
+        docLabel(noContracts.find((c) => !customer || customerOf(c.doc) === customer)!.doc),
         "billing hold released with no advance_billing contract on file",
       );
     }
@@ -477,7 +486,9 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
     }
 
     if (overclaimedCount === 0 && matchedCount === lineDrafts.length) {
-      const totalDr = drafts.find((d) => d.doc === claimDoc && d.item.field === "claim_form.amount");
+      const totalDr = drafts.find(
+        (d) => d.doc === claimDoc && (d.item.field === "claim_form.claimed" || d.item.field === "claim_form.amount"),
+      );
       if (totalDr) {
         if (claimantId) totalDr.item.person_id ??= claimantId;
         set(totalDr, "refutes", "expense receipt invariant", `all ${matchedCount} claimed line(s) match receipts`);
@@ -548,15 +559,23 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
     let source: string | null = null;
     let target: string | null = null;
     const t = f.target;
-    if (dr.party && t?.kind === "bank_account") {
-      source = addPerson(dr.party);
-      target = t.label;
-      nodes.set(target, { id: target, type: "bank_account", label: t.label });
-    } else if (t?.kind === "bank_account" || t?.kind === "address") {
-      source =
-        dr.subject ??
-        (dr.item.person_id &&
-          addPerson({ id: dr.item.person_id, person_id: dr.item.person_id, label: dr.item.person_id, source: null }));
+    if (t?.kind === "bank_account" || t?.kind === "address") {
+      // The acting person for a bank change or an account holder; else the record's supplier, person or account.
+      const actor = dr.party && (f.relation === "changed_bank" || f.relation === "holds_account");
+      const account = dr.doc.subject.account;
+      source = actor
+        ? addPerson(dr.party!)
+        : (dr.subject ??
+          (dr.item.person_id &&
+            addPerson({
+              id: dr.item.person_id,
+              person_id: dr.item.person_id,
+              label: dr.item.person_id,
+              source: null,
+            })) ??
+          (account && account !== t.label
+            ? (nodes.set(account, { id: account, type: "bank_account", label: account }), account)
+            : null));
       target = t.kind === "address" ? `address:${t.label}` : t.label;
       nodes.set(target, { id: target, type: t.kind, label: t.label });
     } else if (dr.party) {
@@ -570,7 +589,7 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
     }
     if (!source || !target) continue;
     const detail = [poOf(dr.doc), f.detail].filter(Boolean).join(" · ") || undefined;
-    edges.push({
+    const edge: GraphEdge = {
       source,
       target,
       relation: f.relation,
@@ -579,6 +598,32 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
       ...(dr.item.zip_path ? { zip_path: dr.item.zip_path } : {}),
       ...(detail ? { detail } : {}),
       ...(dr.item.stance !== "neutral" ? { stance: dr.item.stance } : {}),
+    };
+    edges.push(edge);
+    // Account records also locate the account itself, even when a payee could be resolved to a supplier.
+    const account = dr.doc.subject.account;
+    if (account && account !== source && t?.kind === "address") {
+      nodes.set(account, { id: account, type: "bank_account", label: account });
+      edges.push({ ...edge, source: account });
+    }
+  }
+  // A payee account whose first payment was someone's payroll or expense refund belongs to that person.
+  for (const dr of drafts.filter((d) => d.fact.field.endsWith(".first_payment"))) {
+    const owner = ctx.entryOwners?.get(dr.fact.value);
+    const account = dr.doc.subject.account;
+    if (!owner || !account) continue;
+    set(dr, "supports", `ledger ${owner.tx_id}`, `${owner.source} of employee ${owner.employee_no}`);
+    dr.item.person_id = owner.person_id;
+    nodes.set(account, { id: account, type: "bank_account", label: account });
+    edges.push({
+      source: addPerson({ id: owner.person_id, person_id: owner.person_id, label: owner.person_id, source: null }),
+      target: account,
+      relation: "holds_account",
+      evidence_id: dr.item.evidence_id,
+      tx_id: owner.tx_id,
+      ...(dr.item.zip_path ? { zip_path: dr.item.zip_path } : {}),
+      detail: `first paid via ${owner.tx_id} (${owner.source}, employee ${owner.employee_no})`,
+      stance: "supports",
     });
   }
   for (const dr of drafts) {

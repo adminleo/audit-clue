@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../config.ts";
-import { assertInside } from "../safe-path.ts";
+import { assertInside, confinedPath } from "../safe-path.ts";
 import { PbcClient } from "./client.ts";
 
 const client = () => {
@@ -39,4 +39,12 @@ test("received files are read only from their own folders", () => {
   const root = mkdtempSync(join(tmpdir(), "roots-"));
   expect(assertInside([root], join(root, "docs", "a.pdf"))).toBe(join(root, "docs", "a.pdf"));
   expect(() => assertInside([root], join(root, "..", "elsewhere.pdf"))).toThrow();
+});
+
+test("confinedPath rebuilds the read path inside its allowed folder and refuses escapes", () => {
+  const root = mkdtempSync(join(tmpdir(), "confined-"));
+  writeFileSync(join(root, "a.csv"), "x");
+  expect(confinedPath([root], join(root, "a.csv"))).toBe(join(root, "a.csv"));
+  expect(() => confinedPath([root], join(root, "..", "etc", "passwd"))).toThrow("outside");
+  expect(() => confinedPath([root], "/etc/passwd")).toThrow("outside");
 });
