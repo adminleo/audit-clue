@@ -20,6 +20,8 @@ import {
   type WbSourceView,
   type WbTest,
   type WbStep,
+  type JobBaseline,
+  type WbSecondOpinion,
 } from "@audit-clue/contracts";
 import type { Config } from "../config.ts";
 import type { Db } from "../db.ts";
@@ -40,6 +42,8 @@ import { conclusionText, decisionLogCsv, severity, workpaper } from "./report.ts
 import { actAlone, RULES, rulebook } from "./rules.ts";
 import { originalKind, resolveSource, SourceNotFound } from "./sources.ts";
 import { buildSuggestions, type SuggestionModel } from "./suggestions.ts";
+import { buildPacket, type Packet } from "./packet.ts";
+import type { OpinionRunner } from "../llm/second_opinion.ts";
 
 export class WbError extends Error {
   constructor(
@@ -506,6 +510,47 @@ export class Workbench {
     const file = caseFile(await this.caseCtx(), caseId);
     if (!file) throw new WbError(404, `no case ${caseId}`);
     return file;
+  }
+
+  // ---- second opinion (advisory: never changes a case) ---------------------------------------
+
+  private get opinionsPath() {
+    return join(this.cfg.stateDir, "second_opinions.json");
+  }
+
+  private savedOpinions(): Record<string, { hash: string; opinion: WbSecondOpinion }> {
+    if (!existsSync(this.opinionsPath)) return {};
+    return JSON.parse(readFileSync(this.opinionsPath, "utf8")) as Record<
+      string,
+      { hash: string; opinion: WbSecondOpinion }
+    >;
+  }
+
+  /** Everything the workbench knows about the case, each item with the source the drawer opens. */
+  async packet(caseId: string): Promise<Packet> {
+    const ctx = await this.caseCtx();
+    const file = caseFile(ctx, caseId);
+    if (!file) throw new WbError(404, `no case ${caseId}`);
+    return buildPacket(ctx, file);
+  }
+
+  /** The job baseline, and the last second opinion (stale when the packet changed since; null before the first). */
+  async secondOpinion(caseId: string): Promise<{ baseline: JobBaseline[]; opinion: WbSecondOpinion | null }> {
+    const packet = await this.packet(caseId);
+    const saved = this.savedOpinions()[caseId];
+    return {
+      baseline: packet.baseline,
+      opinion: saved ? { ...saved.opinion, stale: saved.hash !== packet.hash } : null,
+    };
+  }
+
+  async askSecondOpinion(caseId: string, run: OpinionRunner): Promise<WbSecondOpinion> {
+    const packet = await this.packet(caseId);
+    const opinion = await run(packet, { db: this.db, dataset: this.cfg.dataset });
+    mkdirSync(this.cfg.stateDir, { recursive: true });
+    const all = { ...this.savedOpinions(), [caseId]: { hash: packet.hash, opinion } };
+    writeFileSync(this.opinionsPath, JSON.stringify(all, null, 2) + "\n");
+    return opinion;
   }
 
   // ---- requests -------------------------------------------------------------------------------
