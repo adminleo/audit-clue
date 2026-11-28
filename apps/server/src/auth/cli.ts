@@ -1,6 +1,7 @@
 /**
  * bun run user:bootstrap   create the first admin interactively (password typed, never an argument)
  * bun run user:dev-admin   local only: test admin with a random password in state/DEV-CREDENTIALS.txt
+ * bun run user:clear-passkeys <email>   lost device: removes the user's passkeys, password login works again
  */
 import { randomBytes } from "node:crypto";
 import { chmodSync, writeFileSync } from "node:fs";
@@ -35,6 +36,12 @@ if (cmd === "dev-admin") {
   const password = prompt("Password (min. 12 characters, shown while typing; clear your terminal after):") ?? "";
   const user = store.createUser({ email, name, role: "admin", phone, password, createdBy: "bootstrap" });
   console.log(`Created admin ${user.email} (${user.user_id}), 2FA to ${user.phone_hint}.`);
+} else if (cmd === "clear-passkeys") {
+  const user = store.userByEmail(process.argv[3] ?? "");
+  if (!user) throw new Error("usage: bun run user:clear-passkeys <email> (unknown user)");
+  const n = store.deletePasskeys(user.user_id);
+  store.log(user.user_id, user.email, "passkeys_cleared", "cli");
+  console.log(`Removed ${n} passkey(s) of ${user.email}; password + code login works again.`);
 } else {
-  console.log("usage: bun run user:bootstrap | bun run user:dev-admin");
+  console.log("usage: bun run user:bootstrap | bun run user:dev-admin | bun run user:clear-passkeys <email>");
 }

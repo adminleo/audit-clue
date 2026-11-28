@@ -127,7 +127,9 @@ function protect<T extends Record<string, RouteValue>>(routes: T, requireUser: (
 }
 
 export function createServer(port: number) {
-  const auth = createAuth(new AuthStore(join(ROOT, "state")));
+  const auth = createAuth(new AuthStore(join(ROOT, "state")), Bun.env, {
+    draftExists: async (req, draftId) => (await context(req)).store.drafts().some((d) => d.draft_id === draftId),
+  });
   const workbench: Record<string, RouteValue> = {
     "/api/config": async (req) => {
       const { cfg, pbc } = await context(req);

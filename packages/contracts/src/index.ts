@@ -304,7 +304,43 @@ export const User = z.object({
   created_at: z.string(),
   created_by: z.string().nullable(),
 });
-export const LoginResponse = z.object({ challenge_id: z.string(), phone_hint: z.string() });
+/** A started Vonage Verify request (login second factor or accusation step-up). */
+export const LoginResponse = z.object({
+  challenge_id: z.string(),
+  phone_hint: z.string(),
+  /** Fallback chain in order, Vonage channel names, e.g. ["whatsapp_interactive", "sms", "voice"]. */
+  channels: z.array(z.string()).default(["sms"]),
+  /** Local mock: the code is in the server log and a tap can be simulated. */
+  mock: z.boolean().default(false),
+});
+export const ChallengeStatus = z.enum(["pending", "approved", "rejected", "failed", "expired"]);
+/** Polled by the browser while the user taps "yes" in WhatsApp; `user` is set once a login turns into a session. */
+export const ChallengeStatusResponse = z.object({
+  status: ChallengeStatus,
+  channel: z.string().nullable().default(null),
+  user: User.nullable().default(null),
+});
+/** Step-up for one accusation draft: approved by this user's second factor at most 10 minutes ago, not used yet. */
+export const StepUpStatus = z.object({
+  draft_id: z.string(),
+  approved: z.boolean(),
+  approved_at: z.string().nullable().default(null),
+  expires_at: z.string().nullable().default(null),
+});
+export const Passkey = z.object({
+  credential_id: z.string(),
+  transports: z.array(z.string()).default([]),
+  created_at: z.string(),
+  last_used_at: z.string().nullable().default(null),
+});
+export const PasskeysResponse = z.object({ passkeys: z.array(Passkey) });
+/** WebAuthn options for @simplewebauthn/browser plus the server ticket that names the stored challenge. */
+export const WebauthnOptions = z.object({ ticket: z.string(), options: z.record(z.string(), z.unknown()) });
+/** Passkey login: a session (`user`), or a Vonage challenge when login 2FA is on for passkeys. */
+export const PasskeyLoginResponse = z.object({
+  user: User.nullable().default(null),
+  challenge: LoginResponse.nullable().default(null),
+});
 export const UserResponse = z.object({ user: User });
 export const UsersResponse = z.object({ users: z.array(User) });
 export const AuthEvent = z.object({
@@ -506,6 +542,10 @@ export type ConfigResponse = z.infer<typeof ConfigResponse>;
 export type Role = z.infer<typeof Role>;
 export type User = z.infer<typeof User>;
 export type AuthEvent = z.infer<typeof AuthEvent>;
+export type LoginResponse = z.infer<typeof LoginResponse>;
+export type ChallengeStatusResponse = z.infer<typeof ChallengeStatusResponse>;
+export type StepUpStatus = z.infer<typeof StepUpStatus>;
+export type Passkey = z.infer<typeof Passkey>;
 export type PersonSummary = z.infer<typeof PersonSummary>;
 export type LedgerEntry = z.infer<typeof LedgerEntry>;
 export type Graph = z.infer<typeof Graph>;
