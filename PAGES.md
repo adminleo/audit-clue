@@ -7,12 +7,19 @@ Demo path (target < 60 s): **Cases → a case (breadcrumbs) → its evidence bes
 
 | URL                                                                       | Screen                                                     | Reached from                                                    |
 | ------------------------------------------------------------------------- | ---------------------------------------------------------- | --------------------------------------------------------------- |
+| `/`                                                                       | Landing (public, no login)                                 | the site address; the logo on login, signup and legal           |
 | `/app/cases`                                                              | Cases overview (home)                                      | header tab, logo                                                |
 | `/app/cases/{case_id}`                                                    | One case: breadcrumbs, previous/next, case file + evidence | overview row, Red flags names, Chat "Open the case"             |
 | `/app/tests`                                                              | Red flags                                                  | header tab, "found by" links on cases, overview, chat           |
 | `/app/chat`, `/app/chat?case={case_id}`                                   | Full-screen guide through the cases                        | header tab, "Walk me through them", "Discuss in Chat" on a case |
 | `/app/intake`, `/app/rules`, `/app/requests`, `/app/report`, `/app/graph` | Workflow screens                                           | user menu, links inside screens                                 |
 | `/app/account`, `/admin`                                                  | Account and passkeys, admin dashboard                      | user menu                                                       |
+
+## Landing — `/`
+
+- **Look:** its own world (`apps/web/DESIGN.md`): Roboto Serif headings, warm paper and coal, the app's ink blue only where the tool points at something.
+- **Top to bottom:** hero with a cycling stack of test results (Open the workbench · Request access) · Built on · the annotated case file (the public field-guide example: seven numbered markers read in turn, side notes, the verdict and the cleared clerk) · Every record, one graph · Red flags waffle (share explained per test, the entries worth requesting) · units calculator (test + budget → units to settle every open case vs requesting every unexplained entry; assumptions disclosed) · the ledger year as a calendar heatmap · three steps · three rules · closing and footer.
+- **Data:** counts only, computed by the app on the Practice free data (`apps/web/src/landing/figures.ts`), plus the public field guide. No Practice names, no API reads.
 
 ## Shell (every `/app` screen)
 
