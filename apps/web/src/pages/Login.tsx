@@ -1,6 +1,11 @@
-import { type FormEvent, useCallback, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
-import { browserSupportsWebAuthn, startAuthentication } from "@simplewebauthn/browser";
+import {
+  browserSupportsWebAuthn,
+  browserSupportsWebAuthnAutofill,
+  startAuthentication,
+  type AuthenticationResponseJSON,
+} from "@simplewebauthn/browser";
 import {
   type LoginResponse as Challenge,
   LoginResponse,
@@ -22,6 +27,8 @@ const post = (body: unknown): RequestInit => ({
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify(body),
 });
+/** The server's login challenge lives 5 minutes; the waiting autofill request is renewed before it runs out. */
+const AUTOFILL_RENEW_MS = 4 * 60 * 1000;
 
 export function Login() {
   const navigate = useNavigate();
@@ -37,6 +44,8 @@ export function Login() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const passkeySupported = browserSupportsWebAuthn();
+  // Bumped to (re)start the autofill request: on load, every few minutes, and after the "Use passkey" dialog.
+  const [armed, setArmed] = useState(0);
 
   async function submitPassword(e: FormEvent) {
     e.preventDefault();
@@ -53,22 +62,65 @@ export function Login() {
     }
   }
 
+  const finishPasskey = useCallback(
+    async (ticket: string, response: AuthenticationResponseJSON) => {
+      const r = await api("/api/auth/passkey/login", PasskeyLoginResponse, post({ ticket, response }));
+      if (r.challenge) setStep({ kind: "factor", challenge: r.challenge });
+      else approved();
+    },
+    [approved],
+  );
+
   async function loginWithPasskey() {
     setBusy(true);
     setError(null);
     try {
       const { ticket, options } = await api("/api/auth/passkey/login/options", WebauthnOptions, post({}));
       const response = await startAuthentication({ optionsJSON: options as never });
-      const r = await api("/api/auth/passkey/login", PasskeyLoginResponse, post({ ticket, response }));
-      if (r.challenge) setStep({ kind: "factor", challenge: r.challenge });
-      else approved();
+      await finishPasskey(ticket, response);
     } catch (err) {
       const e = err as Error;
       setError(e.name === "NotAllowedError" ? "Passkey cancelled." : e.message);
+      // The dialog replaced the waiting autofill request; offer the passkey in the email field again.
+      setArmed((n) => n + 1);
     } finally {
       setBusy(false);
     }
   }
+
+  /**
+   * Passkey autofill (WebAuthn conditional mediation): if this device holds a passkey for the site, the browser offers
+   * it in the email field's suggestions as soon as the field has focus, with no extra click and no dialog for people
+   * who have none. A page cannot ask whether a passkey exists, so this is how "ask automatically" works.
+   */
+  useEffect(() => {
+    if (step.kind !== "password") return;
+    let live = true;
+    let mine = false; // busy was set by this path, not by the "Use passkey" dialog
+    void (async () => {
+      if (!(await browserSupportsWebAuthnAutofill())) return;
+      try {
+        const { ticket, options } = await api("/api/auth/passkey/login/options", WebauthnOptions, post({}));
+        if (!live) return;
+        const response = await startAuthentication({ optionsJSON: options as never, useBrowserAutofill: true });
+        if (!live) return;
+        setBusy((mine = true));
+        setError(null);
+        await finishPasskey(ticket, response);
+      } catch (err) {
+        // Aborted (renewed, or replaced by the dialog) or dismissed: nothing to say. A refused passkey is.
+        const e = err as Error;
+        if (live && e.name !== "AbortError" && e.name !== "NotAllowedError") setError(e.message);
+      } finally {
+        if (live && mine) setBusy(false);
+      }
+    })();
+    const renew = setTimeout(() => setArmed((n) => n + 1), AUTOFILL_RENEW_MS);
+    return () => {
+      live = false;
+      clearTimeout(renew);
+    };
+  }, [armed, step.kind, finishPasskey]);
 
   const restart = useCallback((message: string) => {
     setStep({ kind: "password" });
@@ -93,7 +145,7 @@ export function Login() {
                   <input
                     className={field}
                     type="email"
-                    autoComplete="username"
+                    autoComplete="username webauthn"
                     required
                     autoFocus
                     value={email}
