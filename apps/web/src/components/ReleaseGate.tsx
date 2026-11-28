@@ -55,7 +55,7 @@ export function ReleaseGate({ draft }: { draft: AccusationDraft }) {
 
   return (
     <div className="my-6 max-w-2xl rounded-xl border border-line bg-panel p-6">
-      <h3 className="mt-0 text-[17px] font-semibold">Release this accusation</h3>
+      <h3 className="mt-0 text-[17px] font-semibold">Release the saved draft</h3>
       <dl className="mt-4 grid grid-cols-[9rem_1fr] gap-y-2 text-[14px]">
         <dt className="text-muted">Person</dt>
         <dd className="m-0 font-medium">
@@ -71,8 +71,8 @@ export function ReleaseGate({ draft }: { draft: AccusationDraft }) {
         <dd className="m-0">{draft.dataset}</dd>
       </dl>
       <p className="mt-4 text-[13px] text-muted">
-        An accusation cannot be taken back. Your confirmation on the phone is bound to this draft only and is valid for
-        10 minutes.
+        The phone confirmation applies to the saved draft and expires after 10 minutes. Changes in the local validator
+        apply to the copied payload.
       </p>
 
       {error && (

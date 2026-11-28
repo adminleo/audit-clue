@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { AccusationDraft, EvidenceItem, Lead } from "@audit-clue/contracts";
 import type { Config } from "./config.ts";
+import { readReviews, reviewEvidence, reviewLead } from "./review/expense.ts";
 
 function readJson<T extends z.ZodType>(path: string, schema: T): z.infer<T>[] {
   if (!existsSync(path)) return [];
@@ -21,17 +22,33 @@ function readJsonl<T extends z.ZodType>(path: string, schema: T): z.infer<T>[] {
 export class Store {
   constructor(private readonly cfg: Config) {}
 
+  reviews() {
+    return readReviews(this.cfg);
+  }
+
   /** Sorted by suspicion_score, highest first. */
   leads() {
-    return readJson(join(this.cfg.stateDir, "leads.json"), Lead).sort((a, b) => b.suspicion_score - a.suspicion_score);
+    return [...this.reviews().map(reviewLead), ...readJson(join(this.cfg.stateDir, "leads.json"), Lead)].sort(
+      (a, b) => b.suspicion_score - a.suspicion_score,
+    );
   }
 
   evidence() {
-    return readJsonl(join(this.cfg.stateDir, "evidence.jsonl"), EvidenceItem);
+    return [
+      ...this.reviews().flatMap(reviewEvidence),
+      ...readJsonl(join(this.cfg.stateDir, "evidence.jsonl"), EvidenceItem),
+    ];
   }
 
   drafts() {
-    return readJson(join(this.cfg.stateDir, "drafts.json"), AccusationDraft);
+    const stored = readJson(join(this.cfg.stateDir, "drafts.json"), AccusationDraft);
+    const ids = new Set(stored.map((draft) => draft.draft_id));
+    return [
+      ...stored,
+      ...this.reviews()
+        .map((r) => r.draft)
+        .filter((draft) => !ids.has(draft.draft_id)),
+    ];
   }
 
   accusationLog() {

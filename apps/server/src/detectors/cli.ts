@@ -1,17 +1,14 @@
 /** bun run detect: runs the detectors on the free data and writes state/{dataset}/leads.json (stop the server first). */
-import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig } from "../config.ts";
 import { openDb } from "../db.ts";
 import { ingest } from "../ingest/index.ts";
-import { runDetectors } from "./v0.ts";
+import { ensureDetectorLeads } from "./run.ts";
 
 const cfg = loadConfig(process.argv[2]);
 const db = await openDb(cfg);
 await ingest(cfg, db);
-const leads = await runDetectors(cfg.dataset, db);
-mkdirSync(cfg.stateDir, { recursive: true });
-writeFileSync(join(cfg.stateDir, "leads.json"), JSON.stringify(leads, null, 2) + "\n");
+const leads = (await ensureDetectorLeads(cfg, db, true))!;
 console.log(
   `${leads.length} leads for ${new Set(leads.map((l) => l.person_id)).size} people → ${join(cfg.stateDir, "leads.json")}`,
 );

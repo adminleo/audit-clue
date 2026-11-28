@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { ConfigResponse, UserResponse, WbCaseCard, WbCaseFile } from "@audit-clue/contracts";
+import { join } from "node:path";
+import { ConfigResponse, ExpenseReview, Lead, UserResponse, WbCaseCard, WbCaseFile } from "@audit-clue/contracts";
 import { createServer } from "../api/app.ts";
 import { createPreview, type PreviewRuntime } from "./runtime.ts";
 
@@ -52,4 +53,12 @@ test("the preview rejects another dataset, auth endpoints, writes and exports th
   expect((await request("/api/llm/ask", "POST")).status).toBe(403);
   expect(await (await request("/api/llm/status")).json()).toMatchObject({ enabled: false });
   expect(await (await request("/api/wb/decisions")).json()).toEqual([]);
+});
+
+test("the investigation pages can read only the sample's leads, reviews and cached entry IDs", async () => {
+  const leads = Lead.array().parse(await (await request("/api/leads")).json());
+  expect(await Bun.file(join(preview.cfg.stateDir, "leads.json")).json()).toEqual(leads);
+  expect(ExpenseReview.array().parse(await (await request("/api/reviews")).json())).toEqual([]);
+  expect(await (await request("/api/planner/received")).json()).toEqual([]);
+  expect((await request("/api/pbc", "POST")).status).toBe(403);
 });
