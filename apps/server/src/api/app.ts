@@ -19,7 +19,8 @@ import { type Db, openDb } from "../db.ts";
 import { EspressoClient } from "../espresso/client.ts";
 import { FigureStore } from "../espresso/figures.ts";
 import { PRESETS } from "../espresso/presets.ts";
-import { entries, personCase } from "../graph/index.ts";
+import { ensureGraph, entries, personCase } from "../graph/index.ts";
+import { graphRoutes } from "../graph/routes.ts";
 import { ingest, RECORD_TABLES } from "../ingest/index.ts";
 import { PbcClient, type PbcDocument } from "../pbc/client.ts";
 import { nextRequest } from "../planner/index.ts";
@@ -60,6 +61,7 @@ function context(req: Request): Promise<Ctx> {
     ctx = (async () => {
       const db = await openDb(cfg);
       await ingest(cfg, db);
+      await ensureGraph(db, cfg.dataset);
       return { cfg, db, pbc: new PbcClient(cfg), store: new Store(cfg), figures: new FigureStore(cfg, espresso) };
     })();
     ctx.catch(() => contexts.delete(cfg.dataset));
@@ -351,6 +353,11 @@ export function createServer(port: number) {
         headers: { ...FIGURE_HEADERS, "Content-Type": "image/png" },
       });
     },
+
+    ...graphRoutes(async (req) => {
+      const { db, store } = await context(req);
+      return { db, leads: () => store.leads() };
+    }),
 
     "/api/*": () => {
       throw new HttpError(404, "no such endpoint");
