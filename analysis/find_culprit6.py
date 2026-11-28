@@ -1,13 +1,13 @@
 """
 Comprehensive zero-unit hunt for the FINAL culprit (#6 of 6) across ALL unexamined corners:
 1. PAYROLL: ALL 2025 mid-year hires (first payslip >= 2025-02), ALL post-final payslips, ALL mid-year raises/jumps, ALL identical salaries!
-2. EXPENSE CLAIMS: Duplicate exact fractional line amounts by same employee, wrong approver (not manager!), claims by Robin/Esme/Kenji/Mateo, weekend claims, burst claims!
-3. GENERAL WIRES: Deep statistical profile of ALL 13 Kofi->Jordan wire entities + ALL Clara/Cyrus->Kofi entities + ANY unusual General entries!
+2. EXPENSE CLAIMS: Duplicate exact fractional line amounts by same employee, wrong approver (not manager!), claims by Robin/Esme/<person>/Mateo, weekend claims, burst claims!
+3. GENERAL WIRES: Deep statistical profile of ALL 13 <person>->Jordan wire entities + ALL <person>/<person>-><person> entities + ANY unusual General entries!
 4. AP & PROCUREMENT:
-   - Unchecked duplicate-AP suppliers (Quorview, Estmont, Iskvard, Northfield) compared to Callum (Vexford/Yarview) & clean decoys (Holwood/Torwick/Paxbridge)
+   - Unchecked duplicate-AP suppliers (Quorview, Estmont, Iskvard, Northfield) compared to <person> (<counterparty>/<counterparty>) & clean decoys (Holwood/Torwick/Paxbridge)
    - Tight threshold-cliff binomial test ([0.9*L, L) vs [L, 1.1*L)) across ALL 264 suppliers for $5k, $10k, $25k, $50k, $250k!
    - Goods AP invoices < $25,000 that HAVE an Approver (why?!) and Services AP invoices with NO approver!
-   - Any AP invoice where Preparer != Aisha/Mei!
+   - Any AP invoice where Preparer != Aisha/<person>!
 5. SALES / POL-REV:
    - Early-billed (manual) invoices clustered in LAST 15 DAYS of each quarter by Customer & Sales Rep!
    - Sales Credit Notes in FIRST 30 DAYS of each quarter / after year-end!
@@ -147,9 +147,9 @@ if len(bypass_2nd):
 self_exp = exp_e[exp_e["Preparer ID"] == exp_e["Approver ID"]]
 print(f"\nSelf-approved Expense claims: {len(self_exp)}")
 
-# Check Robin P. Fenfield, Esme D. Northwell, Kenji D. Oakley, Mateo D. Garwick exact line amounts!
+# Check <person>, <person>, <person>, <person> exact line amounts!
 print("\nChecking fractional vs integer claim totals in [$450, $500) for Field Service:")
-for nm in ["Emil K. Merwood", "Robin P. Fenfield", "Esme D. Northwell", "Kenji D. Oakley", "Mateo D. Garwick", "Leslie K. Dunman"]:
+for nm in ["<person>", "<person>", "<person>", "<person>", "<person>", "<person>"]:
     sub = exp_e[(exp_e["Preparer"] == nm) & (exp_e["Credit"] >= 450) & (exp_e["Credit"] < 500)]
     n_int = (sub["Credit"] % 1.0 == 0).sum()
     n_frac = (sub["Credit"] % 1.0 != 0).sum()
@@ -160,15 +160,15 @@ for nm in ["Emil K. Merwood", "Robin P. Fenfield", "Esme D. Northwell", "Kenji D
     print(f"  {nm:<20}: claims=$450-499 total={len(sub):2d} (int_tot={n_int:2d}, frac_tot={n_frac:2d}) | lines: int={l_int:2d}, frac={l_frac:2d} | sample={sub['Entry number'].iloc[0] if len(sub) else '-'}")
 
 # ==============================================================================
-# 3. GENERAL WIRES: ALL 13 KOFI->JORDAN ENTITIES DEEP COMPARISON
+# 3. GENERAL WIRES: ALL 13 <person>->JORDAN ENTITIES DEEP COMPARISON
 # ==============================================================================
 print("\n" + "=" * 80)
-print("3. GENERAL WIRES: DEEP COMPARISON OF ALL 13 KOFI->JORDAN WIRE ENTITIES")
+print("3. GENERAL WIRES: DEEP COMPARISON OF ALL 13 <person>->JORDAN WIRE ENTITIES")
 print("=" * 80)
 gen_w = df[(df["Source"] == "General") & (df["acc"].str.startswith("CASH")) & (df["Credit"] > 0)].copy()
 gen_dr = df[(df["Source"] == "General") & (df["Debit"] > 0)].groupby("Entry number")["acc"].first().to_dict()
 gen_w["dr_acc"] = gen_w["Entry number"].map(gen_dr)
-kj = gen_w[(gen_w["Preparer"] == "Kofi D. Mercombe") & (gen_w["Approver"] == "Jordan G. Thornbrook")].copy()
+kj = gen_w[(gen_w["Preparer"] == "<person>") & (gen_w["Approver"] == "<person>")].copy()
 kj["desc_rest"] = kj["Memo"].str.replace(r"^Wire payment\s*-\s*", "", regex=True)
 print(kj.groupby("desc_rest").agg(
     cnt=("Credit", "count"), tot=("Credit", "sum"), min_a=("Credit", "min"), med_a=("Credit", "median"), max_a=("Credit", "max"),
@@ -177,8 +177,8 @@ print(kj.groupby("desc_rest").agg(
     dr_acc=("dr_acc", "first"), sample=("Entry number", "first"),
 ).sort_values("cnt", ascending=False).to_string())
 
-# Also check ALL General entries where Preparer is NOT Clara/Cyrus/Kofi/SYSTEM!
-gen_odd_p = df[(df["Source"] == "General") & (~df["Preparer"].isin(["Clara N. Merwell", "Cyrus C. Halworth", "Kofi D. Mercombe", "SYSTEM"]))]
+# Also check ALL General entries where Preparer is NOT <person>/<person>/<person>/SYSTEM!
+gen_odd_p = df[(df["Source"] == "General") & (~df["Preparer"].isin(["<person>", "<person>", "<person>", "SYSTEM"]))]
 print(f"\nGeneral entries with unusual Preparer: {len(gen_odd_p)}")
 
 # ==============================================================================
@@ -198,7 +198,7 @@ cd["sup"] = cd["Memo"].str.extract(r"^AP pymt\s*-\s*(.+?)\s+inv\s+")
 cd["inv_ref"] = cd["Memo"].str.extract(r"\sinv\s+(\S+)")
 cd_m = cd.groupby(["sup", "inv_ref"]).agg(pdt=("d", "first"), peid=("Entry number", "first")).to_dict("index")
 
-for sname in ["Quorview Staffing Co", "Estmont Castings Co", "Iskvard Actuators Co", "Northfield Radiation Electronics Inc"]:
+for sname in ["<counterparty>", "<counterparty>", "<counterparty>", "<counterparty>"]:
     sub = ap[ap["sup"] == sname]
     dups = sub[sub.duplicated("amt", keep=False)].sort_values(["amt", "d"])
     print(f"\n--- Duplicate-amount pairs for {sname} (rows={len(dups)}) ---")
@@ -250,5 +250,5 @@ for _, r in man_q4.iterrows():
 # Check ALL Sales invoices with unusual Preparer or Approver (non-CN)!
 sales_inv_appr = rev[(rev["Credit"] > 0) & (rev["Approver"].notna())]
 print(f"\nSales INVOICES (non-CN) with an Approver: {len(sales_inv_appr)}")
-sales_odd_prep = rev[~rev["Preparer"].isin(["SYSTEM", "Laura E. Winwood", "Dev K. Mercombe"])]
+sales_odd_prep = rev[~rev["Preparer"].isin(["SYSTEM", "<person>", "<person>"])]
 print(f"Sales entries with unusual Preparer: {len(sales_odd_prep)}")

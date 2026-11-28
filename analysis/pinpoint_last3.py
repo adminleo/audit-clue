@@ -160,7 +160,7 @@ p("By Preparer:")
 p(man_s.groupby("prep").agg(cnt=("Entry number", "count"), tot=("amt", "sum"), custs=("cust", "nunique")).to_string())
 
 # =============================================================================
-# 3. EXPENSE CLAIMS: DEEP INSPECTION OF THE 5 FRACTIONAL-UNDER-$500 SUSPECTS + MEI G. DRAYFORD
+# 3. EXPENSE CLAIMS: DEEP INSPECTION OF THE 5 FRACTIONAL-UNDER-$500 SUSPECTS + <person> G. DRAYFORD
 # =============================================================================
 p("\n================ 3. EXPENSE CLAIMS: FRACTIONAL $450-$499.99 SUSPECTS DETAIL ================")
 exp_l = df[(df["Source"] == "Expense Claims") & (df["Debit"] > 0)].copy()
@@ -171,7 +171,7 @@ exp_e = exp_l.groupby("Entry number").agg(
     doc=("Document number", "first"),
 ).reset_index()
 
-for pid in ["p-00339", "p-00255", "p-00349", "p-00053", "p-00257", "p-00264", "p-00226"]:
+for pid in ["p-XXXXX", "p-XXXXX", "p-XXXXX", "p-XXXXX", "p-XXXXX", "p-XXXXX", "p-XXXXX"]:
     sub = exp_e[exp_e["pid"] == pid].sort_values("dt")
     info = staff_by_pid.get(pid, {})
     u500 = sub[(sub["amt"] >= 450) & (sub["amt"] < 500) & (sub["amt"] % 1.0 != 0.0)]
@@ -185,8 +185,8 @@ for pid in ["p-00339", "p-00255", "p-00349", "p-00053", "p-00257", "p-00264", "p
     p("  Sample $450-$499.99 fractional claims:")
     for _, r in u500.head(8).iterrows():
         p(f"    {r['Entry number']} {r['dt'].date()} {r['doc']} ${r['amt']:7.2f} lines={r['line_amts']} accs={r['accs']} appr={r['appr']}")
-    if pid == "p-00264":
-        p("  Sample $50-$59.99 lines for Mei G. Drayford:")
+    if pid == "p-XXXXX":
+        p("  Sample $50-$59.99 lines for <person>:")
         for _, r in u60_l.iterrows():
             p(f"    {r['Entry number']} {r['dt'].date()} {r['Document number']} ${r['Debit']:6.2f} {r['Account']} appr={r['Approver']}")
 
@@ -194,7 +194,7 @@ for pid in ["p-00339", "p-00255", "p-00349", "p-00053", "p-00257", "p-00264", "p
 # 4. CHECK FOR ANY UNEXPLAINED LEDGER PATTERNS: BENFORD / DUPLICATE AMOUNTS / WEIRD MEMOS / EXACT MATCHES
 # =============================================================================
 p("\n================ 4. GENERAL JOURNAL & TREASURY & BANK EXTRA CHECKS ================")
-# Check ALL General journal wires prepared by Kofi/Cyrus/Clara to non-suppliers: any payee with unusual amount/frequency/timing!
+# Check ALL General journal wires prepared by <person>/<person>/<person> to non-suppliers: any payee with unusual amount/frequency/timing!
 # Also check Bank source for any unusual fees or credits
 bank = df[df["Source"] == "Bank"].copy()
 p(f"Bank entries: {bank['Entry number'].nunique()} | max Debit: ${bank['Debit'].max():,.2f} | max Credit: ${bank['Credit'].max():,.2f}")

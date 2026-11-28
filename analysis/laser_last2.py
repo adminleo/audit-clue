@@ -1,14 +1,14 @@
 """
 Laser-focused zero-unit anomaly detector to pinpoint the EXACT top candidates for Culprits #5 and #6:
 1. Sales Reps monthly revenue (2025-01..2026-01), SERVICE REVENUE 002 by rep & month, Q4/Dec surges vs Jan slump!
-2. ALL 7 over-limit Sales Credit Notes (Signe H. Marlcombe > $25k [6], Aisha R. Garcombe > $250k [1])!
+2. ALL 7 over-limit Sales Credit Notes (<person> > $25k [6], <person> > $250k [1])!
 3. ALL 16 Early-Billed Customers: what % of their invoices are early-billed vs SYSTEM? Which quarter-ends do they spike?
 4. ALL 111 Credit Notes by Sales Rep & Customer (including ratio of CN$ / Revenue$)!
 5. ALL Suppliers newly active in 2025 (0 opening_items AND first_dt >= 2025-01-15) NOT in disclosures/all.csv!
-6. ALL 7 Jorbrook Architects wires + ALL non-supplier General wires with single preparer or unusual pattern!
+6. ALL 7 <counterparty> wires + ALL non-supplier General wires with single preparer or unusual pattern!
 7. ALL 429 Reclasses: check if ANY reclass touches a Balance Sheet account (Inventory, Fixed Asset, Prepaid, AR, AP, Cash, Accrued)!
 8. ALL 844 Bank entries: check all unique memo patterns!
-9. ALL Expense Claims >= $450 & < $500: separate INTEGER (daily allowance) vs FRACTIONAL for Kenji, Mateo, Robin, Esme!
+9. ALL Expense Claims >= $450 & < $500: separate INTEGER (daily allowance) vs FRACTIONAL for <person>, Mateo, Robin, Esme!
 10. ALL 264 Suppliers: check sudden 2025 spend surges (Q4 vs Q1-Q3, H2 vs H1) AND check invoice-count bursts!
 """
 
@@ -156,14 +156,14 @@ print(f"\nALL undisclosed suppliers with 0 opening_items & n >= 10 ({len(no_oi_b
 print(no_oi_big.head(25).to_string(index=False))
 
 # ==============================================================================
-# 3. JORBROOK ARCHITECTS & NON-SUPPLIER GENERAL WIRES DETAIL
+# 3. <counterparty> & NON-SUPPLIER GENERAL WIRES DETAIL
 # ==============================================================================
 print("\n" + "=" * 80)
-print("3. JORBROOK ARCHITECTS & RECURRING NON-SUPPLIER WIRES PATTERN CHECK")
+print("3. <counterparty> & RECURRING NON-SUPPLIER WIRES PATTERN CHECK")
 print("=" * 80)
 gen_w = df[(df["Source"] == "General") & (df["Account_clean"].str.startswith("CASH")) & (df["Credit"] > 0)].copy()
-jb = gen_w[gen_w["Description"].str.contains("Jorbrook", na=False)].sort_values("Date")
-print("ALL Jorbrook Architects wires:")
+jb = gen_w[gen_w["Description"].str.contains("<counterparty>", na=False)].sort_values("Date")
+print("ALL <counterparty> wires:")
 print(jb[["Entry number", "Date", "Credit", "Preparer", "Approver", "Description"]].to_string(index=False))
 
 # Check which non-supplier wire entities have ONLY ONE preparer (with cnt >= 4)!
@@ -178,7 +178,7 @@ gen_w["entity"] = gen_w["desc_rest"].apply(strip_suf)
 # Also grab debit account for each wire!
 gen_dr = df[(df["Source"] == "General") & (df["Debit"] > 0)].groupby("Entry number")["Account_clean"].first().to_dict()
 gen_w["dr_acc"] = gen_w["Entry number"].map(gen_dr)
-ns_rec = gen_w[(~gen_w["entity"].isin(known_sups)) & (~gen_w["entity"].str.contains("Tax|Revenue|Zimvard|relocation", case=False))]
+ns_rec = gen_w[(~gen_w["entity"].isin(known_sups)) & (~gen_w["entity"].str.contains("Tax|Revenue|<counterparty>|relocation", case=False))]
 print("\nALL non-supplier wire entities (cnt >= 2) with debit account, preparers, approvers:")
 print(ns_rec.groupby("entity").filter(lambda g: len(g) >= 2).groupby("entity").agg(
     cnt=("Credit", "count"), tot=("Credit", "sum"),
@@ -203,7 +203,7 @@ bank["pat"] = bank["Description"].str.replace(r"\d{4}-\d{2}", "YYYY-MM", regex=T
 print("\nALL Bank Source memo patterns:")
 print(bank.groupby(["pat", "Account_clean"]).agg(cnt=("Debit", "count"), dr=("Debit", "sum"), cr=("Credit", "sum")).to_string())
 
-# Check Kenji D. Oakley, Mateo D. Garwick, Robin P. Fenfield, Esme D. Northwell, Rafael N. Blackmore fractional vs integer claims in [$450, $500)!
+# Check <person>, <person>, <person>, <person>, <person> fractional vs integer claims in [$450, $500)!
 exp = df[(df["Source"] == "Expense Claims") & (df["Credit"] > 0)].copy()
 exp["is_int"] = (exp["Credit"] % 1.0 == 0.0)
 u5 = exp[(exp["Credit"] >= 450) & (exp["Credit"] < 500)]

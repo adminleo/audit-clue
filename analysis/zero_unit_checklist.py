@@ -3,10 +3,10 @@ Quick ZERO-UNIT targeted checks before spending surgical PBC units:
 1. ALL employees with 'final pay' -> check if ANY paid after leaving!
 2. ALL 8 Sales Reps monthly payroll (bonuses across all 13 months) & Q4 revenue
 3. Supplier mid-year shifts (lag shift, volume spike, unusual invoice patterns)
-4. Non-supplier Kofi/Cyrus wire dates vs delegations
+4. Non-supplier <person>/<person> wire dates vs delegations
 5. Covenant certificate math vs Trial Balance 2025
-6. Expense claim deep profile of top suspects (Diego Blackley, Aisha Langwell, Omar Carrman, Emil Merwood, Leslie Bradwell, Mateo, Robert)
-7. Check ALL duplicate-suffix AP invoices by supplier & preparer (Paxbridge Aisha vs Mei)
+6. Expense claim deep profile of top suspects (<person>, <person>, <person>, <person>, <person>, Mateo, Robert)
+7. Check ALL duplicate-suffix AP invoices by supplier & preparer (Paxbridge Aisha vs <person>)
 """
 from __future__ import annotations
 
@@ -72,9 +72,9 @@ for _, sr in sales_reps.iterrows():
     spikes = {k: round(v, 2) for k, v in p_sub.items() if v > np.median(list(p_sub.values())) * 1.3}
     print(f"  SR {emp} {sr['Name']:22s} ({sr['Person ID']}) | pay_spikes={spikes} | Q_rev={ {k: round(v,0) for k,v in s_sub.items()} }")
 
-print("\n=== 4. NON-SUPPLIER WIRE DATES FOR KOFI SELF-APPROVED (Ostside, Cambar, Lormont) & CYRUS (Jorbrook) ===")
+print("\n=== 4. NON-SUPPLIER WIRE DATES FOR <person> SELF-APPROVED (<counterparty>, <counterparty>, <counterparty>) & <person> (<counterparty>) ===")
 gw = df[(df["Source"] == "General") & (df["Memo"].str.startswith("Wire payment - ")) & (df["Credit"] > 0) & (df["Account"].str.startswith("CASH"))].copy()
-for target in ["Ostside Realty", "Cambar Agency", "Lormont Planning", "Jorbrook Architects", "Quinn D. Halworth", "Anton E. Stanmore", "Robin C. Greenmore"]:
+for target in ["<counterparty>", "<counterparty>", "<counterparty>", "<counterparty>", "<person>", "<person>", "<person>"]:
     sub = gw[gw["Memo"].str.contains(target, case=False, na=False)].sort_values("dt")
     print(f"  {target}: n={len(sub)} tot=${sub['Credit'].sum():,.2f} dates={str(sub['dt'].min().date())}..{str(sub['dt'].max().date())} preps={sub['Preparer'].value_counts().to_dict()} apprs={sub['Approver'].value_counts().to_dict()} first={sub.iloc[0]['Entry number']} last={sub.iloc[-1]['Entry number']}")
     # check any date outside 2025-01-18..2025-12-24
@@ -107,7 +107,7 @@ for sup, g in ap_inv.groupby("sup"):
 
 print("\n=== 6. CHECK EXPENSE CLAIMS PROFILE OF TOP SUSPECTS (MONTHS, ACCOUNTS, MEAN/LINE) ===")
 exp_l = df[(df["Source"] == "Expense Claims") & (df["Debit"] > 0)].copy()
-for pid in ["p-00179", "p-00117", "p-00053", "p-00339", "p-00226", "p-00262", "p-00066", "p-00152", "p-00309", "p-00255"]:
+for pid in ["p-XXXXX", "p-XXXXX", "p-XXXXX", "p-XXXXX", "p-XXXXX", "p-XXXXX", "p-XXXXX", "p-XXXXX", "p-XXXXX", "p-XXXXX"]:
     sub = exp_l[exp_l["Preparer ID"] == pid]
     ent = sub.groupby("Entry number").agg(dt=("dt", "first"), amt=("Debit", "sum"), n_l=("Line", "count"), appr=("Approver", "first"))
     info = staff_by_pid.get(pid, {})

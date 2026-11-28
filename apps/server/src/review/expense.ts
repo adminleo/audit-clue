@@ -6,6 +6,7 @@ import type { Config } from "../config.ts";
 import { parseHtml } from "../evidence/parse/html.ts";
 import type { ParsedDoc } from "../evidence/types.ts";
 import type { PbcClient, PbcDocument } from "../pbc/client.ts";
+import { confinedPath, inside } from "../safe-path.ts";
 
 function field(doc: ParsedDoc, label: string) {
   return doc.fields.find((f) => f.label.toLowerCase() === label)?.value;
@@ -93,7 +94,7 @@ export function readReviews(cfg: Config): ExpenseReview[] {
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
     .filter((f) => f.endsWith(".json"))
-    .map((f) => ExpenseReview.parse(JSON.parse(readFileSync(join(dir, f), "utf8"))))
+    .map((f) => ExpenseReview.parse(JSON.parse(readFileSync(inside(dir, f), "utf8"))))
     .sort((a, b) => b.difference - a.difference);
 }
 
@@ -114,7 +115,8 @@ export async function indexExpense(pbc: PbcClient, tx: string, download = false)
   const receipt = receipts[0]!;
   if (claim.document_id === receipt.document_id || [claim, receipt].some((d) => d.content_type !== "text/html")) return;
   const read = async (doc: PbcDocument) => {
-    const path = download ? await pbc.download(doc) : pbc.localPath(doc);
+    // Received documents are read only inside the PBC document folder (path guard, #24).
+    const path = confinedPath([pbc.docDir], download ? await pbc.download(doc) : pbc.localPath(doc));
     return existsSync(path) ? readFileSync(path, "utf8") : null;
   };
   const [claimHtml, receiptHtml] = await Promise.all([read(claim), read(receipt)]);
