@@ -223,9 +223,12 @@ const overLimit: TestDef = {
 
 const claimsSql = (
   limit: number,
-) => `SELECT extract(memo, 'employee ([0-9]+)') AS emp, document_number AS doc, any(tx_id) AS tx,
+) => `SELECT extract(memo, '([0-9]{4,})') AS emp, document_number AS doc, any(tx_id) AS tx,
   toString(min(posting_date)) AS day, sum(toFloat64(ifNull(debit, 0))) AS amt, toUInt32(count()) AS lines
 FROM ledger WHERE source = 'Expense Claims' GROUP BY emp, doc HAVING amt >= ${limit * NEAR_BAND} AND amt < ${limit}`;
+
+const binomialZ = (k: number, n: number, p: number) =>
+  n > 0 && p > 0 && p < 1 ? (k - n * p) / Math.sqrt(n * p * (1 - p)) : 0;
 
 const expenseNearLimit: TestDef = {
   test_id: "expense_near_limit",
@@ -240,14 +243,29 @@ const expenseNearLimit: TestDef = {
     const totals = new Map(
       (
         await f.db.rows<{ emp: string; n: number }>(
-          "SELECT extract(memo, 'employee ([0-9]+)') AS emp, toUInt32(uniqExact(document_number)) AS n FROM ledger WHERE source = 'Expense Claims' GROUP BY emp",
+          "SELECT extract(memo, '([0-9]{4,})') AS emp, toUInt32(uniqExact(document_number)) AS n FROM ledger WHERE source = 'Expense Claims' GROUP BY emp",
         )
       ).map((r) => [r.emp, r.n]),
     );
     const nearBy = new Map<string, number>();
-    for (const c of near) nearBy.set(c.emp, (nearBy.get(c.emp) ?? 0) + 1);
+    const nonWholeNearBy = new Map<string, number>();
+    let totalNonWholeNear = 0;
+    for (const c of near) {
+      nearBy.set(c.emp, (nearBy.get(c.emp) ?? 0) + 1);
+      if (Math.round(c.amt * 100) % 100 !== 0) {
+        nonWholeNearBy.set(c.emp, (nonWholeNearBy.get(c.emp) ?? 0) + 1);
+        totalNonWholeNear += 1;
+      }
+    }
+    const allClaimsTotal = [...totals.values()].reduce((s, v) => s + v, 0);
+    const nonWholeBaseRate = totalNonWholeNear / Math.max(allClaimsTotal, 1);
     const share = (emp: string) => (nearBy.get(emp) ?? 0) / Math.max(totals.get(emp) ?? 1, 1);
-    const flagged = (emp: string) => (totals.get(emp) ?? 0) >= MIN_CLAIMS && share(emp) >= NEAR_SHARE;
+    const flagged = (emp: string) => {
+      const nClaims = totals.get(emp) ?? 0;
+      if (nClaims >= MIN_CLAIMS && share(emp) >= NEAR_SHARE) return true;
+      const nw = nonWholeNearBy.get(emp) ?? 0;
+      return nw >= 4 && binomialZ(nw, nClaims, nonWholeBaseRate) >= 3;
+    };
     return run(
       {
         test_id: this.test_id,

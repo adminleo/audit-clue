@@ -9,8 +9,11 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig } from "../config.ts";
 import type { Db } from "../db.ts";
+import { computePairPMI, type WorkflowPair } from "../graph/analytics.ts";
+import { runPeerAnomalyDetection } from "./anomaly.ts";
 import { coversEntry, readControls, type Delegation, type EntryControl } from "./controls.ts";
 import { reconciliationLeads } from "./reconciliation.ts";
+import { type DetectorV1Switches, findingsToLeads, loadFreeRecordsFromDb, runDetectorsV1OnFree } from "./v1.ts";
 
 const NEAR_BAND = 0.9; // "just below" = within 10 % under a limit
 
@@ -58,17 +61,28 @@ async function context(ds: Dataset, db: Db, recordsDir: string): Promise<Ctx> {
   return { ds, db, people, delegations, controls: await readControls(recordsDir), delegationSources };
 }
 
-/** P3: many expense claims just under the second-approval limit. */
+const binomialZ = (k: number, n: number, p: number) =>
+  n > 0 && p > 0 && p < 1 ? (k - n * p) / Math.sqrt(n * p * (1 - p)) : 0;
+
+/** P3: many expense claims just under the second-approval limit (share >= 25% or non-whole binomial z >= 3). */
 async function expenseNearLimit(ctx: Ctx): Promise<Lead[]> {
   const rule = ctx.controls.expense;
   if (!rule) return [];
   const hi = rule.amount;
   const lo = hi * NEAR_BAND;
-  const rows = await ctx.db.rows<{ emp: string; n: string; near: string; repeats: string; sample_tx: string[] }>(
+  const rows = await ctx.db.rows<{
+    emp: string;
+    n: string;
+    near: string;
+    non_whole_near: string;
+    repeats: string;
+    sample_tx: string[];
+  }>(
     `WITH c AS (
-       SELECT extract(memo, 'employee ([0-9]+)') AS emp, document_number AS doc, sum(toFloat64(debit)) AS amt, any(tx_id) AS tx
+       SELECT extract(memo, '([0-9]{4,})') AS emp, document_number AS doc, sum(toFloat64(debit)) AS amt, any(tx_id) AS tx
        FROM ledger WHERE source = 'Expense Claims' AND debit > 0 GROUP BY emp, doc)
      SELECT emp, count() AS n, countIf(amt >= {lo:Float64} AND amt < {hi:Float64}) AS near,
+       countIf(amt >= {lo:Float64} AND amt < {hi:Float64} AND toInt64(round(amt * 100)) % 100 != 0) AS non_whole_near,
        count() - uniqExact(round(amt, 2)) AS repeats,
        arraySlice(groupArrayIf(tx, amt >= {lo:Float64} AND amt < {hi:Float64}), 1, 3) AS sample_tx
      FROM c WHERE emp != '' GROUP BY emp HAVING n >= 10`,
@@ -76,10 +90,25 @@ async function expenseNearLimit(ctx: Ctx): Promise<Lead[]> {
   );
   const byEmp = new Map([...ctx.people.values()].map((p) => [p.employee_no, p.person_id]));
   const stats = new Map(rows.flatMap((r) => (byEmp.has(r.emp) ? [[byEmp.get(r.emp)!, r] as const] : [])));
-  const flagged = new Set([...stats].filter(([, r]) => Number(r.near) / Number(r.n) >= 0.25).map(([p]) => p));
+  const totalClaims = [...stats.values()].reduce((s, r) => s + Number(r.n), 0);
+  const totalNonWholeNear = [...stats.values()].reduce((s, r) => s + Number(r.non_whole_near), 0);
+  const nonWholeBase = totalNonWholeNear / Math.max(totalClaims, 1);
+  const flagged = new Set(
+    [...stats]
+      .filter(([, r]) => {
+        const n = Number(r.n);
+        const near = Number(r.near);
+        const nw = Number(r.non_whole_near);
+        return near / n >= 0.25 || (nw >= 4 && binomialZ(nw, n, nonWholeBase) >= 3);
+      })
+      .map(([p]) => p),
+  );
   return [...flagged].map((p) => {
     const r = stats.get(p)!;
-    const weight = clamp((Number(r.near) / Number(r.n)) * 1.2);
+    const n = Number(r.n);
+    const nw = Number(r.non_whole_near);
+    const z = binomialZ(nw, n, nonWholeBase);
+    const weight = clamp(Math.max((Number(r.near) / n) * 1.2, z / 10));
     const base = peerRate(flagged, [...stats.keys()], ctx.people, p);
     return Lead.parse({
       lead_id: `v0-exp-${p}`,
@@ -91,7 +120,7 @@ async function expenseNearLimit(ctx: Ctx): Promise<Lead[]> {
         {
           detector_id: "expense_near_limit",
           pattern_id: "P3",
-          summary: `${r.near} of ${r.n} claims between ${lo} and ${hi}; ${r.repeats} repeated amounts`,
+          summary: `${r.near} of ${r.n} claims between ${lo} and ${hi} (${nw} non-whole, z=${z.toFixed(1)}); ${r.repeats} repeated amounts`,
           tx_ids: r.sample_tx,
           zip_paths: [rule.path],
           weight: round(weight),
@@ -219,15 +248,126 @@ async function approvalOverLimit(ctx: Ctx): Promise<Lead[]> {
 
 export const DETECTORS = [expenseNearLimit, selfApproval, approvalOverLimit];
 
+/** Independent switches for every detection layer wired into `runDetectors` (omitted flags default to `true`). */
+export type DetectorStackSwitches = {
+  v0?: boolean;
+  reconciliation?: boolean;
+  v1?: boolean;
+  v1Sub?: DetectorV1Switches;
+  peerAnomaly?: boolean;
+  graphPmi?: boolean;
+};
+
 export async function runDetectors(
   ds: Dataset,
   db: Db,
   recordsDir = join(loadConfig(ds).dataDir, "records"),
+  switches: DetectorStackSwitches = {},
 ): Promise<Lead[]> {
   if (!(await db.hasTable("persons"))) return [];
   const ctx = await context(ds, db, recordsDir);
-  const leads = (await Promise.all(DETECTORS.map((d) => d(ctx)))).flat();
-  const employees = new Map([...ctx.people].map(([id, person]) => [person.employee_no, id]));
-  leads.push(...(await reconciliationLeads(ds, db, ctx.controls.closes, employees)));
-  return leads.sort((a, b) => b.suspicion_score - a.suspicion_score);
+  const leads: Lead[] = [];
+
+  if (switches.v0 !== false) {
+    leads.push(...(await Promise.all(DETECTORS.map((d) => d(ctx)))).flat());
+  }
+  if (switches.reconciliation !== false) {
+    const employees = new Map([...ctx.people].map(([id, person]) => [person.employee_no, id]));
+    leads.push(...(await reconciliationLeads(ds, db, ctx.controls.closes, employees)));
+  }
+
+  // Components 1–3 on the same single-pass FreeRecords load (all strictly free data, 0 units).
+  if (switches.v1 !== false || switches.peerAnomaly !== false || switches.graphPmi !== false) {
+    const fyEnd = ctx.controls.closes[0]?.day;
+    const free = await loadFreeRecordsFromDb(ds, db, { recordsDir, fiscalYearEnd: fyEnd });
+    if (free) {
+      if (switches.v1 !== false) {
+        const v1Results = runDetectorsV1OnFree(free, { switches: switches.v1Sub, fiscalYearEnd: fyEnd });
+        leads.push(...findingsToLeads(ds, v1Results));
+      }
+      if (switches.peerAnomaly !== false && free.staff.length >= 6) {
+        const anom = runPeerAnomalyDetection(free, { seed: 42, entityTypes: ["person"] });
+        for (const row of anom.flaggedRows.filter((r) => r.ensembleP <= 0.05 && r.sampleTxIds.length > 0).slice(0, 5)) {
+          const score = round(clamp((1 - row.ensembleP) * 0.85));
+          leads.push(
+            Lead.parse({
+              lead_id: `anom-person-${row.entityId}`,
+              dataset: ds,
+              person_id: row.entityId,
+              pattern_id: "PX",
+              hypothesis: `Statistical peer outlier across ledger activity (conformal p=${row.ensembleP}, BH q=${row.ensembleBhQ}).`,
+              signals: [
+                {
+                  detector_id: "peer_anomaly",
+                  pattern_id: "PX",
+                  summary: `Peer anomaly: conformal p=${row.ensembleP}, BH q=${row.ensembleBhQ}, cal=${row.calibrationSize} (${row.peerGroup})`,
+                  tx_ids: row.sampleTxIds.slice(0, 3),
+                  zip_paths: [],
+                  weight: score,
+                  base_rate: round(clamp(row.ensembleP)),
+                },
+              ],
+              suspicion_score: score,
+              candidate_tx: row.sampleTxIds.slice(0, 2).map((tx_id) => ({
+                tx_id,
+                reason: "Verify supporting documents for this peer-group statistical outlier.",
+                expected_value: score,
+              })),
+            }),
+          );
+        }
+      }
+      if (switches.graphPmi !== false && leads.length > 0) {
+        const riskyTx = new Set(leads.flatMap((l) => l.signals.flatMap((s) => s.tx_ids)));
+        const pairs: WorkflowPair[] = [];
+        const seenEntry = new Set<string>();
+        for (const l of free.ledger) {
+          if (seenEntry.has(l.entryNumber)) continue;
+          seenEntry.add(l.entryNumber);
+          if (l.preparerId && l.approverId && l.preparerId !== l.approverId) {
+            pairs.push({
+              leftId: l.preparerId,
+              rightId: l.approverId,
+              highRisk: riskyTx.has(l.entryNumber),
+              txId: l.entryNumber,
+            });
+          }
+        }
+        const pmiHits = computePairPMI(pairs, "preparer_approver", { minHighRiskCount: 2 }).filter((p) => p.pmi > 1.5);
+        for (const hit of pmiHits.slice(0, 3)) {
+          const score = round(clamp(0.5 + hit.pmi * 0.08));
+          leads.push(
+            Lead.parse({
+              lead_id: `pmi-${hit.leftId}-${hit.rightId}`,
+              dataset: ds,
+              person_id: hit.leftId,
+              pattern_id: "PX",
+              hypothesis: `Preparer ${hit.leftId} and approver ${hit.rightId} co-occur on high-risk entries far above baseline workflow (PMI=${hit.pmi}).`,
+              signals: [
+                {
+                  detector_id: "graph_pmi",
+                  pattern_id: "PX",
+                  summary: `High-risk pair with ${hit.rightId}: PMI=${hit.pmi}, lift=${hit.lift}× (${hit.highRiskCount} risky vs ${hit.normalCount} normal)`,
+                  tx_ids: hit.sampleTxIds.slice(0, 3),
+                  zip_paths: [],
+                  weight: score,
+                  base_rate: 0.05,
+                },
+              ],
+              suspicion_score: score,
+              candidate_tx: hit.sampleTxIds.slice(0, 2).map((tx_id) => ({
+                tx_id,
+                reason: `Check correspondence and approvals between ${hit.leftId} and ${hit.rightId} on this entry.`,
+                expected_value: score,
+              })),
+            }),
+          );
+        }
+      }
+    }
+  }
+
+  const dedup = new Map<string, Lead>();
+  for (const l of leads) if (!dedup.has(l.lead_id)) dedup.set(l.lead_id, l);
+  return [...dedup.values()].sort((a, b) => b.suspicion_score - a.suspicion_score);
 }

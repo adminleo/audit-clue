@@ -363,6 +363,24 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
       }
     }
 
+    // Self-approval recorded via explicit approval override on a journal voucher (e.g. year-end window dressing).
+    const overrideRoutes = byField(".approval_route").filter((d) => /override/i.test(d.fact.value));
+    for (const dr of byField(".self_approval")) {
+      const matchingOverride = overrideRoutes.find(
+        (r) =>
+          (dr.item.tx_id && r.item.tx_id === dr.item.tx_id) ||
+          r.doc.ref.tx_ids.some((t) => dr.doc.ref.tx_ids.includes(t)),
+      );
+      if (matchingOverride && dr.party) {
+        set(
+          dr,
+          "supports",
+          docLabel(matchingOverride.doc),
+          `${who(dr.party)} self-approved journal entry via approval override`,
+        );
+      }
+    }
+
     const vendorBankChanges = byField("vendor_change_history.bank_change");
     const dupOverrides = byField(".dup_override");
     for (const dr of byField("change_history.bank_change")) {
