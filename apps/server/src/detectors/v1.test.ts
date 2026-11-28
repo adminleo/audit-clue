@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { DEFAULT_PROFILES, generateSyntheticCompany } from "../benchmark/generator.ts";
+import type { SchemeFinding } from "./scheme-first.ts";
 import { DETECTOR_V1_IDS, findingsToLeads, runDetectorsV1OnFree } from "./v1.ts";
 
 test("v1 detectors cover planted synthetic schemes, return person/entry/reason/settling doc, and toggle independently", () => {
@@ -24,7 +25,9 @@ test("v1 detectors cover planted synthetic schemes, return person/entry/reason/s
     // Every finding returns person, entry, reason, and settling document, and converts to valid Leads.
     for (const r of all) {
       for (const f of r.findings) {
-        expect(f.personId).toMatch(/^p-\d{5}$/);
+        // Scheme-first findings sit on a supplier or employee record until a document names who acted.
+        if (f.personId === "") expect((f as SchemeFinding).subject?.id).toBeTruthy();
+        else expect(f.personId).toMatch(/^p-\d{5}$/);
         expect(f.txId).toMatch(/^GJ-\d{4}-\d{7}$/);
         expect(f.reason.length).toBeGreaterThan(10);
         expect(f.settlingDocument.length).toBeGreaterThan(3);

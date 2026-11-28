@@ -24,6 +24,12 @@ export type CompanyProfile = {
   hardened?: boolean;
   /** "alt" rewrites every ledger memo into a different wording, so format-bound detectors fail visibly. */
   memoStyle?: "practice" | "alt";
+  /**
+   * Processor trap: more people in the roles that could commit the off-ledger schemes (HR business partners) and a
+   * staff directory sorted by name, so a detector that blames "the first HR person" or the clerk who keyed the
+   * entries points at an innocent. The culprit only shows in the documents.
+   */
+  processorTrap?: boolean;
 };
 
 export type LedgerLine = {

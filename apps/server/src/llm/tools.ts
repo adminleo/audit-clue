@@ -51,6 +51,7 @@ const MAX_ITEMS = 40;
 const leadSummary = (l: Lead) => ({
   lead_id: l.lead_id,
   person_id: l.person_id,
+  subject: l.subject,
   pattern_id: l.pattern_id,
   hypothesis: l.hypothesis,
   suspicion_score: l.suspicion_score,
