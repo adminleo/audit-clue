@@ -1,9 +1,9 @@
 /**
- * Cases (the main screen): case list (≈25 %), case file (≈40 %), evidence drawer docked (≈35 %, open by default).
- * Up/down moves through cases, Enter opens one, Esc closes the drawer.
+ * Cases: an overview of every case (↑ ↓, Enter), and one page per case with breadcrumbs, back, previous and next,
+ * the case file and its evidence docked next to it (← → move between cases, Backspace goes back).
  */
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router";
 import { z } from "zod";
 import {
   type WbCaseCard,
@@ -12,20 +12,21 @@ import {
   WbCaseFile as WbCaseFileSchema,
   type WbExplanation,
   type WbQuestion,
+  WbProgress,
   WbRequests,
+  WbTest,
   WbSent,
 } from "@audit-clue/contracts";
 import { api } from "../api.ts";
 import { useDecide, useWb, useWbCtx } from "./data.tsx";
 import { DrawerContent, useDrawer } from "./drawer.tsx";
-import { CaseGuide, caseEvidencePack, download, StoryView } from "./guide.tsx";
+import { caseEvidencePack, download, StoryView } from "./guide.tsx";
 import { n, of, usd } from "./format.ts";
 import {
   Btn,
   ConfirmDialog,
   decidedTitle,
   Dots,
-  draftBorder,
   Empty,
   ErrorLine,
   Num,
@@ -39,6 +40,7 @@ import {
 } from "./ui.tsx";
 
 const Cards = z.array(WbCaseCardSchema);
+const Tests = z.array(WbTest);
 
 const GROUPS: { title: string; states: WbCaseCard["state"][]; empty: string }[] = [
   { title: "Investigating", states: ["investigating", "supported"], empty: "Nothing under investigation yet." },
@@ -46,19 +48,16 @@ const GROUPS: { title: string; states: WbCaseCard["state"][]; empty: string }[] 
   { title: "Concluded · Cleared", states: ["concluded", "cleared"], empty: "Only the auditor moves cases here" },
 ];
 
-// ---- case list ------------------------------------------------------------------------------------
+// ---- overview -------------------------------------------------------------------------------------
 
-function CaseCard({
-  c,
-  selected,
-  cursor,
-  onOpen,
-}: {
-  c: WbCaseCard;
-  selected: boolean;
-  cursor: boolean;
-  onOpen: () => void;
-}) {
+/** Cards in list order: group by group, money at stake first. */
+function ordered(cards: WbCaseCard[]) {
+  return GROUPS.flatMap((g) =>
+    cards.filter((c) => g.states.includes(c.state)).sort((a, b) => Number(b.amount) - Number(a.amount)),
+  );
+}
+
+function CaseRow({ c, cursor, onOpen }: { c: WbCaseCard; cursor: boolean; onOpen: () => void }) {
   const fraud = c.state === "concluded" && c.conclusion === "fraud";
   const ref = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -71,86 +70,99 @@ function CaseCard({
       data-case-card
       onClick={onOpen}
       title={decidedTitle(c.decided)}
-      aria-current={selected ? "true" : undefined}
-      className={`flex w-full items-start gap-3 rounded-lg border bg-panel px-3.5 py-3 text-left transition ${draftBorder(c.decided)} ${
-        selected
-          ? "border-accent ring-1 ring-accent"
-          : fraud
-            ? "border-fraud"
-            : c.decided
-              ? "border-ink-2/35"
-              : "border-line-2"
-      } ${cursor && !selected ? "ring-2 ring-line-2" : ""} hover:border-ink-2/60`}
+      className={`grid w-full grid-cols-[240px_minmax(0,1fr)_100px_40px_16px] items-center gap-5 border-b border-line px-4 py-3.5 text-left transition hover:bg-bg ${cursor ? "bg-bg" : ""}`}
     >
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-[14px] font-semibold">{c.name}</span>
-        <span className="mt-0.5 block truncate text-[13px] text-muted">{c.reason}</span>
-        {(c.state === "concluded" || c.state === "cleared") && (
-          <span className={`mt-1 block text-[12px] font-medium ${fraud ? "text-fraud" : "text-muted"}`}>
-            {c.state === "cleared"
-              ? "Cleared"
-              : fraud
-                ? "Concluded · fraud"
-                : `Concluded · ${c.conclusion === "error" ? "error" : "no issue"}`}
-          </span>
-        )}
+      <span className="min-w-0">
+        <span className={`block truncate text-[15px] font-semibold ${fraud ? "text-fraud" : ""}`}>{c.name}</span>
+        <span className="block text-[12px] text-muted">
+          {STATE_LABEL[c.state]}
+          {c.decided ? "" : " · placed by the AI"}
+        </span>
       </span>
-      <Dots strength={c.strength} className="mt-1.5" />
+      <span className="truncate text-[14px] text-ink-2">{c.reason}</span>
+      <span className="num whitespace-nowrap text-right text-[13px] text-ink-2">{usd(c.amount)}</span>
+      <Dots strength={c.strength} />
+      <span aria-hidden className="text-faint">
+        ›
+      </span>
     </button>
   );
 }
 
-function CaseList({
-  cards,
-  selected,
-  cursor,
-  onOpen,
-}: {
-  cards: WbCaseCard[];
-  selected?: string;
-  cursor?: string;
-  onOpen: (id: string) => void;
-}) {
+/** The overview: every case on one calm page, grouped, strongest money first. ↑ ↓ move, Enter opens. */
+function CasesOverview({ list }: { list: WbCaseCard[] }) {
+  const navigate = useNavigate();
+  const progress = useWb("/api/wb/progress", WbProgress);
+  const tests = useWb("/api/wb/tests", Tests);
+  const flags = (tests.data ?? []).filter((t) => t.exceptions > 0).length;
+  const [cursor, setCursor] = useState(0);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement).closest("input, textarea, select, [contenteditable], [role=dialog]")) return;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        setCursor((i) => Math.min(Math.max(i + (e.key === "ArrowDown" ? 1 : -1), 0), list.length - 1));
+      }
+      if (e.key === "Enter" && list[cursor]) void navigate(`/app/cases/${list[cursor].case_id}`);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [list, cursor, navigate]);
+  const p = progress.data;
   return (
-    <div className="flex flex-col gap-7">
+    <div className="mx-auto w-full max-w-5xl px-8 py-8">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Cases</h1>
+          {p && (
+            <p className="mt-1 text-[14px] text-muted">
+              From <span className="num text-ink-2">{n(p.ledger_lines)}</span> ledger lines and{" "}
+              <span className="num text-ink-2">{n(p.record_files)}</span> record files ·{" "}
+              <span className="num text-ink-2">{list.length}</span> cases, found by{" "}
+              <Link
+                to="/app/tests"
+                className="text-ink-2 underline decoration-line-2 underline-offset-2 hover:decoration-ink"
+              >
+                {flags} red flags
+              </Link>
+            </p>
+          )}
+        </div>
+        <div className="flex items-center gap-3">
+          <span className="text-[12px] text-faint">↑ ↓ move · Enter opens</span>
+          <Btn size="sm" kind="primary" onClick={() => void navigate("/app/chat")}>
+            Walk me through them
+          </Btn>
+        </div>
+      </div>
       {GROUPS.map((g) => {
-        const items = cards.filter((c) => g.states.includes(c.state));
+        const items = list.filter((c) => g.states.includes(c.state));
         return (
-          <section key={g.title} aria-label={g.title}>
-            <h2 className="mb-2.5 flex items-baseline justify-between text-[12px] font-semibold uppercase tracking-[0.06em] text-muted">
+          <section key={g.title} aria-label={g.title} className="mt-8">
+            <h2 className="mb-1 flex items-baseline justify-between px-4 text-[12px] font-semibold uppercase tracking-[0.06em] text-muted">
               {g.title}
               <span className="num font-normal normal-case tracking-normal text-faint">
-                {of(items.length, cards.length)}
+                {of(items.length, list.length)}
               </span>
             </h2>
             {items.length ? (
-              <div className="flex flex-col gap-2">
+              <div className="border-t border-line">
                 {items.map((c) => (
-                  <CaseCard
+                  <CaseRow
                     key={c.case_id}
                     c={c}
-                    selected={c.case_id === selected}
-                    cursor={c.case_id === cursor}
-                    onOpen={() => onOpen(c.case_id)}
+                    cursor={list[cursor]?.case_id === c.case_id}
+                    onOpen={() => void navigate(`/app/cases/${c.case_id}`)}
                   />
                 ))}
               </div>
             ) : (
-              <p className="rounded-lg border border-dashed border-line-2 px-3 py-4 text-center text-[13px] text-muted">
-                {g.empty}
-              </p>
+              <p className="border-t border-line px-4 py-4 text-[13px] text-muted">{g.empty}</p>
             )}
           </section>
         );
       })}
     </div>
-  );
-}
-
-/** Cards in list order: group by group, money at stake first. */
-function ordered(cards: WbCaseCard[]) {
-  return GROUPS.flatMap((g) =>
-    cards.filter((c) => g.states.includes(c.state)).sort((a, b) => Number(b.amount) - Number(a.amount)),
   );
 }
 
@@ -442,6 +454,29 @@ function YourCall({ file, onRequested }: { file: WbCaseFile; onRequested: () => 
   );
 }
 
+/** "Found by": the red flags that put this person on the list, each linking to the Red flags page. */
+function FoundBy({ ids }: { ids: string[] }) {
+  const tests = useWb(ids.length ? "/api/wb/tests" : null, Tests);
+  const titles = ids.map((id) => tests.data?.find((t) => t.test_id === id)).filter((t): t is WbTest => !!t);
+  if (!titles.length) return null;
+  return (
+    <p className="mt-1.5 text-[13px] text-muted">
+      Found by{" "}
+      {titles.map((t, i) => (
+        <span key={t.test_id}>
+          {i > 0 && ", "}
+          <Link
+            to="/app/tests"
+            className="text-ink-2 underline decoration-line-2 underline-offset-2 hover:decoration-ink"
+          >
+            {t.title}
+          </Link>
+        </span>
+      ))}
+    </p>
+  );
+}
+
 function CaseFileView({ caseId, story, onStory }: { caseId: string; story: boolean; onStory: (on: boolean) => void }) {
   const state = useWb(`/api/wb/cases/${caseId}`, WbCaseFileSchema);
   const [packing, setPacking] = useState(false);
@@ -485,6 +520,7 @@ function CaseFileView({ caseId, story, onStory }: { caseId: string; story: boole
             · <Num source={file.default_source}>{usd(c.amount)}</Num> at stake
             {!c.decided && <span className="text-faint"> · placed by the AI</span>}
           </p>
+          <FoundBy ids={file.tests} />
         </div>
         <div className="flex shrink-0 flex-col items-end gap-2">
           <div className="flex gap-1.5">
@@ -561,114 +597,87 @@ function CaseFileView({ caseId, story, onStory }: { caseId: string; story: boole
 
 // ---- the screen -----------------------------------------------------------------------------------
 
-export function CasesScreen() {
-  const { caseId } = useParams();
+/** A case on its own page: breadcrumbs and back, the case file, and its evidence docked next to it. */
+function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
   const navigate = useNavigate();
-  const { setDocked, stack } = useDrawer();
-  const cards = useWb("/api/wb/cases", Cards);
-  const file = useWb(caseId ? `/api/wb/cases/${caseId}` : null, WbCaseFileSchema);
-  // Drawer tabs: the evidence behind a claim, or the Guide. Opening a source shows the evidence again.
-  const [tab, setTab] = useState<"evidence" | "guide">("evidence");
-  const [seenStack, setSeenStack] = useState(stack);
-  if (seenStack !== stack) {
-    setSeenStack(stack);
-    if (stack.length) setTab("evidence");
-  }
-  const [storyFor, setStoryFor] = useState<string | null>(null);
-  const list = useMemo(() => ordered(cards.data ?? []), [cards.data]);
-  // The keyboard cursor follows the open case until the arrows move it.
-  const [moved, setMoved] = useState<{ from: string | undefined; to: string } | null>(null);
-  const cursor = moved && moved.from === caseId ? moved.to : caseId;
+  const { setDocked, close } = useDrawer();
+  const [story, setStory] = useState(false);
+  const i = list.findIndex((c) => c.case_id === caseId);
+  const prev = i > 0 ? list[i - 1] : undefined;
+  const next = i >= 0 ? list[i + 1] : undefined;
+  const name = list[i]?.name ?? "Case";
 
   useEffect(() => {
     setDocked(true);
-    return () => setDocked(false);
-  }, [setDocked]);
-
-  // No case in the URL: open the first one.
-  useEffect(() => {
-    if (!caseId && list[0]) void navigate(`/app/cases/${list[0].case_id}`, { replace: true });
-  }, [caseId, list, navigate]);
-
+    // Leaving the page closes its evidence, so it does not float over the next screen.
+    return () => {
+      setDocked(false);
+      close();
+    };
+  }, [setDocked, close]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement;
-      if (t.closest("input, textarea, select, [contenteditable], [role=dialog]")) return;
-      if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Enter") return;
-      const i = list.findIndex((c) => c.case_id === cursor);
-      if (e.key === "Enter") {
-        const onCard = !t.closest("button, a") || t.closest("[data-case-card]");
-        if (cursor && cursor !== caseId && onCard) void navigate(`/app/cases/${cursor}`);
-        return;
-      }
-      e.preventDefault();
-      const next = list[Math.min(Math.max(i + (e.key === "ArrowDown" ? 1 : -1), 0), list.length - 1)];
-      if (next) setMoved({ from: caseId, to: next.case_id });
+      if ((e.target as HTMLElement).closest("input, textarea, select, [contenteditable], [role=dialog]")) return;
+      if (e.key === "ArrowLeft" && prev) void navigate(`/app/cases/${prev.case_id}`);
+      if (e.key === "ArrowRight" && next) void navigate(`/app/cases/${next.case_id}`);
+      if (e.key === "Backspace") void navigate("/app/cases");
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [list, cursor, caseId, navigate]);
+  }, [prev, next, navigate]);
 
   return (
-    <div className="grid h-full min-h-0 flex-1 grid-cols-[25fr_40fr_35fr]">
-      <Column className="border-r border-line bg-bg">
-        <div className="mb-5 flex items-baseline justify-between">
-          <h1 className="text-[18px] font-semibold tracking-[-0.01em]">Cases</h1>
-          <span className="text-[12px] text-faint">↑ ↓ move · Enter opens</span>
-        </div>
-        {cards.error && <ErrorLine error={cards.error} />}
-        {!cards.data && !cards.error && <Working>Weighing the test results into cases…</Working>}
-        {cards.data &&
-          (cards.data.length ? (
-            <CaseList
-              cards={list}
-              selected={caseId}
-              cursor={cursor}
-              onOpen={(id) => void navigate(`/app/cases/${id}`)}
-            />
-          ) : (
-            <Empty>No cases yet. Pursue an exception group on Tests and its people show up here.</Empty>
-          ))}
-      </Column>
-      <Column className="bg-panel">
-        {caseId ? (
-          <CaseFileView caseId={caseId} story={storyFor === caseId} onStory={(on) => setStoryFor(on ? caseId : null)} />
-        ) : (
-          <Working>Opening the first case…</Working>
-        )}
-      </Column>
-      <aside
-        className="flex min-h-0 flex-col overflow-hidden border-l border-line bg-panel"
-        aria-label="Evidence and Guide"
+    <div className="flex min-h-0 flex-1 flex-col">
+      <nav
+        aria-label="Breadcrumb"
+        className="flex items-center gap-3 border-b border-line bg-panel px-8 py-2.5 text-[14px]"
       >
-        <div role="tablist" className="flex gap-1 border-b border-line px-4 pt-2">
-          {(["evidence", "guide"] as const).map((t) => (
-            <button
-              key={t}
-              role="tab"
-              aria-selected={tab === t}
-              onClick={() => setTab(t)}
-              className={`-mb-px border-b-2 px-3 py-1.5 text-[13px] ${tab === t ? "border-ink font-medium text-ink" : "border-transparent text-muted hover:text-ink"}`}
-            >
-              {t === "evidence" ? "Evidence" : "Guide"}
-            </button>
-          ))}
+        <Link to="/app/cases" className="text-[18px] leading-none text-muted hover:text-ink" aria-label="Back to cases">
+          ←
+        </Link>
+        <Link to="/app/cases" className="text-muted hover:text-ink">
+          Cases
+        </Link>
+        <span className="text-faint">/</span>
+        <span className="font-medium">{name}</span>
+        {i >= 0 && (
+          <span className="num text-[12px] text-faint">
+            {i + 1} of {list.length}
+          </span>
+        )}
+        <span className="ml-auto flex items-center gap-1.5">
+          <Link to={`/app/chat?case=${caseId}`} className="mr-2 text-[13px] font-medium text-accent hover:underline">
+            Discuss in Chat
+          </Link>
+          <Btn size="sm" disabled={!prev} onClick={() => prev && void navigate(`/app/cases/${prev.case_id}`)}>
+            ‹ Previous
+          </Btn>
+          <Btn size="sm" disabled={!next} onClick={() => next && void navigate(`/app/cases/${next.case_id}`)}>
+            Next ›
+          </Btn>
+        </span>
+      </nav>
+      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_minmax(380px,40%)]">
+        <div className="min-h-0 overflow-y-auto bg-panel px-10 py-7">
+          <div className="mx-auto max-w-[760px]">
+            <CaseFileView caseId={caseId} story={story} onStory={setStory} />
+          </div>
         </div>
-        <div className="min-h-0 flex-1">
-          {tab === "evidence" ? (
-            <DrawerContent docked />
-          ) : (
-            <CaseGuide
-              file={file.data?.card.case_id === caseId ? file.data : undefined}
-              onStory={() => caseId && setStoryFor(caseId)}
-            />
-          )}
-        </div>
-      </aside>
+        <aside className="min-h-0 overflow-hidden border-l border-line bg-panel" aria-label="Evidence">
+          <DrawerContent docked />
+        </aside>
+      </div>
     </div>
   );
 }
 
-function Column({ children, className = "" }: { children: ReactNode; className?: string }) {
-  return <div className={`min-h-0 overflow-y-auto px-7 py-6 ${className}`}>{children}</div>;
+/** /app/cases: the overview. /app/cases/:id: one case. */
+export function CasesScreen() {
+  const { caseId } = useParams();
+  const cards = useWb("/api/wb/cases", Cards);
+  const list = useMemo(() => ordered(cards.data ?? []), [cards.data]);
+  if (cards.error) return <ErrorLine error={cards.error} />;
+  if (!cards.data) return <Working>Weighing the test results into cases…</Working>;
+  if (!list.length) return <Empty>No cases yet. Pursue an exception group on Tests and its people show up here.</Empty>;
+  return caseId ? <CaseDetail key={caseId} caseId={caseId} list={list} /> : <CasesOverview list={list} />;
 }

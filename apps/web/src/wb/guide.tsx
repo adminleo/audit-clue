@@ -1,13 +1,11 @@
 /**
- * The Guide (a tab of the docked drawer on Cases), "Tell me the story" (the case file read out hop by hop while the
- * drawer shows each source) and the per-case evidence pack. The Guide words and explains; the case file and the
- * auditor decide. Nothing here sends a request or records a decision.
+ * "Tell me the story" (the case file read out step by step while the drawer shows each source), the per-case evidence
+ * pack, and helpers the Chat screen shares. Nothing here sends a request or records a decision.
  */
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { z } from "zod";
 import { type WbCaseFile, WbSourceView, type WbSourceRef } from "@audit-clue/contracts";
 import { api } from "../api.ts";
-import { useLlmEnabled } from "../components/llm.ts";
 import { useDrawer } from "./drawer.tsx";
 import { usd } from "./format.ts";
 import { Btn, SourceChip, STATE_LABEL, STRENGTH_LABEL } from "./ui.tsx";
@@ -17,11 +15,7 @@ const AskSource = z.union([
   z.object({ document_id: z.string(), quote: z.string() }),
   z.object({ zip_path: z.string() }),
 ]);
-const Answer = z.object({
-  sentences: z.array(z.object({ text: z.string(), sources: z.array(AskSource) })),
-  dropped: z.int(),
-});
-const sourceOf = (s: z.infer<typeof AskSource>): WbSourceRef =>
+export const sourceOf = (s: z.infer<typeof AskSource>): WbSourceRef =>
   "tx_id" in s
     ? { source_id: `tx:${s.tx_id}`, label: s.tx_id }
     : "zip_path" in s
@@ -96,173 +90,6 @@ export function StoryView({ file, onDone }: { file: WbCaseFile; onDone: () => vo
       </ol>
       {shown < steps.length && <p className="text-[13px] text-muted">Each step opens its source on the right…</p>}
     </article>
-  );
-}
-
-type Msg = { id: number; from: "guide" | "you"; body: ReactNode; gemini?: boolean };
-
-/** The Guide tab: follows the open case, explains it in plain words, answers questions with sources. */
-export function CaseGuide({ file, onStory }: { file: WbCaseFile | undefined; onStory: () => void }) {
-  const llm = useLlmEnabled();
-  const { open } = useDrawer();
-  const [msgs, setMsgs] = useState<Msg[]>([]);
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [secs, setSecs] = useState(0);
-  const end = useRef<HTMLDivElement>(null);
-  const say = (m: Omit<Msg, "id">) => setMsgs((xs) => [...xs, { ...m, id: xs.length + 1 }]);
-
-  useEffect(() => {
-    end.current?.scrollIntoView({ block: "end" });
-  }, [msgs.length, busy]);
-  useEffect(() => {
-    if (!busy) return;
-    const t = setInterval(() => setSecs((s) => s + 1), 1000);
-    return () => clearInterval(t);
-  }, [busy]);
-
-  if (!file) return <div className="p-6 text-[13px] text-muted">Open a case and I will walk you through it.</div>;
-  const first = file.card.name.split(" ")[0] ?? file.card.name;
-
-  async function ask(q: string) {
-    say({ from: "you", body: q });
-    if (!llm) {
-      say({ from: "guide", body: "Free questions need Gemini, which is not configured on this server." });
-      return;
-    }
-    setSecs(0);
-    setBusy(true);
-    try {
-      const a = await api("/api/llm/ask", Answer, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: q, person_id: file!.card.person_id }),
-      });
-      say({
-        from: "guide",
-        gemini: true,
-        body: a.sentences.length ? (
-          <>
-            {a.sentences.map((s, i) => (
-              <p key={i} className="mt-1.5 first:mt-0">
-                {s.text}{" "}
-                {s.sources.map((src, j) => (
-                  <SourceChip key={j} source={sourceOf(src)} className="mx-0.5" />
-                ))}
-              </p>
-            ))}
-            {a.dropped > 0 && (
-              <p className="mt-2 text-[12px] text-muted">
-                {a.dropped} sentence{a.dropped === 1 ? "" : "s"} without a source removed.
-              </p>
-            )}
-          </>
-        ) : (
-          "Nothing in our data answers that with a source."
-        ),
-      });
-    } catch (err) {
-      say({ from: "guide", body: `Gemini did not answer: ${(err as Error).message}` });
-    }
-    setBusy(false);
-  }
-
-  function submit(e: FormEvent) {
-    e.preventDefault();
-    const q = text.trim();
-    if (!q || busy) return;
-    setText("");
-    if (/story/i.test(q)) onStory();
-    else void ask(q);
-  }
-
-  const now: Msg = {
-    id: 0,
-    from: "guide",
-    body: (
-      <>
-        <p>
-          <span className="font-semibold">{file.card.name}</span>: {file.card.reason}.
-        </p>
-        <p className="mt-2">
-          {STATE_LABEL[file.card.state]} · {STRENGTH_LABEL[file.card.strength].toLowerCase()} · {usd(file.card.amount)}{" "}
-          at stake
-          {file.card.decided ? "" : " · placed by the AI, not decided yet"}.
-        </p>
-        <p className="mt-2">
-          Next: <span className="font-medium">{file.your_call.label}</span>. {file.your_call.consequence}
-        </p>
-        {file.suggest_clear && <p className="mt-2 text-checked">An innocent explanation fits: consider clearing.</p>}
-      </>
-    ),
-  };
-
-  return (
-    <div className="flex h-full flex-col">
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
-        <div className="flex flex-col gap-5 text-[14px] leading-relaxed">
-          {[now, ...msgs].map((m) =>
-            m.from === "you" ? (
-              <p key={m.id} className="self-end rounded-2xl rounded-br-md bg-ink px-3.5 py-2 text-white">
-                {m.body}
-              </p>
-            ) : (
-              <div key={m.id}>
-                <div className="text-ink">{m.body}</div>
-                {m.id === 0 && (
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    <Btn size="sm" kind="primary" onClick={onStory}>
-                      Tell me the story
-                    </Btn>
-                    <Btn size="sm" onClick={() => open(file.default_source)}>
-                      Show the main evidence
-                    </Btn>
-                  </div>
-                )}
-                <p className="mt-1.5 text-[11px] text-faint">
-                  {m.gemini ? "Worded by Gemini · only sentences with a source are kept" : "From the case file"}
-                </p>
-              </div>
-            ),
-          )}
-          {busy && (
-            <p className="text-[13px] text-muted">
-              Reading the cases and the ledger… <span className="num">{secs}</span> s
-              {secs >= 5 && " · this can take up to 30 s"}
-            </p>
-          )}
-          <div ref={end} />
-        </div>
-      </div>
-      <form onSubmit={submit} className="border-t border-line px-5 py-3">
-        <div className="mb-2 flex flex-wrap gap-1.5">
-          {["Tell me the story", `Who approved ${first}'s entries?`, `Why is ${first} a case?`].map((s) => (
-            <button
-              key={s}
-              type="button"
-              disabled={busy}
-              onClick={() => (/story/i.test(s) ? onStory() : void ask(s))}
-              className="rounded-full border border-line-2 px-2.5 py-0.5 text-[12px] text-ink-2 hover:border-ink-2 disabled:opacity-50"
-            >
-              {s}
-            </button>
-          ))}
-        </div>
-        <div className="flex gap-2">
-          <input
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            maxLength={500}
-            aria-label="Ask the Guide"
-            placeholder={`Ask about ${first}…`}
-            className="min-w-0 flex-1 rounded-lg border border-line-2 bg-panel px-3 py-1.5 text-[14px] outline-none focus:border-ink-2"
-          />
-          <Btn size="sm" kind="primary" type="submit" disabled={busy || !text.trim()}>
-            Ask
-          </Btn>
-        </div>
-      </form>
-    </div>
   );
 }
 
