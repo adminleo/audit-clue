@@ -17,6 +17,8 @@
   "dependencies": {
     "@audit-clue/contracts": "workspace:*",
     "@simplewebauthn/server": "14.1.0",
+    "@vonage/auth": "1.19.1",
+    "@vonage/verify2": "1.23.1",
     "chdb": "^3.6.0",
     "graphology": "^0.26.0",
     "graphology-shortest-path": "^2.1.0",
