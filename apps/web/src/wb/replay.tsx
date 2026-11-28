@@ -1,16 +1,16 @@
 /**
- * How the audit was done, replayed for one person: the books scanned, the red flags tripped, could / did / gain,
+ * How the audit was done, replayed for one person: the red flags that pointed at them, could / did / gain,
  * the innocent explanations ruled out, what was checked and where it stands. Each step carries its evidence (a
  * chip that opens it beside the replay).
  * Read-only: nothing here requests documents or records a decision.
  */
 import { type ReactNode, useEffect, useState } from "react";
 import { z } from "zod";
-import { WbCaseFile, WbProgress, type WbSourceRef, WbTest } from "@audit-clue/contracts";
+import { WbCaseFile, type WbSourceRef, WbTest } from "@audit-clue/contracts";
 import { useWb } from "./data.tsx";
 import { type StepKind, StepExplanation, StepInfo } from "./explain.tsx";
 import { RelatedReviews } from "../pages/ExpenseReviews.tsx";
-import { n, usd } from "./format.ts";
+import { usd } from "./format.ts";
 import { Btn, SourceChip, STATE_LABEL, STRENGTH_LABEL, Working } from "./ui.tsx";
 
 const Tests = z.array(WbTest);
@@ -56,7 +56,6 @@ const EXPLANATION: Record<string, { word: string; tone: Step["tone"] }> = {
 export function AuditReplay({ caseId }: { caseId: string }) {
   const state = useWb(`/api/wb/cases/${caseId}`, WbCaseFile);
   const tests = useWb("/api/wb/tests", Tests);
-  const progress = useWb("/api/wb/progress", WbProgress);
   const f = state.data?.card.case_id === caseId ? state.data : undefined;
   // A case already replayed this session opens at the end (shown = Infinity), as if "Skip to the end" was pressed.
   const [shown, setShown] = useState(() => (replayedCases().includes(caseId) ? Infinity : 1));
@@ -72,23 +71,9 @@ export function AuditReplay({ caseId }: { caseId: string }) {
 
   const steps: Step[] = [];
   if (f) {
-    const p = progress.data;
     const flags = (tests.data ?? []).filter(
       (t) => t.unexplained > 0 && t.status !== "dismissed" && t.people.some((x) => x.person_id === f.card.person_id),
     );
-    steps.push({
-      kind: "scan",
-      text: p ? `${p.ledger_lines} ledger lines and ${p.record_files} record files read, no requests used.` : "",
-      title: "Scanned the books",
-      body: p ? (
-        <>
-          Every one of <span className="num">{n(p.ledger_lines)}</span> ledger lines and{" "}
-          <span className="num">{n(p.record_files)}</span> record files, for free: no requests used.
-        </>
-      ) : (
-        "The whole ledger and the company records, for free."
-      ),
-    });
     steps.push({
       kind: "signs",
       text: flags.length ? flags.map((t) => t.title).join("; ") : f.card.reason,
