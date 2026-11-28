@@ -55,21 +55,17 @@ export function ScoreTable({ label, total, stages }: { label: string; total: num
   );
 }
 
-export function PracticeScoreTable({ total, detection, proof }: { total: number; detection?: Counts; proof?: Counts }) {
+export function PracticeScoreTable({ total, detection }: { total: number; detection?: Counts }) {
   return (
     <>
       <p className="mt-1 text-sm text-muted">
         The Practice checker confirmed {n(total)} {total === 1 ? "person" : "people"}. Detection counts people flagged
-        for investigation. Documentary proof requires records linking a person to both a benefit and its concealment or
-        self-approval.
+        for investigation.
       </p>
       <ScoreTable
         label="Practice scores"
         total={total}
-        stages={[
-          { stage: "Detected by the investigation", counts: detection },
-          { stage: "Proven from documents", counts: proof },
-        ]}
+        stages={[{ stage: "Detected by the investigation", counts: detection }]}
       />
     </>
   );
