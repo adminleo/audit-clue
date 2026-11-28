@@ -13,7 +13,11 @@
     "ingest": "vp run --filter @audit-clue/server ingest",
     "schemas": "vp run --filter @audit-clue/contracts schemas",
     "test": "bun test",
-    "check": "vp check"
+    "check": "vp check",
+    "user:bootstrap": "bun run --filter @audit-clue/server user:bootstrap",
+    "user:dev-admin": "bun run --filter @audit-clue/server user:dev-admin",
+    "user:clear-passkeys": "bun run --filter @audit-clue/server user:clear-passkeys",
+    "detect": "vp run --filter @audit-clue/server detect"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",

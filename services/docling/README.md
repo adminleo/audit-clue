@@ -2,6 +2,8 @@
 
 Persistent local Python extraction service using [IBM Docling](https://github.com/docling-project/docling) with tiered routing grounded in Practice dataset benchmarks (19 PDFs + 34 HTMLs, CPU).
 
+This standalone tool reproduces the CPU benchmarks. For the workbench's GPU and CPU deployment, see the [evidence reader](../../apps/server/src/evidence/README.md).
+
 ## Quickstart
 
 ```bash

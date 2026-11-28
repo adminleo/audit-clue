@@ -1,6 +1,11 @@
-/** People ↔ entries from the free data: preparer, approver, employee no in memo, sales rep. */
+/** People ↔ entries from the free data (preparer, approver, employee no in memo, sales rep) and the graph API. */
 import type { Graph, LedgerEntry, Person } from "@audit-clue/contracts";
 import type { Db } from "../db.ts";
+import { neighbourhood } from "./queries.ts";
+import { toServed } from "./routes.ts";
+
+export { addEdges, addNodes, addressId, buildFromFreeData, ensureGraph } from "./store.ts";
+export type { EdgeInput, NodeInput, Origin } from "./store.ts";
 
 const MEMO_EMPLOYEE = /\bemployee (\d+)/;
 const MEMO_SALES_REP = /\bSR (\d+)/;
@@ -78,7 +83,7 @@ type PersonRow = Omit<Person, "activity" | "manager_id"> & {
   entries_named_in_memo: string;
 };
 
-/** The person's master record, plus up to 200 entries they touched and the person ↔ entry graph. */
+/** The person's master record, plus up to 200 entries they touched and their neighbourhood in the stored graph. */
 export async function personCase(
   db: Db,
   personId: string,
@@ -135,12 +140,6 @@ export async function personCase(
     documentIds,
   );
 
-  const graph: Graph = { nodes: [{ id: personId, type: "person", label: person.name }], edges: [] };
-  for (const e of touched) {
-    graph.nodes.push({ id: e.tx_id, type: "entry", label: `${e.tx_id} ${e.source}` });
-    for (const p of e.persons.filter((p) => p.person_id === personId)) {
-      graph.edges.push({ source: personId, target: e.tx_id, relation: p.relation, evidence_id: null, tx_id: e.tx_id });
-    }
-  }
-  return { person, entries: touched, graph };
+  const view = await neighbourhood(db, personId);
+  return { person, entries: touched, graph: view ? toServed(view) : { nodes: [], edges: [] } };
 }

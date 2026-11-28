@@ -94,6 +94,9 @@ export const Lead = z.object({
 
 export const ComparedTo = z.object({ source: z.string(), value: z.string() });
 
+/** Where a quote sits on its page: PDF points, origin top-left (as a viewer draws the highlight). */
+export const Bbox = z.object({ l: z.number(), t: z.number(), r: z.number(), b: z.number() });
+
 export const EvidenceItem = z.object({
   evidence_id: z.string(),
   dataset: Dataset,
@@ -111,6 +114,8 @@ export const EvidenceItem = z.object({
   extractor: z.enum(["rule", "llm", "human"]),
   confidence: unit(),
   page: z.int().nullable().default(null),
+  /** Quote position on `page`, when the reader knew the layout (Docling). */
+  bbox: Bbox.nullable().optional(),
 });
 
 export const Document = z.object({
@@ -232,10 +237,17 @@ export const LedgerEntry = z.object({
   document_ids: z.array(z.string()),
 });
 
+/** Where a graph edge comes from: aggregated ledger entries, a records-zip file, a PBC document, or a person. */
+export const GraphOrigin = z.enum(["ledger", "records", "document", "human"]);
 export const GraphNode = z.object({
   id: z.string(),
-  type: z.enum(["person", "supplier", "customer", "entry", "document", "bank_account", "address"]),
+  /** `registry` = company registry no. (`REG-…`). */
+  type: z.enum(["person", "supplier", "customer", "entry", "document", "bank_account", "address", "registry"]),
   label: z.string(),
+  /** Job title for people. */
+  title: z.string().optional(),
+  /** The person the case file is about. */
+  focus: z.boolean().optional(),
 });
 export const GraphEdge = z.object({
   source: z.string(),
@@ -243,6 +255,19 @@ export const GraphEdge = z.object({
   relation: z.string(),
   evidence_id: z.string().nullable(),
   tx_id: z.string().nullable(),
+  /** Aggregated edges (e.g. "keyed 26 invoices"): sample of the entries behind it. */
+  tx_ids: z.array(z.string()).optional(),
+  /** Edge taken from a file in the records zip. */
+  zip_path: z.string().nullable().optional(),
+  count: z.number().optional(),
+  amount: z.number().optional(),
+  detail: z.string().optional(),
+  /** `refutes` marks an exculpating link, e.g. a declared interest. */
+  stance: Stance.optional(),
+  /** Edge read from a PBC document: its ID and the verbatim text (≤ 500 chars) that states the link. */
+  document_id: z.string().nullable().optional(),
+  quote: z.string().max(500).nullable().optional(),
+  origin: GraphOrigin.optional(),
 });
 export const Graph = z.object({ nodes: z.array(GraphNode), edges: z.array(GraphEdge) });
 
@@ -266,6 +291,103 @@ export const PbcRequestBody = z.object({
   reason: z.string().min(10),
   lead_id: z.string().nullable().default(null),
 });
+
+export const Role = z.enum(["admin", "auditor", "viewer"]);
+export const UserStatus = z.enum(["pending", "active", "rejected", "disabled"]);
+export const User = z.object({
+  user_id: z.string(),
+  email: z.string(),
+  name: z.string(),
+  role: Role,
+  /** Last three digits of the 2FA phone; the number itself never leaves the server. */
+  phone_hint: z.string(),
+  active: z.boolean(),
+  created_at: z.string(),
+  created_by: z.string().nullable(),
+  /** Self-signups start as pending until an admin approves (with a role) or rejects them. */
+  status: UserStatus.default("active"),
+  organisation: z.string().nullable().default(null),
+  consent_at: z.string().nullable().default(null),
+  approved_by: z.string().nullable().default(null),
+  approved_at: z.string().nullable().default(null),
+});
+/** A started Vonage Verify request (login second factor or accusation step-up). */
+/** Public self-signup; the phone is verified (Vonage) before the account exists, then an admin approves it. */
+export const SignupRequest = z.object({
+  name: z.string().trim().min(2).max(120),
+  email: z.email(),
+  organisation: z.string().trim().min(2).max(160),
+  phone: z.string().regex(/^\+\d{7,15}$/),
+  method: z.enum(["password", "passkey"]),
+  /** Required when method = password. */
+  password: z.string().min(12).max(256).optional(),
+  /** Terms + privacy; must be true, the server records time and text version. */
+  consent: z.literal(true),
+});
+export const SignupResponse = z.object({
+  signup_id: z.string(),
+  phone_hint: z.string(),
+  channels: z.array(z.string()).default(["sms"]),
+  mock: z.boolean().default(false),
+});
+/** `phone_verified`: the passkey step is next; `submitted`: waiting for an admin. Same answer for a taken email. */
+export const SignupStatus = z.object({
+  status: z.enum(["pending", "phone_verified", "submitted", "rejected", "failed", "expired"]),
+});
+export const ApproveBody = z.object({ role: Role });
+export const LoginResponse = z.object({
+  challenge_id: z.string(),
+  phone_hint: z.string(),
+  /** Fallback chain in order, Vonage channel names, e.g. ["whatsapp_interactive", "sms", "voice"]. */
+  channels: z.array(z.string()).default(["sms"]),
+  /** Local mock: the code is in the server log and a tap can be simulated. */
+  mock: z.boolean().default(false),
+});
+export const ChallengeStatus = z.enum(["pending", "approved", "rejected", "failed", "expired"]);
+/** Polled by the browser while the user taps "yes" in WhatsApp; `user` is set once a login turns into a session. */
+export const ChallengeStatusResponse = z.object({
+  status: ChallengeStatus,
+  channel: z.string().nullable().default(null),
+  user: User.nullable().default(null),
+});
+/** Step-up for one accusation draft: approved by this user's second factor at most 10 minutes ago, not used yet. */
+export const StepUpStatus = z.object({
+  draft_id: z.string(),
+  approved: z.boolean(),
+  approved_at: z.string().nullable().default(null),
+  expires_at: z.string().nullable().default(null),
+});
+export const Passkey = z.object({
+  credential_id: z.string(),
+  transports: z.array(z.string()).default([]),
+  created_at: z.string(),
+  last_used_at: z.string().nullable().default(null),
+});
+export const PasskeysResponse = z.object({ passkeys: z.array(Passkey) });
+/** WebAuthn options for @simplewebauthn/browser plus the server ticket that names the stored challenge. */
+export const WebauthnOptions = z.object({ ticket: z.string(), options: z.record(z.string(), z.unknown()) });
+/** Passkey login: a session (`user`), or a Vonage challenge when login 2FA is on for passkeys. */
+export const PasskeyLoginResponse = z.object({
+  user: User.nullable().default(null),
+  challenge: LoginResponse.nullable().default(null),
+});
+export const UserResponse = z.object({ user: User });
+export const UsersResponse = z.object({ users: z.array(User) });
+export const AuthEvent = z.object({
+  ts: z.string(),
+  user_id: z.string().nullable(),
+  email: z.string().nullable(),
+  event: z.string(),
+  detail: z.string().nullable(),
+});
+export const AuthEventsResponse = z.object({ events: z.array(AuthEvent) });
+export const PersonSummary = z.object({
+  person_id: z.string(),
+  name: z.string(),
+  title: z.string(),
+  department: z.string(),
+});
+export const PeopleResponse = z.array(PersonSummary);
 
 export const LogResponse = z.object({
   pbc: z.array(PbcLogEntry),
@@ -324,6 +446,115 @@ export const AdminFunnel = z.object({
   evidence_items: z.int(),
 });
 
+// ---- Figures drawn by F13 Espresso (admin dashboard) ------------------------
+
+/** Label languages Espresso accepts (F13 Espresso API, "Limits"). */
+export const ESPRESSO_LANGUAGES = [
+  "en",
+  "fr",
+  "de",
+  "es",
+  "it",
+  "pt-PT",
+  "pt-BR",
+  "nl",
+  "ca",
+  "eu",
+  "gl",
+  "cy",
+  "ga",
+  "mt",
+  "sv",
+  "da",
+  "nb",
+  "fi",
+  "is",
+  "pl",
+  "cs",
+  "sk",
+  "hu",
+  "sl",
+  "hr",
+  "ro",
+  "et",
+  "lv",
+  "lt",
+  "bg",
+  "sr",
+  "sr-Latn",
+  "bs",
+  "mk",
+  "sq",
+  "el",
+  "tr",
+  "uk",
+  "ru",
+  "be",
+  "zh-Hans",
+  "zh-Hant",
+  "ja",
+  "ko",
+  "id",
+  "ms",
+  "fil",
+  "vi",
+  "th",
+  "hi",
+  "bn",
+  "ar",
+  "fa",
+  "ur",
+  "he",
+] as const;
+export const EspressoLanguage = z.enum(ESPRESSO_LANGUAGES);
+
+/** What to draw. `labels`/`language` shape drawings only; `photo` drawings and diagrams. */
+export const FigureRequest = z.object({
+  request: z.string().trim().min(3).max(8000),
+  labels: z.boolean().default(true),
+  language: EspressoLanguage.default("en"),
+  photo: z.boolean().default(false),
+  /** Draw again even when the same request was drawn before. */
+  fresh: z.boolean().default(false),
+});
+
+export const FigureStatus = z.enum(["pending", "done", "error"]);
+
+export const Figure = z.object({
+  figure_id: z.string(),
+  dataset: Dataset,
+  status: FigureStatus,
+  request: z.string(),
+  labels: z.boolean(),
+  language: EspressoLanguage,
+  photo: z.boolean(),
+  preset_id: z.string().nullable(),
+  created_at: timestamp(),
+  finished_at: timestamp().nullable(),
+  latency_ms: z.int().nullable(),
+  svg_bytes: z.int().nullable(),
+  has_photo: z.boolean(),
+  error: z.object({ status: z.int().nullable(), code: z.string(), message: z.string() }).nullable(),
+});
+
+/** A figure built from this dataset's own data; the server writes the request text. */
+export const FigurePreset = z.object({
+  preset_id: z.string(),
+  title: z.string(),
+  description: z.string(),
+  request: z.string().nullable(),
+  /** Why this preset can't be drawn yet (e.g. no leads), else null. */
+  unavailable: z.string().nullable(),
+  figure: Figure.nullable(),
+});
+
+export const EspressoStatus = z.object({
+  configured: z.boolean(),
+  reachable: z.boolean(),
+  key_expires: z.string().nullable(),
+  error: z.string().nullable(),
+});
+
 export type Dataset = z.infer<typeof Dataset>;
 export type PatternId = z.infer<typeof PatternId>;
 export type LeadStatus = z.infer<typeof LeadStatus>;
@@ -331,14 +562,28 @@ export type Person = z.infer<typeof Person>;
 export type Signal = z.infer<typeof Signal>;
 export type Lead = z.infer<typeof Lead>;
 export type EvidenceItem = z.infer<typeof EvidenceItem>;
+export type Bbox = z.infer<typeof Bbox>;
 export type Document = z.infer<typeof Document>;
 export type Unavailable = z.infer<typeof Unavailable>;
 export type PbcLogEntry = z.infer<typeof PbcLogEntry>;
 export type AccusationDraft = z.infer<typeof AccusationDraft>;
 export type LlmCall = z.infer<typeof LlmCall>;
 export type ConfigResponse = z.infer<typeof ConfigResponse>;
+export type Role = z.infer<typeof Role>;
+export type UserStatus = z.infer<typeof UserStatus>;
+export type SignupResponse = z.infer<typeof SignupResponse>;
+export type User = z.infer<typeof User>;
+export type AuthEvent = z.infer<typeof AuthEvent>;
+export type LoginResponse = z.infer<typeof LoginResponse>;
+export type ChallengeStatusResponse = z.infer<typeof ChallengeStatusResponse>;
+export type StepUpStatus = z.infer<typeof StepUpStatus>;
+export type Passkey = z.infer<typeof Passkey>;
+export type PersonSummary = z.infer<typeof PersonSummary>;
 export type LedgerEntry = z.infer<typeof LedgerEntry>;
 export type Graph = z.infer<typeof Graph>;
+export type GraphOrigin = z.infer<typeof GraphOrigin>;
+export type GraphNode = z.infer<typeof GraphNode>;
+export type GraphEdge = z.infer<typeof GraphEdge>;
 export type PersonCase = z.infer<typeof PersonCase>;
 export type PlannerNext = z.infer<typeof PlannerNext>;
 export type LogResponse = z.infer<typeof LogResponse>;
@@ -349,6 +594,13 @@ export type AdminPeople = z.infer<typeof AdminPeople>;
 export type AdminAccount = z.infer<typeof AdminAccount>;
 export type AdminRecords = z.infer<typeof AdminRecords>;
 export type AdminFunnel = z.infer<typeof AdminFunnel>;
+export type EspressoLanguage = z.infer<typeof EspressoLanguage>;
+export type FigureRequest = z.infer<typeof FigureRequest>;
+export type Figure = z.infer<typeof Figure>;
+export type FigurePreset = z.infer<typeof FigurePreset>;
+export type EspressoStatus = z.infer<typeof EspressoStatus>;
+
+export * from "./workbench.ts";
 
 /** Schemas written to contracts/*.schema.json. */
 export const SCHEMAS = {

@@ -41,6 +41,7 @@ Transitions belong to the planner (B). The detectors (A) only create `open` lead
 
 One fact read from one document, tied to one field.
 `evidence_id, dataset, lead_id|null, person_id|null, source ("pbc"|"zip"), document_id|null, zip_path|null, tx_id|null, field (e.g. "registry.owner", "invoice.payment_terms", "bank_account"), extracted_value, compared_to {source, value}|null, stance ("supports"|"refutes"|"neutral"), quote (verbatim text from the document, ≤500 chars), extractor ("rule"|"llm"|"human"), confidence (0..1), page|null`.
+Optional `bbox {l, t, r, b}|null`: where the quote sits on `page`, in PDF points with a top-left origin (set when the reader knew the layout, e.g. Docling), for the document viewer's highlight.
 Rule: an LLM-extracted item with `confidence < 0.7` cannot by itself move a lead to `proven`.
 
 ### Document (cache record) — `document.schema.json`
@@ -74,30 +75,35 @@ Every Gemini call, appended to the ClickHouse trail table `llm_calls`: `call_id,
 
 All responses are JSON objects matching the schemas above. Query `?dataset=` defaults to config.
 
-| Method | Path                                                | Returns                                                                                                   |
-| ------ | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| GET    | `/api/config`                                       | `{dataset, dry_run, budget:{limit, used, remaining}}`                                                     |
-| GET    | `/api/leads`                                        | `Lead[]` sorted by suspicion_score                                                                        |
-| GET    | `/api/leads/{lead_id}`                              | `Lead`                                                                                                    |
-| GET    | `/api/persons/{person_id}`                          | `{person: Person, leads: Lead[], entries: LedgerEntry[], graph: {nodes[], edges[]}}`                      |
-| GET    | `/api/entries/{tx_id}`                              | `LedgerEntry` (lines[] + linked people + cached document_ids)                                             |
-| GET    | `/api/documents/{document_id}`                      | `{document: Document, evidence: EvidenceItem[]}`; `/raw` serves the file                                  |
-| GET    | `/api/zip/{zip_path}`                               | `{zip_path, evidence: EvidenceItem[]}`; `?raw=1` serves the file                                          |
-| GET    | `/api/planner/next`                                 | `{tx_ids[], lead_id, reason, expected_value, units}`, or `null` when no lead has an unrequested candidate |
-| POST   | `/api/pbc`                                          | body `{tx_ids[], reason, lead_id}` → `PbcLogEntry` (goes through the cached client)                       |
-| GET    | `/api/drafts` / POST `/api/drafts` (`{lead_id}`)    | `AccusationDraft[]` / `AccusationDraft`                                                                   |
-| POST   | `/api/login`                                        | body `{user, password}` → session cookie                                                                  |
-| POST   | `/api/drafts/{draft_id}/approve`                    | body `{phrase, approved_by}` → starts Vonage Verify, returns draft (`approval.second_factor.request_id`)  |
-| POST   | `/api/drafts/{draft_id}/verify`                     | body `{code}` → draft `approved`                                                                          |
-| POST   | `/api/drafts/{draft_id}/send`                       | body `{confirm: true}` → draft with response                                                              |
-| POST   | `/api/drafts/{draft_id}/withdraw`                   | final only → draft                                                                                        |
-| GET    | `/api/log`                                          | `{pbc: PbcLogEntry[], accusations: AccusationDraft[], llm: LlmCall[]}` (queried from ClickHouse)          |
-| GET    | `/api/admin/overview`                               | `AdminOverview`: ledger/record counts, date range, total debits, self-approved and after-year-end counts  |
-| GET    | `/api/admin/monthly`                                | `AdminMonthly[]`: entries per month and source                                                            |
-| GET    | `/api/admin/people`                                 | `AdminPeople`: top preparers, top approvers, self-approvers                                               |
-| GET    | `/api/admin/accounts`                               | `AdminAccount[]`: lines, debit and credit per account                                                     |
-| GET    | `/api/admin/records` / `/api/admin/records/{table}` | records tables `{table, zip_path}[]` / `AdminRecords` (one loaded table, all values as strings)           |
-| GET    | `/api/admin/funnel`                                 | `AdminFunnel`: leads and drafts per status, units used vs budget, documents and evidence counts           |
+| Method | Path                                                | Returns                                                                                                               |
+| ------ | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/api/config`                                       | `{dataset, dry_run, budget:{limit, used, remaining}}`                                                                 |
+| GET    | `/api/leads`                                        | `Lead[]` sorted by suspicion_score                                                                                    |
+| GET    | `/api/leads/{lead_id}`                              | `Lead`                                                                                                                |
+| GET    | `/api/persons/{person_id}`                          | `{person: Person, leads: Lead[], entries: LedgerEntry[], graph: {nodes[], edges[]}}`                                  |
+| GET    | `/api/entries/{tx_id}`                              | `LedgerEntry` (lines[] + linked people + cached document_ids)                                                         |
+| GET    | `/api/documents/{document_id}`                      | `{document: Document, evidence: EvidenceItem[]}`; `/raw` serves the file                                              |
+| GET    | `/api/zip/{zip_path}`                               | `{zip_path, evidence: EvidenceItem[]}`; `?raw=1` serves the file                                                      |
+| GET    | `/api/planner/next`                                 | `{tx_ids[], lead_id, reason, expected_value, units}`, or `null` when no lead has an unrequested candidate             |
+| POST   | `/api/pbc`                                          | body `{tx_ids[], reason, lead_id}` → `PbcLogEntry` (goes through the cached client)                                   |
+| GET    | `/api/drafts` / POST `/api/drafts` (`{lead_id}`)    | `AccusationDraft[]` / `AccusationDraft`                                                                               |
+| POST   | `/api/login`                                        | body `{user, password}` → session cookie                                                                              |
+| POST   | `/api/drafts/{draft_id}/approve`                    | body `{phrase, approved_by}` → starts Vonage Verify, returns draft (`approval.second_factor.request_id`)              |
+| POST   | `/api/drafts/{draft_id}/verify`                     | body `{code}` → draft `approved`                                                                                      |
+| POST   | `/api/drafts/{draft_id}/send`                       | body `{confirm: true}` → draft with response                                                                          |
+| POST   | `/api/drafts/{draft_id}/withdraw`                   | final only → draft                                                                                                    |
+| GET    | `/api/log`                                          | `{pbc: PbcLogEntry[], accusations: AccusationDraft[], llm: LlmCall[]}` (queried from ClickHouse)                      |
+| GET    | `/api/admin/overview`                               | `AdminOverview`: ledger/record counts, date range, total debits, self-approved and after-year-end counts              |
+| GET    | `/api/admin/monthly`                                | `AdminMonthly[]`: entries per month and source                                                                        |
+| GET    | `/api/admin/people`                                 | `AdminPeople`: top preparers, top approvers, self-approvers                                                           |
+| GET    | `/api/admin/accounts`                               | `AdminAccount[]`: lines, debit and credit per account                                                                 |
+| GET    | `/api/admin/records` / `/api/admin/records/{table}` | records tables `{table, zip_path}[]` / `AdminRecords` (one loaded table, all values as strings)                       |
+| GET    | `/api/admin/funnel`                                 | `AdminFunnel`: leads and drafts per status, units used vs budget, documents and evidence counts                       |
+| GET    | `/api/admin/espresso`                               | `EspressoStatus`: key configured, reachable (checked at most once a minute), key expiry                               |
+| GET    | `/api/admin/figures` / POST `/api/admin/figures`    | `Figure[]` newest first / body `FigureRequest` → `Figure` (202, `pending`; poll `GET /api/admin/figures/{figure_id}`) |
+| GET    | `/api/admin/figures/presets`                        | `FigurePreset[]`: request text written from the dataset, or why it can't be drawn, plus its latest figure             |
+| POST   | `/api/admin/figures/presets/{preset_id}`            | body `{fresh?}` → `Figure` (202); the server writes the request, the client can't change it                           |
+| GET    | `/api/admin/figures/{figure_id}` · `/svg` · `/png`  | `Figure` · the drawing (`image/svg+xml`, served with a no-script CSP) · the photo, when one came back                 |
 
 `LedgerEntry`: `{tx_id, posting_date, source, document_number, memo, preparer_id, approver_id, lines:[{line, account, debit, credit}], persons:[{person_id, relation:"preparer"|"approver"|"memo_employee"|"sales_rep"|"document"}], document_ids[]}`.
 
@@ -111,6 +117,52 @@ data/{dataset}/records/        unpacked zip
 data/{dataset}/chdb/           chDB session: ledger, persons, suppliers, customers, ... + trail tables pbc_log, llm_calls, evidence, accusations
 cache/{dataset}/pbc/{tx_id}.json     raw PBC response per transaction ID
 cache/{dataset}/docs/{document_id}   downloaded files
-state/{dataset}/leads.json, evidence.jsonl, drafts.json
+state/{dataset}/leads.json, evidence.jsonl, drafts.json, decisions.jsonl
 logs/{dataset}/pbc.jsonl, accusations.jsonl
 ```
+
+## Auth and evidence graph (added on feature/auth-graph)
+
+- **Auth** (`apps/server/src/auth/`): every `/api/*` route except `/api/auth/*` requires a session.
+  `POST /api/auth/login {email, password}` → `LoginResponse {challenge_id, phone_hint}` and a Vonage Verify SMS (mock code in the server log while `VONAGE_MODE=mock`, local only).
+  `POST /api/auth/verify {challenge_id, code}` → `UserResponse` + HttpOnly cookie `ac_session` (12 h; code valid 10 min, max. 5 attempts). `POST /api/auth/logout`, `GET /api/me`.
+  Admin only: `GET/POST /api/admin/users` (`UsersResponse` / new user `{email, name, role: admin|auditor|viewer, phone (E.164), password ≥ 12}`), `PATCH /api/admin/users/:user_id {active}`, `GET /api/admin/events` (`AuthEventsResponse`).
+  Users live in `state/auth.sqlite` (bun:sqlite, scrypt hashes, hashed session tokens). `bun run user:bootstrap` creates the first admin; `bun run user:dev-admin` a local test admin.
+- **Second factor, passkeys, step-up** (feat/2fa-passkey-stepup, details in `apps/server/src/auth/README.md`):
+  `LoginResponse` gains `channels[]` (Vonage fallback chain, e.g. `whatsapp_interactive, sms, voice`; default `["sms"]`) and `mock`. A password login of a user with a passkey answers 409.
+  `GET /api/auth/challenge/:challenge_id` → `ChallengeStatusResponse {status: pending|approved|rejected|failed|expired, channel, user}`; an approved login challenge sets the session cookie once (then 410).
+  `POST /api/auth/vonage/callback` (public, Vonage-signed JWT; 204 / 401 / 503 without `VONAGE_SIGNATURE_SECRET`). `POST /api/auth/mock/tap {challenge_id, decision}` exists only in mock mode.
+  Step-up: `POST /api/auth/stepup {draft_id}` (admin/auditor, draft must exist) → `LoginResponse`; the code goes to `POST /api/auth/verify` and returns `StepUpStatus`; `GET /api/auth/stepup/:draft_id` → `StepUpStatus {draft_id, approved, approved_at, expires_at}` (≤ 10 min, this user, this draft, unused). The sender consumes it once (`AuthStore.consumeStepUp`); `approval.second_factor.request_id` is the Verify request of that challenge.
+  Passkeys: `POST /api/auth/passkey/register/options` / `login/options` → `WebauthnOptions {ticket, options}`; `POST /api/auth/passkey/register {ticket, response}` → `PasskeysResponse`; `POST /api/auth/passkey/login {ticket, response}` → `PasskeyLoginResponse {user | challenge}`; `GET /api/auth/passkeys`, `DELETE /api/auth/passkeys/:credential_id`.
+- **Self-signup** (feat/signup-approval): `User` gains `status` (`pending|active|rejected|disabled`, default `active`), `organisation`, `consent_at`, `approved_by`, `approved_at`; only `active` users get sessions.
+  `POST /api/auth/signup` `SignupRequest {name, email, organisation, phone, method: password|passkey, password?, consent: true}` → `SignupResponse {signup_id, phone_hint, channels, mock}` (429 over the limits; same answer for a taken email). `GET /api/auth/signup/:signup_id` and `POST …/verify {code}` → `SignupStatus {status: pending|phone_verified|submitted|rejected|failed|expired}`; passkey signups then `POST …/passkey/options` → `WebauthnOptions` and `POST …/passkey {ticket, response}` → `SignupStatus`. Login of a pending/rejected account → 403 with a message.
+  Admin: `POST /api/admin/users/:user_id/approve` `ApproveBody {role}` / `POST …/reject` → `UserResponse` (409 unless pending); `PATCH /api/admin/users/:user_id` refuses pending/rejected (409).
+- **People**: `GET /api/people` → `PeopleResponse` (person_id, name, title, department) for labels.
+- **Graph**: `PersonCase.graph` is the person's neighbourhood in the stored graph. `GraphNode` gains optional `title`, `focus`; `GraphEdge` gains optional `tx_ids` (sample of entries behind an aggregated edge), `zip_path`, `count`, `amount`, `detail`, `stance` (`refutes` = exculpating, e.g. a declared interest). All optional: existing producers and consumers stay valid.
+- **Evidence graph v1** (`apps/server/src/graph/`): `GraphEdge` gains optional `document_id`, `quote` (verbatim, ≤ 500 chars) and `origin` (`ledger|records|document|human`); `GraphNode.type` gains `registry`. Served from the stored graph by `/api/graph/person/:id`, `/node/:id`, `/path?from&to`, `/shared`, `/clusters`; writers use `addEdges()` (graph README).
+- **Detectors v0**: `bun run detect` writes `state/{dataset}/leads.json` (expense claims near the second-approval limit, self-approval outside delegations, approvals above the role limit), each signal with a peer base rate by job title.
+
+## Auditor workbench (`apps/server/src/workbench/`, `/api/wb/*`)
+
+Schemas: `packages/contracts/src/workbench.ts` (`Wb*`). All behind the session guard; decisions record the session user.
+
+- **Analysis** (computed once per dataset, in chDB): exception tests (`tests.ts`: unusual pay months, journal payments to payees missing from the supplier list, self-approval, approvals over the role limit, expense claims just under the second-approval limit, goods invoices with no shipment, duplicate supplier invoices, payments outside the payment-run days). Each hit names its **actors** (whose own act it is: they become cases) and who only **keyed** it (shown, never a case alone), and is **explained** when the data itself accounts for it (delegation, service revenue, tax payee, credit note, recurring fixed fee…).
+- **Cases** (`cases.ts`): one per actor with unexplained hits: Could they? (access rights + approval limit) · Did they? · Did they gain?, innocent explanations checked, done-for-you counts, your call. AI states only Lead/Investigating; Supported/Concluded/Cleared and conclusions come from auditor decisions; strength Indication (1 signal) · Supported (≥ 2) · Proven (≥ 2 supporting documents, none refuting).
+- **Decisions** (`decisions.ts`): `state/{dataset}/decisions.jsonl`, append-only (`WbDecision` lines + undo lines). Allowed actions per target: case lead/investigate/support/dismiss(reason)/clear(reason)/conclude(reason, value fraud|error|no_issue)/confirm_strength · rule accept/edit(value)/reject(reason) · test pursue/dismiss(reason)/reopen/note(value) · file confirm_reading · explanation unlikely/open/explains(reason) · suggestion skip(reason) · report export. `send` (a request) can't be undone.
+
+| Method   | Path                                                    | Returns                                                                                                                                                                                                                                                                                                                       |
+| -------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GET      | `/api/wb/progress`                                      | `WbProgress` (engagement, counters, the six steps with done + summary)                                                                                                                                                                                                                                                        |
+| GET      | `/api/wb/search?q=`                                     | `WbSearchHit[]`                                                                                                                                                                                                                                                                                                               |
+| GET      | `/api/wb/source?id=`                                    | `WbSourceView`: ids `payroll:<emp>`, `payslips:<emp>`, `hits:<test>:<person>`, `test:<test>`, `test-lines:<test>`, `rights:<person>`, `rights:title:<title>`, `policy:<doc>:<label>`, `zip:<path>`, `zip-folder:<folder>`, `tx:<tx_id>`, `person:<id>`, `doc:<document_id>`, `query:rep-revenue`, `query:rep-shipments:<emp>` |
+| GET      | `/api/wb/intake` · `/api/wb/intake/file?id=`            | `WbIntake` · `WbIntakeDoc`                                                                                                                                                                                                                                                                                                    |
+| GET      | `/api/wb/rules`                                         | `WbRulebook`                                                                                                                                                                                                                                                                                                                  |
+| GET      | `/api/wb/people?q=` · `/api/wb/people/:person_id`       | `WbPersonRow[]` · `WbPersonPage`                                                                                                                                                                                                                                                                                              |
+| GET      | `/api/wb/tests`                                         | `WbTest[]`                                                                                                                                                                                                                                                                                                                    |
+| GET      | `/api/wb/cases` · `/api/wb/cases/:case_id`              | `WbCaseCard[]` · `WbCaseFile`                                                                                                                                                                                                                                                                                                 |
+| GET      | `/api/wb/requests`                                      | `WbRequests`                                                                                                                                                                                                                                                                                                                  |
+| POST     | `/api/wb/requests/:suggestion_id/send`                  | body `{confirm: true}` → `WbSent` (through the cached PBC client: budget, repeat and dry-run rules apply)                                                                                                                                                                                                                     |
+| GET      | `/api/wb/requests/returned/:key`                        | `WbReturned`                                                                                                                                                                                                                                                                                                                  |
+| GET      | `/api/wb/report` · `/workpaper.html` · `/decisions.csv` | `WbReport` · HTML download · CSV download (both exports are logged)                                                                                                                                                                                                                                                           |
+| GET/POST | `/api/wb/decisions`                                     | `WbDecision[]` / body `WbDecisionBody` → `WbDecision`                                                                                                                                                                                                                                                                         |
+| POST     | `/api/wb/decisions/:decision_id/undo`                   | body `{reason}` → `WbDecision`                                                                                                                                                                                                                                                                                                |

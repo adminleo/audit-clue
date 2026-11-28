@@ -6,11 +6,28 @@
     "dev": "bun --env-file=../../.env --watch src/index.ts",
     "start": "bun --env-file=../../.env src/index.ts",
     "ingest": "bun --env-file=../../.env src/ingest/cli.ts",
-    "test": "bun test"
+    "test": "bun test",
+    "user:bootstrap": "bun --env-file=../../.env src/auth/cli.ts bootstrap",
+    "user:dev-admin": "bun --env-file=../../.env src/auth/cli.ts dev-admin",
+    "user:clear-passkeys": "bun --env-file=../../.env src/auth/cli.ts clear-passkeys",
+    "detect": "bun --env-file=../../.env src/detectors/cli.ts",
+    "evidence": "bun --env-file=../../.env src/evidence/cli.ts",
+    "proof:golden": "bun --env-file=../../.env src/evidence/golden-cli.ts",
+    "docling:bench": "bun --env-file=../../.env src/evidence/bench.ts",
+    "graph": "bun --env-file=../../.env src/graph/cli.ts",
+    "verify-trail": "bun --env-file=../../.env src/audit/cli.ts"
   },
   "dependencies": {
     "@audit-clue/contracts": "workspace:*",
+    "@simplewebauthn/server": "14.1.0",
+    "@vonage/auth": "1.19.1",
+    "@vonage/verify2": "1.23.1",
     "chdb": "^3.6.0",
+    "graphology": "^0.26.0",
+    "graphology-shortest-path": "^2.1.0",
+    "graphology-types": "^0.24.8",
+    "node-html-parser": "^9.0.7",
+    "unpdf": "^2.2.3",
     "zod": "^4.6.7"
   }
 }

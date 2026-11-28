@@ -1,0 +1,25 @@
+# Template for /opt/audit-clue/compose.yaml on the server.
+services:
+  caddy:
+    image: caddy:2.8
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+  app:
+    image: ${APP_IMAGE:-ghcr.io/adminleo/audit-clue:latest}
+    restart: unless-stopped
+    env_file: .env
+    # The app writes under /app (runs as uid 1000): free data, PBC cache, evidence/drafts, logs.
+    volumes:
+      - ./data:/app/data
+      - ./cache:/app/cache
+      - ./state:/app/state
+      - ./logs:/app/logs
+    expose: ["8787"]
+    mem_limit: 3g
+volumes:
+  caddy_data: {}
+  caddy_config: {}
