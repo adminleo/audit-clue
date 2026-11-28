@@ -27,7 +27,6 @@ import { DrawerContent, useDrawer } from "./drawer.tsx";
 import { caseEvidencePack, download, StoryView } from "./guide.tsx";
 import { AskInChat, AuditReplay } from "./replay.tsx";
 import { ExpectedValue } from "./RequestsScreen.tsx";
-import { ScanButton } from "./scan.tsx";
 import { n, usd } from "./format.ts";
 import {
   Btn,
@@ -41,6 +40,7 @@ import {
   SourceChip,
   STATE_LABEL,
   StatusWord,
+  STRENGTH_LABEL,
   StrengthChip,
   Tick,
   useWide,
@@ -78,15 +78,9 @@ function CaseRow({
       data-case-card
       onClick={onOpen}
       title={decidedTitle(c.decided)}
-      className={`grid w-full grid-cols-[minmax(0,1fr)_auto_16px] items-center gap-3 border-b border-line px-3 py-3.5 text-left transition hover:bg-bg md:grid-cols-[240px_minmax(0,1fr)_100px_40px_16px] md:gap-5 md:px-4 ${cursor ? "bg-bg" : ""}`}
+      className={`${ROW_GRID} w-full scroll-mt-[76px] items-center border-b border-line py-3.5 text-left transition hover:bg-panel ${cursor ? "bg-panel" : ""}`}
     >
-      <span className="min-w-0">
-        <span className={`block truncate text-[15px] font-semibold ${fraud ? "text-fraud" : ""}`}>{c.name}</span>
-        <span className="block text-[12px] text-muted">
-          {STATE_LABEL[c.state]}
-          {c.decided ? "" : " · placed by the AI"}
-        </span>
-      </span>
+      <span className={`min-w-0 truncate text-[15px] font-semibold ${fraud ? "text-fraud" : ""}`}>{c.name}</span>
       <span className="col-span-1 row-start-2 min-w-0 md:col-auto md:row-auto">
         <span className="block truncate text-[14px] text-ink-2">{c.reason}</span>
         {shown.length > 0 && (
@@ -100,9 +94,9 @@ function CaseRow({
           </span>
         )}
       </span>
-      <span className="flex flex-col items-end gap-1.5 md:contents">
-        <span className="num whitespace-nowrap text-right text-[13px] text-ink-2">{usd(c.amount)}</span>
+      <span className="flex items-center gap-2" title={`${STRENGTH_LABEL[c.strength]} evidence`}>
         <Dots strength={c.strength} />
+        <span className="hidden text-[13px] text-ink-2 md:inline">{STRENGTH_LABEL[c.strength]}</span>
       </span>
       <span aria-hidden className="text-faint">
         ›
@@ -110,6 +104,27 @@ function CaseRow({
     </button>
   );
 }
+
+/** One grid for the column labels and every row, so they line up. */
+const ROW_GRID =
+  "grid grid-cols-[minmax(0,1fr)_auto_16px] gap-3 px-3 md:grid-cols-[240px_minmax(0,1fr)_124px_16px] md:gap-5 md:px-4";
+
+function ColumnLabels() {
+  return (
+    <div
+      className={`${ROW_GRID} hidden border-b border-line py-2 text-[12px] font-medium text-muted md:grid`}
+      aria-hidden
+    >
+      <span>Person</span>
+      <span>Why they are here: the main finding, then the other warning signs</span>
+      <span>Evidence</span>
+      <span />
+    </div>
+  );
+}
+
+const KEY =
+  "min-w-[22px] rounded-md border border-line-2 border-b-2 bg-panel px-1.5 py-0.5 text-center font-sans text-[11px] font-medium text-ink-2";
 
 /** The front page: only the people the evidence points at; everyone else the red flags touched is one click away. */
 function CasesOverview({ list }: { list: WbCaseCard[] }) {
@@ -122,13 +137,16 @@ function CasesOverview({ list }: { list: WbCaseCard[] }) {
   const others = useMemo(() => list.filter((c) => !detected.includes(c)), [list, detected]);
   const [showAll, setShowAll] = useState(false);
   const visible = useMemo(() => (showAll ? [...detected, ...others] : detected), [showAll, detected, others]);
-  const [cursor, setCursor] = useState(0);
+  // No row is picked until the keyboard is used; J/K (and the arrows) move, Enter opens.
+  const [cursor, setCursor] = useState(-1);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return; // ⌘K stays Jump
       if ((e.target as HTMLElement).closest("input, textarea, select, [contenteditable], [role=dialog]")) return;
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      const step = { j: 1, ArrowDown: 1, k: -1, ArrowUp: -1 }[e.key];
+      if (step) {
         e.preventDefault();
-        setCursor((i) => Math.min(Math.max(i + (e.key === "ArrowDown" ? 1 : -1), 0), visible.length - 1));
+        setCursor((i) => Math.min(Math.max(i + step, 0), visible.length - 1));
       }
       if (e.key === "Enter" && visible[cursor]) void navigate(`/app/cases/${visible[cursor].case_id}`);
     };
@@ -160,15 +178,19 @@ function CasesOverview({ list }: { list: WbCaseCard[] }) {
             </p>
           )}
         </div>
-        <div className="flex items-center gap-3">
-          <span className="hidden text-[12px] text-faint md:inline">↑ ↓ move · Enter opens</span>
-          <ScanButton />
-          <Btn size="sm" kind="primary" onClick={() => void navigate("/app/chat")}>
-            Walk me through them
-          </Btn>
-        </div>
+        <p
+          className="hidden items-center gap-1.5 text-[12px] text-muted md:flex"
+          aria-label="J and K move, Enter opens"
+        >
+          <kbd className={KEY}>J</kbd>
+          <kbd className={KEY}>K</kbd>
+          <span className="mr-2">move</span>
+          <kbd className={KEY}>Enter</kbd>
+          <span>opens</span>
+        </p>
       </div>
       <div className="mt-8 border-t border-line">
+        <ColumnLabels />
         {detected.length ? (
           detected.map(row)
         ) : (
