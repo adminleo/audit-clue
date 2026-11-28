@@ -3,9 +3,9 @@ import { expect, test } from "bun:test";
 import { Lead } from "@audit-clue/contracts";
 import { generateSyntheticCompany, HARDENED_PROFILES } from "../benchmark/generator.ts";
 import { evaluateSynthetic } from "../benchmark/oracle.ts";
-import { answerKeyV1Proven, detectPipelineProven } from "../benchmark/investigator-v1.ts";
+import { answerKeyV1Proven, detectPipelineProven, pipelineFamilies } from "../benchmark/investigator-v1.ts";
 import { canonicalMemo } from "./memo.ts";
-import { mergeLeads } from "./run.ts";
+import { mergeLeads, PMI_MAX_WEIGHT } from "./run.ts";
 import type { SchemeFinding } from "./scheme-first.ts";
 import { runDetectorsV1OnFree } from "./v1.ts";
 
@@ -148,4 +148,28 @@ test("an entry whose documents name who acted stays first, even against a higher
     make("duplicate_net_payment", [{ tx: "GJ-2025-0000003", ev: 0.95, names: true }]),
   ]);
   expect(merged!.candidate_tx[0]).toMatchObject({ tx_id: "GJ-2025-0000003", names_actor: true });
+});
+
+test("graph PMI only corroborates: no PMI lead of its own, and it never beats a person's primary signal", () => {
+  const world = generateSyntheticCompany(HARDENED_PROFILES[0]!);
+  try {
+    const standalone = pipelineFamilies(world.freeRecords, "standalone").families.flat();
+    const corroborate = pipelineFamilies(world.freeRecords, "corroborate").families.flat();
+    expect(corroborate.some((l) => l.leadId.startsWith("pmi-"))).toBe(false);
+    const primary = new Set(corroborate.filter((l) => l.patternId !== "PX").map((l) => l.personId));
+    expect(standalone.filter((l) => l.leadId.startsWith("pmi-")).every((l) => l.score >= 0.5)).toBe(true);
+    // Corroborating weight stays under the cap, so it can lift a lead but never carry one alone.
+    const off = new Map(
+      pipelineFamilies(world.freeRecords, "off")
+        .families.flat()
+        .map((l) => [l.leadId, l.score]),
+    );
+    for (const l of corroborate) {
+      const before = off.get(l.leadId) ?? 0;
+      expect(l.score).toBeLessThanOrEqual(1 - (1 - before) * (1 - PMI_MAX_WEIGHT) + 1e-9);
+      if (l.score > before + 1e-9) expect(primary.has(l.personId)).toBe(true);
+    }
+  } finally {
+    world.oracle.cleanup();
+  }
 });

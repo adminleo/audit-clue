@@ -12,6 +12,7 @@ import { readBundle } from "../evidence/index.ts";
 import { checkProof, type ProofVerdict } from "../evidence/proof.ts";
 import type { DocFacts } from "../evidence/types.ts";
 import { runPeerAnomalyDetection } from "../detectors/anomaly.ts";
+import { pmiHits, pmiWeight } from "../detectors/run.ts";
 import { runDetectorsV1OnFree } from "../detectors/v1.ts";
 import { type CandidateLead, type Investigator, parsePolicyExpenseLimit, runBaselineV0Detectors } from "./runner.ts";
 import type { BenchmarkOracle, FreeRecords, InvestigatorResult, ProposedAccusation, RequestTrace } from "./types.ts";
@@ -390,7 +391,13 @@ export function detectorFamilies(
  * anomaly model), one family per detector. An entry that is a candidate for several people comes first in its lead
  * and lifts the lead's score: one request can settle two cases.
  */
-export function pipelineFamilies(free: FreeRecords): { families: CandidateLead[][]; dressing: CandidateLead[] } {
+/** How graph PMI enters the plan: not at all, as its own leads (#42 as shipped), or corroborating only (default). */
+export type PmiMode = "off" | "standalone" | "corroborate";
+
+export function pipelineFamilies(
+  free: FreeRecords,
+  pmi: PmiMode = "corroborate",
+): { families: CandidateLead[][]; dressing: CandidateLead[] } {
   const byDetector = new Map<string, CandidateLead[]>();
   const add = (k: string, l: CandidateLead) => byDetector.set(k, [...(byDetector.get(k) ?? []), l]);
   for (const l of runBaselineV0Detectors(free)) add("v0", l);
@@ -418,10 +425,37 @@ export function pipelineFamilies(free: FreeRecords): { families: CandidateLead[]
   for (const l of [...byDetector.values()].flat())
     for (const tx of l.candidateTxIds) peopleOfTx.set(tx, (peopleOfTx.get(tx) ?? new Set()).add(l.personId));
   const shared = (tx: string) => (peopleOfTx.get(tx)?.size ?? 1) - 1;
+  // Graph PMI over the same risky entries the leads point at (detectors/run.ts does the same on leads.json).
+  const pmiOf = new Map<string, number>();
+  if (pmi !== "off") {
+    const risky = new Set([...byDetector.values()].flat().flatMap((l) => l.candidateTxIds));
+    const primary = new Set(
+      [...byDetector.values()]
+        .flat()
+        .filter((l) => l.personId && l.patternId !== "PX")
+        .map((l) => l.personId),
+    );
+    const hits = pmiHits(free.ledger, risky);
+    for (const h of pmi === "standalone" ? hits.slice(0, 3) : hits.filter((x) => primary.has(x.leftId))) {
+      const w = pmi === "standalone" ? Math.min(1, 0.5 + h.pmi * 0.08) : pmiWeight(h.pmi);
+      pmiOf.set(h.leftId, Math.max(pmiOf.get(h.leftId) ?? 0, w));
+      if (pmi === "standalone")
+        add("graph_pmi", {
+          leadId: `pmi-${h.leftId}-${h.rightId}`,
+          personId: h.leftId,
+          patternId: "PX",
+          score: w,
+          reason: `High-risk pair with ${h.rightId} (PMI ${h.pmi})`,
+          candidateTxIds: h.sampleTxIds.slice(0, 2),
+        });
+    }
+  }
   const families = [...byDetector.values()].map((ls) =>
     ls.map((l) => {
       const txs = [...l.candidateTxIds].sort((a, b) => shared(b) - shared(a));
-      return { ...l, candidateTxIds: txs, score: Math.min(1, l.score * (1 + 0.25 * shared(txs[0]!))) };
+      const base = Math.min(1, l.score * (1 + 0.25 * shared(txs[0]!)));
+      const w = pmiOf.get(l.personId) ?? 0;
+      return { ...l, candidateTxIds: txs, score: 1 - (1 - base) * (1 - w) };
     }),
   );
   // Results misstated without money moving: year-end reclassification and revenue cut-off (misstatement route).
@@ -502,6 +536,7 @@ export function planRequests(families: CandidateLead[][]): { txId: string; lead:
 export function makeInvestigator(
   gate: "proven" | "strong",
   source: "families" | "pipeline" | { leads: Lead[] } = "families",
+  pmi: PmiMode = "corroborate",
 ): Investigator {
   // Planned from the shipped pipeline (in memory, or its leads.json): stops on proven people and subjects.
   const planned = source !== "families";
@@ -520,7 +555,7 @@ export function makeInvestigator(
         source === "families"
           ? detectorFamilies(free, all, windows)
           : source === "pipeline"
-            ? pipelineFamilies(free)
+            ? pipelineFamilies(free, pmi)
             : familiesFromLeads(source.leads);
       const directory: Directory = {
         persons: free.staff.map((p) => ({ person_id: p.personId, name: p.name, title: p.title })),

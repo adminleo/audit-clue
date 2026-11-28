@@ -2,7 +2,7 @@ import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync,
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { type Dataset, EvidenceItem, Lead } from "@audit-clue/contracts";
-import type { FreeRecords } from "../benchmark/types.ts";
+import type { FreeRecords, LedgerLine } from "../benchmark/types.ts";
 import type { Config } from "../config.ts";
 import type { Db } from "../db.ts";
 import { inside } from "../safe-path.ts";
@@ -54,6 +54,32 @@ export function anomalyLeads(ds: Dataset, free: FreeRecords, limit = 8): Lead[] 
       });
     });
 }
+
+/**
+ * Graph PMI (#42): preparer-approver pairs who meet far more often on risky entries than on routine ones. It says
+ * nothing about which scheme or who benefits, so it only corroborates: it raises a person who already has a pattern
+ * signal of their own (capped weight in the noisy-OR) and never makes a lead on its own.
+ */
+export function pmiHits(ledger: LedgerLine[], risky: Set<string>) {
+  const pairs: WorkflowPair[] = [];
+  const seen = new Set<string>();
+  for (const l of ledger) {
+    if (seen.has(l.entryNumber)) continue;
+    seen.add(l.entryNumber);
+    if (l.preparerId && l.approverId && l.preparerId !== l.approverId)
+      pairs.push({
+        leftId: l.preparerId,
+        rightId: l.approverId,
+        highRisk: risky.has(l.entryNumber),
+        txId: l.entryNumber,
+      });
+  }
+  return computePairPMI(pairs, "preparer_approver", { minHighRiskCount: 2 }).filter((p) => p.pmi > 1.5);
+}
+
+/** Cap of the PMI weight in the noisy-OR (tuned on the default and hardened synthetic sets). */
+export const PMI_MAX_WEIGHT = 0.3;
+export const pmiWeight = (pmi: number) => round3(Math.min(PMI_MAX_WEIGHT, 0.1 + pmi * 0.04));
 
 /** Who a lead is about: the suspect, or on a scheme-first lead the supplier / employee record it runs through. */
 const aboutOf = (l: Lead) => l.person_id || `${l.subject?.kind ?? "subject"}:${l.subject?.id ?? l.lead_id}`;
@@ -141,25 +167,11 @@ export async function runAllDetectors(
   }
   if (free && switches.anomaly !== false) leads.push(...anomalyLeads(ds, free));
   if (free && switches.graphPmi !== false && leads.length > 0) {
-    const riskyTx = new Set(leads.flatMap((l) => l.signals.flatMap((s) => s.tx_ids)));
-    const pairs: WorkflowPair[] = [];
-    const seenEntry = new Set<string>();
-    for (const l of free.ledger) {
-      if (seenEntry.has(l.entryNumber)) continue;
-      seenEntry.add(l.entryNumber);
-      if (l.preparerId && l.approverId && l.preparerId !== l.approverId) {
-        pairs.push({
-          leftId: l.preparerId,
-          rightId: l.approverId,
-          highRisk: riskyTx.has(l.entryNumber),
-          txId: l.entryNumber,
-        });
-      }
-    }
-    const pmiHits = computePairPMI(pairs, "preparer_approver", { minHighRiskCount: 2 }).filter((p) => p.pmi > 1.5);
-    for (const hit of pmiHits.slice(0, 3)) {
-      // A pair seen together unusually often is pattern-free, like the anomaly model: it adds weight, never leads.
-      const score = round3(Math.min(0.5, 0.25 + hit.pmi * 0.04));
+    // Corroborating only: a person with a pattern signal of their own gets the weight, nobody else.
+    const primary = new Set(leads.filter((l) => l.person_id && l.pattern_id !== "PX").map((l) => l.person_id));
+    const risky = new Set(leads.flatMap((l) => l.signals.flatMap((s) => s.tx_ids)));
+    for (const hit of pmiHits(free.ledger, risky).filter((h) => primary.has(h.leftId))) {
+      const score = pmiWeight(hit.pmi);
       const summary = `High-risk pair with ${hit.rightId}: PMI=${hit.pmi}, lift=${hit.lift}× (${hit.highRiskCount} risky vs ${hit.normalCount} normal)`;
       leads.push(
         Lead.parse({
@@ -183,6 +195,7 @@ export async function runAllDetectors(
             tx_id,
             reason: `Check correspondence and approvals between ${hit.leftId} and ${hit.rightId} on this entry.`,
             expected_value: score,
+            names_actor: false,
           })),
         }),
       );
