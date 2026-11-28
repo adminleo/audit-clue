@@ -1,6 +1,6 @@
 /**
- * The app shell: one header with three tabs (Cases, Red flags, Chat), the dataset badge, requests used and the user
- * menu. The rest of the workflow (intake, rules, requests, report, graph) lives in the user menu.
+ * The app shell: one header with two tabs (Detected, Chat), the dataset badge, requests used and the user
+ * menu. The rest (red flags, intake, rules, requests, report, graph) lives in the user menu.
  */
 import { useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router";
@@ -14,6 +14,7 @@ import { n } from "./format.ts";
 import { Jump, JumpButton } from "./Jump.tsx";
 
 const MENU: { to: string; label: string }[] = [
+  { to: "/app/tests", label: "How we found them (red flags)" },
   { to: "/app/intake", label: "Intake: what was checked" },
   { to: "/app/rules", label: "How it should work" },
   { to: "/app/requests", label: "Requests" },
@@ -89,11 +90,8 @@ function Header({ progress, onJump }: { progress: WbProgress | undefined; onJump
         </span>
       </Link>
       <nav aria-label="Main" className="flex shrink-0">
-        <NavLink to="/app/cases" className={tab} title="Everyone the red flags caught, and why">
+        <NavLink to="/app/cases" className={tab} title="The people the evidence points at">
           Detected
-        </NavLink>
-        <NavLink to="/app/tests" className={tab} title="The rules we ran over the whole ledger, and who they point at">
-          Red flags
         </NavLink>
         <NavLink to="/app/chat" className={tab}>
           Chat

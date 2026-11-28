@@ -12,6 +12,7 @@ import { useLlmEnabled } from "../components/llm.ts";
 import { useWb } from "./data.tsx";
 import { DrawerContent, useDrawer } from "./drawer.tsx";
 import { n, usd } from "./format.ts";
+import { isDetected } from "./CasesScreen.tsx";
 import { sourceOf, storySteps } from "./guide.tsx";
 import { Btn, Dots, SourceChip, STATE_LABEL, STRENGTH_LABEL, useWide, Working } from "./ui.tsx";
 
@@ -312,9 +313,10 @@ export function ChatScreen() {
   if (cards.error) return <p className="p-8 text-[14px] text-ink-2">{cards.error}</p>;
   if (!cards.data) return <Working>Weighing the test results into cases…</Working>;
 
-  const count = (states: string[]) => list.filter((c) => states.includes(c.state)).length;
   const p = progress.data;
-  const first = list[0];
+  // The same people as the Detected page: two or more warning signs, proof, or the auditor's call.
+  const detected = list.filter((c) => isDetected(c, new Set(flagsOf.get(c.person_id) ?? []).size));
+  const first = detected[0] ?? list[0];
   const name = (id: string | null) => list.find((c) => c.case_id === id)?.name.split(" ")[0];
   const suggestions = current
     ? [`Tell me ${name(current)}'s story`, `Who approved ${name(current)}'s entries?`, "Next case"]
@@ -327,9 +329,8 @@ export function ChatScreen() {
           <div className="mx-auto flex max-w-[760px] flex-col gap-5 px-4 py-6 md:px-6 md:py-8">
             <div className="text-[15px] leading-relaxed text-ink">
               <p>
-                The red flags caught <span className="font-semibold">{list.length} people</span>:{" "}
-                {count(["investigating", "supported"])} under investigation, {count(["lead"])} leads,{" "}
-                {count(["concluded", "cleared"])} concluded or cleared.
+                The evidence points at <span className="font-semibold">{detected.length} people</span>; another{" "}
+                {list.length - detected.length} touched only one warning sign.
                 {p && (
                   <>
                     {" "}
@@ -340,17 +341,13 @@ export function ChatScreen() {
               </p>
               {!fromFlag && (
                 <p className="mt-2 text-ink-2">
-                  Each comes from a{" "}
-                  <Link to="/app/tests" className="underline decoration-line-2 underline-offset-2">
-                    red flag
-                  </Link>{" "}
-                  we ran over the whole ledger. The five most pressing, and why; pick one, or I walk you through them
-                  strongest first. Each case shows its proof next to the chat; you decide on the case page.
+                  Here they are, with what points at them. Pick one, or I walk you through them strongest first. Each
+                  case shows its proof next to the chat; you decide on the case page.
                 </p>
               )}
               {!current && (
                 <ul className="mt-3 divide-y divide-line rounded-xl border border-line bg-panel">
-                  {list.slice(0, 5).map((c) => (
+                  {detected.map((c) => (
                     <li key={c.case_id}>
                       <button
                         type="button"
@@ -360,7 +357,7 @@ export function ChatScreen() {
                         <span className="font-medium">{c.name}</span> <span className="text-ink-2">· {c.reason}</span>
                         {(flagsOf.get(c.person_id) ?? []).length > 0 && (
                           <span className="mt-0.5 block text-[12px] text-muted">
-                            Flagged by {(flagsOf.get(c.person_id) ?? []).join(" · ")}
+                            Warning signs: {(flagsOf.get(c.person_id) ?? []).join(" · ")}
                           </span>
                         )}
                       </button>

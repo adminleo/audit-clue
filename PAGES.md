@@ -1,6 +1,6 @@
 # PAGES
 
-The auditor workbench lives under `/app`, reached from one header with three tabs: **Detected · Red flags · Chat**. The other workflow screens (Intake, How it should work, Requests, Report, graph) sit in the user menu; the admin dashboard is under `/admin`. Every conclusion links back to the ledger rows or the document passage behind it in one click.
+The auditor workbench lives under `/app`, reached from one header with two tabs: **Detected · Chat**. Red flags ("How we found them") and the workflow screens sit in the user menu. The other workflow screens (Intake, How it should work, Requests, Report, graph) sit in the user menu; the admin dashboard is under `/admin`. Every conclusion links back to the ledger rows or the document passage behind it in one click.
 Demo path (target < 60 s): **Cases → a case (breadcrumbs) → its evidence beside it → Tell me the story → Report**, or **Chat → Start with the strongest case → Tell me the story**.
 
 ## Sitemap
@@ -16,7 +16,7 @@ Demo path (target < 60 s): **Cases → a case (breadcrumbs) → its evidence bes
 
 ## Shell (every `/app` screen)
 
-- **Header:** engagement ("Anron Manufacturing · FY2025"), tabs **Detected · Red flags · Chat**, ⌘K "Jump to…" (hidden on phones), the dataset badge (PRACTICE grey, **FINAL red**, "· dry run" when nothing is sent), the pill "N of 60 requests" (links to Requests), user menu (Intake, How it should work, Requests, Report and accusations, Evidence graph, Your account and passkeys, Admin dashboard, Log out). No stepper, no header search: questions go to Chat.
+- **Header:** engagement ("Anron Manufacturing · FY2025"), tabs **Detected · Chat**, ⌘K "Jump to…" (hidden on phones), the dataset badge (PRACTICE grey, **FINAL red**, "· dry run" when nothing is sent), the pill "N of 60 requests" (links to Requests), user menu (Intake, How it should work, Requests, Report and accusations, Evidence graph, Your account and passkeys, Admin dashboard, Log out). No stepper, no header search: questions go to Chat.
 - **Evidence drawer:** every source chip and every clickable number opens it: the exact ledger rows or the document passage, highlighted, a small chart only where the shape is the story (pay over time, claims bunching under a limit), and a collapsed "How this was computed" (the rule + the query). Slides in from the right (≈200 ms), a third of the width; Esc closes it.
 - **Leaving a page closes its evidence**, so it never floats over the next screen. On Cases and Chat the evidence is docked as a column beside the content, never over it.
 - **Reads:** `GET /api/wb/progress`, `GET /api/config`, `GET /api/wb/source?id=`.
@@ -56,7 +56,8 @@ Demo path (target < 60 s): **Cases → a case (breadcrumbs) → its evidence bes
 
 ## (4) Detected — `/app/cases` and `/app/cases/{case_id}` (home)
 
-- **Overview** (`/app/cases`, full width, title "Detected"): "23 people flagged by 9 red flags over 107,930 ledger lines…"; each row shows the reason line plus chips for the other red flags that caught the person; **Scan again**; groups Investigating, Leads, Concluded · Cleared ("Only the auditor moves cases here"), sorted by money at stake; row = name and state ("placed by the AI" until the auditor acts), reason line ("Account exec · Jan pay 24×"), amount, strength dots. "Walk me through them" opens Chat.
+- **Front page** (`/app/cases`, title "Detected"): only the people the evidence points at: two or more independent warning signs, proof from documents, or the auditor's own call (supported / concluded as fraud). Rows show the reason line and chips for the other warning signs. Everyone a single warning sign touched is behind "Show the other N people…". Scan again; Walk me through them.
+- **Case page** (`/app/cases/{case_id}`) opens with **How the audit was done**: an animated replay (books scanned → warning signs that pointed at the person → could / did / gain → each innocent explanation ruled out or open → what was checked → where it stands, with "Make the call"), Replay / Skip to the end. Every step's evidence chip opens the evidence beside it; under the evidence, **Ask about this evidence** (Gemini, sources only). "Full case file and your decision" below holds the case file, Your call, Tell me the story and the evidence pack.
 - **Case page** (`/app/cases/{case_id}`): breadcrumbs "← Cases / Name · 2 of 22", Previous / Next, "Discuss in Chat"; the case file on the left, its evidence docked on the right (opens on the case's main evidence).
 - **Case file:** header (name, role · department · manager, state, money at stake, **Found by** the red flags that put the person here, each a link; Tell me the story; Evidence pack ↓; strength chip "●●○ Supported" dashed until confirmed); three boxes _Could they?_ · _Did they?_ · _Did they gain?_ (finding + number + source chip, or "Nothing found"); innocent explanations checked (Unlikely muted, Open amber, Explains it green → suggested for clearing); Done for you (counted checks); Your call: one main action with its consequence ("Request commission calc" / "settles 5 cases · 1 request"), plus Mark supported and Dismiss….
 - **Reads:** `GET /api/wb/cases`, `GET /api/wb/cases/{case_id}`.

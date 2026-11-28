@@ -5,12 +5,13 @@ Read this before changing anything under `apps/web/src/wb`. Screen-by-screen det
 ## Navigation in one picture
 
 ```
-Header:  [logo] Anron Manufacturing · FY2025   Detected | Red flags | Chat   Jump to… ⌘K   PRACTICE · dry run   0 of 60 requests   (menu)
+Header:  [logo] Anron Manufacturing · FY2025   Detected | Chat   Jump to… ⌘K   PRACTICE · dry run   0 of 60 requests   (menu)
 
-Detected ► /app/cases                everyone flagged: reason + red-flag chips, Scan again, ↑ ↓ Enter
+Detected ► /app/cases                only the people the evidence points at (2+ warning signs, proof or your call); others behind a link
    └──► /app/cases/{case_id}         ← Cases / Name · 2 of 22   ‹ Previous  Next ›   Discuss in Chat
                                      case file (Found by …, Tell me the story, Evidence pack ↓) | evidence docked
-Red flags ──► /app/tests             tests + every detector; Scan again; Add a red flag; Investigate → Chat
+   └──► /app/cases/{case_id}         How the audit was done (animated replay) · evidence beside it · Ask about this evidence
+Red flags (menu) ► /app/tests        "How we found them": tests + every detector; Scan again; Add a red flag; Investigate → Chat
 Chat ──► /app/chat[?case=…|?flag=…]  full-screen guide: who is flagged and why, one case or one red flag at a time
 Menu ──► intake · rules · requests · report (accusations) · graph · account · admin · log out
 ```
