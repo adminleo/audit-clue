@@ -340,4 +340,12 @@ export class PbcClient {
     if (!res.ok) throw new Error(`usage failed: HTTP ${res.status}`);
     return res.json();
   }
+
+  /** The server's results for our team on this dataset (culprits found, accusations scored). Costs no units. */
+  async team(): Promise<unknown> {
+    if (this.cfg.local) throw new Error("local datasets have no challenge results");
+    const res = await this.paced(`${this.cfg.baseUrl}/api/${this.cfg.dataset}/team`, { headers: this.headers() });
+    if (!res.ok) throw new Error(`team results failed: HTTP ${res.status}`);
+    return res.json();
+  }
 }

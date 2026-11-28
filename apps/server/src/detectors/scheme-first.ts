@@ -1,0 +1,128 @@
+/**
+ * Scheme-first findings. Some schemes run outside the ledger: a supplier's bank details are changed, goods are
+ * "received" by the requester, an employee record is created for nobody. The ledger then only shows the people who
+ * keyed the invoices or ran payroll, and a lead on them points at the processor, not at whoever acted.
+ *
+ * For those detectors the finding moves onto the object the scheme runs through (the supplier or the employee
+ * record). Ledger actors become neighbours: "processor" when their role holds none of the rights the hidden act
+ * needs, "could have acted" when it does. Nobody is a suspect until a document names them; the first candidate entry
+ * is the one whose request bundle carries the record that names who acted. Free data is never used to accuse.
+ */
+import type { Lead, LeadSubject } from "@audit-clue/contracts";
+import type { FreeRecords } from "../benchmark/types.ts";
+import type { DetectorFinding, DetectorRunResult, DetectorV1Id } from "./v1.ts";
+
+type Scheme = {
+  subject: LeadSubject["kind"];
+  /** Rights (access-rights listing) needed for the act the ledger does not show. */
+  upstream: RegExp;
+  /** The record whose request bundle names who acted. */
+  names: string;
+};
+
+const SCHEMES: Partial<Record<DetectorV1Id, Scheme>> = {
+  duplicate_ap_altered: {
+    subject: "supplier",
+    upstream: /supplier bank|supplier master|bank details/i,
+    names: "the supplier's change history and bank notice",
+  },
+  goods_3way_bypass_fast_pay: {
+    subject: "supplier",
+    upstream: /accept goods|supplier onboarding|supplier master/i,
+    names: "the requisition, purchase order and goods receipt",
+  },
+  ghost_payroll: {
+    subject: "employee_record",
+    upstream: /create employee record/i,
+    names: "the employee record's change history and onboarding",
+  },
+  payroll_peer_outlier: {
+    subject: "employee_record",
+    upstream: /create employee record/i,
+    names: "the employee record's change history and onboarding",
+  },
+};
+
+export const SCHEME_FIRST_DETECTORS = Object.keys(SCHEMES) as DetectorV1Id[];
+
+type Neighbour = Lead["neighbours"][number];
+
+export type SchemeFinding = DetectorFinding & { subject?: LeadSubject; neighbours?: Neighbour[] };
+
+export function schemeFirst(results: DetectorRunResult[], free: FreeRecords): DetectorRunResult[] {
+  const byEntry = new Map<string, { memo: string; actors: Set<string> }>();
+  for (const l of free.ledger) {
+    const e = byEntry.get(l.entryNumber) ?? { memo: l.memo, actors: new Set<string>() };
+    for (const id of [l.preparerId, l.approverId]) if (id) e.actors.add(id);
+    byEntry.set(l.entryNumber, e);
+  }
+  const staff = new Map(free.staff.map((p) => [p.personId, p]));
+  const byEmpNo = new Map(free.staff.map((p) => [p.employeeNo, p]));
+  const suppliers = [...free.suppliers].sort((a, b) => b.name.length - a.name.length);
+  const rightsOf = (title: string) => free.accessRights.filter((r) => r.title === title).map((r) => r.right);
+  const titlesWith = (re: RegExp) => [
+    ...new Set(free.accessRights.filter((r) => re.test(r.right)).map((r) => r.title)),
+  ];
+
+  return results.map((r) => {
+    const scheme = SCHEMES[r.detectorId];
+    if (!scheme || !r.available) return r;
+    const findings = r.findings.map((f): SchemeFinding => {
+      const txs = [f.txId, ...(f.additionalTxIds ?? [])];
+      const memos = txs.map((t) => byEntry.get(t)?.memo ?? "").join(" ");
+      const subject = subjectOf(scheme.subject, f, memos, suppliers, byEmpNo, staff);
+      if (!subject) return f;
+      // Everyone the detector or the ledger ties to these entries, except the subject itself.
+      const actors = new Set([...txs.flatMap((t) => [...(byEntry.get(t)?.actors ?? [])]), f.personId]);
+      actors.delete("");
+      actors.delete(subject.id);
+      const neighbours: Neighbour[] = [...actors].flatMap((pid) => {
+        const p = staff.get(pid);
+        if (!p) return [];
+        const right = rightsOf(p.title).find((x) => scheme.upstream.test(x));
+        return [
+          right
+            ? {
+                person_id: pid,
+                relation: "could have acted",
+                why_not_to_blame: `${p.title} holds the right "${right}", but no record shows them using it here`,
+              }
+            : {
+                person_id: pid,
+                relation: "processor",
+                why_not_to_blame: `${p.title}: keyed or approved the entries; the role cannot do the act behind them`,
+              },
+        ];
+      });
+      const who = titlesWith(scheme.upstream);
+      return {
+        ...f,
+        personId: "",
+        subject,
+        neighbours,
+        reason: `${f.reason}. Who acted is not in the ledger${who.length ? ` (roles that could: ${who.join(", ")})` : ""}; the first entry's documents (${scheme.names}) name them`,
+      };
+    });
+    return { ...r, findings };
+  });
+}
+
+function subjectOf(
+  kind: LeadSubject["kind"],
+  f: DetectorFinding,
+  memos: string,
+  suppliers: FreeRecords["suppliers"],
+  byEmpNo: Map<string, FreeRecords["staff"][number]>,
+  staff: Map<string, FreeRecords["staff"][number]>,
+): LeadSubject | null {
+  if (kind === "supplier") {
+    const text = `${f.reason} ${memos}`.toLowerCase();
+    const s = suppliers.find((x) => text.includes(x.name.toLowerCase()));
+    return s ? { kind, id: s.supplierId, label: s.name } : null;
+  }
+  // The paid employee: named in the finding ("hire p-NNNNN") or by employee number in the payroll memo.
+  const named = f.reason.match(/\b(p-\d{5})\b/g)?.find((p) => p !== f.personId) ?? null;
+  const fromMemo = (memos.match(/\d{4,}/g) ?? []).map((t) => byEmpNo.get(t)).find(Boolean) ?? null;
+  const p = (named && staff.get(named)) || fromMemo || staff.get(f.personId);
+  return p ? { kind, id: p.personId, label: `${p.name} (${p.personId}), employee ${p.employeeNo}` } : null;
+}

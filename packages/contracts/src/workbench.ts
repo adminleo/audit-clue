@@ -259,6 +259,45 @@ export const WbCaseCard = z.object({
   decided: WbDecided.nullable(),
 });
 
+/** Open red flags per person: tests with unexplained lines the auditor has not dismissed, by title. */
+export function flagsByPerson(tests: readonly WbTest[]): Map<string, string[]> {
+  const m = new Map<string, string[]>();
+  for (const t of tests)
+    if (t.unexplained > 0 && t.status !== "dismissed")
+      for (const p of t.people) m.set(p.person_id, [...new Set([...(m.get(p.person_id) ?? []), t.title])]);
+  return m;
+}
+
+/**
+ * A person counts as detected when the evidence points at them, not just one rule: two or more independent red
+ * flags, proof from documents, or the auditor's own call (supported, or concluded as fraud).
+ */
+export function isDetected(c: WbCaseCard, flagCount: number): boolean {
+  if (c.state === "cleared" || (c.state === "concluded" && c.conclusion !== "fraud")) return false;
+  return flagCount >= 2 || c.strength === "proven" || c.state === "supported" || c.state === "concluded";
+}
+
+const STATE_ORDER: Record<WbCaseCard["state"], number> = {
+  concluded: 0,
+  supported: 1,
+  investigating: 2,
+  lead: 3,
+  cleared: 4,
+};
+
+/** Cards in list order: auditor-decided first, then by state, money at stake first. */
+export function orderedCases(cards: readonly WbCaseCard[]): WbCaseCard[] {
+  return [...cards].sort((a, b) => STATE_ORDER[a.state] - STATE_ORDER[b.state] || Number(b.amount) - Number(a.amount));
+}
+
+/** The Detected page in its order: most red flags first, then money at stake. */
+export function detectedCases(cards: readonly WbCaseCard[], flags: Map<string, string[]>): WbCaseCard[] {
+  const count = (c: WbCaseCard) => (flags.get(c.person_id) ?? []).length;
+  return orderedCases(cards)
+    .filter((c) => isDetected(c, count(c)))
+    .sort((a, b) => count(b) - count(a) || Number(b.amount) - Number(a.amount));
+}
+
 export const WbQuestion = z.object({
   /** null → "Nothing found". */
   finding: z.string().nullable(),

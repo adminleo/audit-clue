@@ -29,6 +29,7 @@ import type { FreeRecords, LedgerLine } from "../benchmark/types.ts";
 import type { Db } from "../db.ts";
 import { inside } from "../safe-path.ts";
 import { canonicalLedger } from "./memo.ts";
+import { type SchemeFinding, schemeFirst } from "./scheme-first.ts";
 
 export const DETECTOR_V1_IDS = [
   "ghost_payroll",
@@ -1057,7 +1058,8 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
     }
   }
 
-  return results;
+  // Schemes that run outside the ledger: the lead sits on the supplier or employee record, not on who keyed it.
+  return schemeFirst(results, free);
 }
 
 /**
@@ -1144,6 +1146,9 @@ export async function freeRecordsFromDb(
         "SELECT role, title, approval_limit, scope FROM authority",
       )
     : [];
+  const accessRights = (await db.hasTable("access_rights"))
+    ? await db.rows<{ role: string; title: string; right: string }>("SELECT role, title, `right` FROM access_rights")
+    : [];
   const delegations = (await db.hasTable("delegations"))
     ? await db.rows<{ from: string; to: string; valid_from: string; valid_to: string; scope: string }>(
         "SELECT `from`, `to`, valid_from, valid_to, scope FROM delegations",
@@ -1216,7 +1221,7 @@ export async function freeRecordsFromDb(
       approvalLimit: a.approval_limit,
       scope: a.scope,
     })),
-    accessRights: [],
+    accessRights,
     delegations: delegations.map((d) => ({
       from: d.from,
       to: d.to,
@@ -1241,13 +1246,15 @@ export function findingsToLeads(ds: Dataset, results: DetectorRunResult[]): Lead
   const leads: Lead[] = [];
   for (const r of results) {
     if (!r.available) continue;
-    for (const f of r.findings) {
+    for (const f of r.findings as SchemeFinding[]) {
       const txList = [f.txId, ...(f.additionalTxIds ?? [])].slice(0, 3);
       leads.push(
         Lead.parse({
-          lead_id: `v1-${f.detectorId}-${f.personId}-${f.txId}`,
+          lead_id: `v1-${f.detectorId}-${f.personId || f.subject?.id}-${f.txId}`,
           dataset: ds,
           person_id: f.personId,
+          subject: f.subject ?? null,
+          neighbours: f.neighbours ?? [],
           pattern_id: f.patternId,
           hypothesis: f.reason,
           signals: [

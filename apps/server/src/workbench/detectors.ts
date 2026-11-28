@@ -82,10 +82,11 @@ export async function detectorRuns(f: Facts, leads: Lead[]): Promise<TestRun[]> 
           lines: r?.lines ?? 0,
           day: r?.day ?? "",
           amount: r?.amt ?? 0,
-          actors: [lead.person_id],
-          keyed: [],
+          // A scheme-first lead has no suspect yet; whoever only keyed its entries is shown, never made a case.
+          actors: lead.person_id ? [lead.person_id] : [],
+          keyed: lead.neighbours.filter((n) => n.relation === "processor").map((n) => n.person_id),
           explained: lead.status === "cleared" ? "cleared by the detector" : null,
-          detail: summary,
+          detail: lead.subject ? `${lead.subject.label}: ${summary}` : summary,
           meta: { lead_id: lead.lead_id, detector: id },
         };
       }),

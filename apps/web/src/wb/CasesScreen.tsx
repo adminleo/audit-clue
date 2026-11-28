@@ -7,6 +7,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { z } from "zod";
 import {
+  detectedCases,
+  flagsByPerson,
+  orderedCases,
   type WbCaseCard,
   type WbCaseFile,
   WbCaseCard as WbCaseCardSchema,
@@ -48,19 +51,6 @@ const Cards = z.array(WbCaseCardSchema);
 const Tests = z.array(WbTest);
 
 // ---- overview -------------------------------------------------------------------------------------
-
-const STATE_ORDER: Record<WbCaseCard["state"], number> = {
-  concluded: 0,
-  supported: 1,
-  investigating: 2,
-  lead: 3,
-  cleared: 4,
-};
-
-/** Cards in list order: auditor-decided first, then by state, money at stake first. */
-function ordered(cards: WbCaseCard[]) {
-  return [...cards].sort((a, b) => STATE_ORDER[a.state] - STATE_ORDER[b.state] || Number(b.amount) - Number(a.amount));
-}
 
 function CaseRow({
   c,
@@ -121,37 +111,14 @@ function CaseRow({
   );
 }
 
-/**
- * A person counts as detected when the evidence points at them, not just one rule: two or more independent red
- * flags, proof from documents, or the auditor's own call (supported, or concluded as fraud).
- */
-export function isDetected(c: WbCaseCard, flagCount: number): boolean {
-  if (c.state === "cleared" || (c.state === "concluded" && c.conclusion !== "fraud")) return false;
-  return flagCount >= 2 || c.strength === "proven" || c.state === "supported" || c.state === "concluded";
-}
-
 /** The front page: only the people the evidence points at; everyone else the red flags touched is one click away. */
 function CasesOverview({ list }: { list: WbCaseCard[] }) {
   const navigate = useNavigate();
   const progress = useWb("/api/wb/progress", WbProgress);
   const tests = useWb("/api/wb/tests", Tests);
   // Which red flags caught each person: the chips on every row say why the person is here.
-  const flagsOf = useMemo(() => {
-    const m = new Map<string, string[]>();
-    for (const t of tests.data ?? [])
-      if (t.unexplained > 0 && t.status !== "dismissed")
-        for (const p of t.people) m.set(p.person_id, [...new Set([...(m.get(p.person_id) ?? []), t.title])]);
-    return m;
-  }, [tests.data]);
-  const count = (c: WbCaseCard) => (flagsOf.get(c.person_id) ?? []).length;
-  const detected = useMemo(
-    () =>
-      list
-        .filter((c) => isDetected(c, count(c)))
-        .sort((a, b) => count(b) - count(a) || Number(b.amount) - Number(a.amount)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [list, flagsOf],
-  );
+  const flagsOf = useMemo(() => flagsByPerson(tests.data ?? []), [tests.data]);
+  const detected = useMemo(() => detectedCases(list, flagsOf), [list, flagsOf]);
   const others = useMemo(() => list.filter((c) => !detected.includes(c)), [list, detected]);
   const [showAll, setShowAll] = useState(false);
   const visible = useMemo(() => (showAll ? [...detected, ...others] : detected), [showAll, detected, others]);
@@ -182,7 +149,7 @@ function CasesOverview({ list }: { list: WbCaseCard[] }) {
     <div className="mx-auto w-full max-w-5xl px-4 py-6 md:px-8 md:py-8">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Detected</h1>
+          <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Analyst</h1>
           {p && tests.data && (
             <p className="mt-1 max-w-[640px] text-[14px] text-muted">
               <span className="num text-ink-2">{detected.length}</span>{" "}
@@ -705,12 +672,12 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
         <Link
           to="/app/cases"
           className="text-[18px] leading-none text-muted hover:text-ink"
-          aria-label="Back to Detected"
+          aria-label="Back to Analyst"
         >
           ←
         </Link>
         <Link to="/app/cases" className="hidden text-muted hover:text-ink sm:inline">
-          Detected
+          Analyst
         </Link>
         <span className="hidden text-faint sm:inline">/</span>
         <span className="min-w-0 truncate font-medium">{name}</span>
@@ -788,7 +755,7 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
 export function CasesScreen() {
   const { caseId } = useParams();
   const cards = useWb("/api/wb/cases", Cards);
-  const list = useMemo(() => ordered(cards.data ?? []), [cards.data]);
+  const list = useMemo(() => orderedCases(cards.data ?? []), [cards.data]);
   if (cards.error) return <ErrorLine error={cards.error} />;
   if (!cards.data) return <Working>Weighing the test results into cases…</Working>;
   if (!list.length) return <Empty>No cases yet. Pursue an exception group on Tests and its people show up here.</Empty>;

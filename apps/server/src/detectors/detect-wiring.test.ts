@@ -6,6 +6,7 @@ import { evaluateSynthetic } from "../benchmark/oracle.ts";
 import { answerKeyV1Proven, detectPipelineProven } from "../benchmark/investigator-v1.ts";
 import { canonicalMemo } from "./memo.ts";
 import { mergeLeads } from "./run.ts";
+import type { SchemeFinding } from "./scheme-first.ts";
 import { runDetectorsV1OnFree } from "./v1.ts";
 
 const dir = { empNos: new Set(["140401"]), suppliers: ["Apex Fasteners Ltd"], customers: ["Apex Mining Corp"] };
@@ -47,7 +48,13 @@ test("on a company with other memo wording, v1 still finds the planted schemes, 
       new Set(world.answerKey.schemes.find((s) => s.schemeId === scheme)!.culpritIds);
     const names = (id: string, scheme: string) =>
       byId.get(id as never)!.findings.some((f) => culprits(scheme).has(f.personId));
-    expect(names("ghost_payroll", "solo_p5_ghost")).toBe(true);
+    // The ghost scheme is found on the employee record it runs through; the person comes from its documents.
+    const ghost = world.answerKey.schemes.find((s) => s.schemeId === "solo_p5_ghost")!;
+    const ghostFinding = byId.get("ghost_payroll")!.findings.find((f) => ghost.guiltyTxIds.includes(f.txId)) as
+      | SchemeFinding
+      | undefined;
+    expect(ghostFinding?.subject?.kind).toBe("employee_record");
+    expect(ghostFinding?.personId).toBe("");
     expect(names("revenue_cutoff_cn", "collusion_rev_cutoff")).toBe(true);
     expect(names("split_po", "hard_p6_split")).toBe(true);
     expect(names("expense_near_limit", "solo_p3_expense")).toBe(true);
@@ -64,6 +71,7 @@ test("merged leads: one per person and pattern, every signal keeps its detector,
       lead_id: id,
       dataset: "practice",
       person_id: person,
+      subject: null,
       pattern_id: pattern,
       hypothesis: id,
       signals: [

@@ -480,20 +480,26 @@ export function makeInvestigator(
       const traces: RequestTrace[] = [];
       const proposedTxIds: string[] = [];
       const plan = planRequests(families);
-      /** People the documents so far prove; their remaining candidates are not worth a unit. */
+      /**
+       * People the documents so far prove, and scheme-first leads (no person yet: a supplier or employee record)
+       * whose requested entry is already cited by a proven case: their remaining candidates are not worth a unit.
+       */
       const proved = new Set<string>();
+      const who = (l: CandidateLead) => l.personId || l.leadId;
+      const askedFor = new Map<string, string[]>();
       const wanters = new Map<string, Set<string>>();
       for (const l of families.flat())
-        for (const tx of l.candidateTxIds) wanters.set(tx, (wanters.get(tx) ?? new Set()).add(l.personId));
+        for (const tx of l.candidateTxIds) wanters.set(tx, (wanters.get(tx) ?? new Set()).add(who(l)));
       for (const { txId, lead } of plan) {
         if (oracle.unitsUsed() >= budget) break;
-        // Stop on a proven person unless someone not yet proven is also a candidate on this entry.
+        // Stop on a proven lead unless one not yet proven is also a candidate on this entry.
         if (
           source === "pipeline" &&
-          proved.has(lead.personId) &&
+          proved.has(who(lead)) &&
           ![...(wanters.get(txId) ?? [])].some((p) => !proved.has(p))
         )
           continue;
+        if (!lead.personId) askedFor.set(lead.leadId, [...(askedFor.get(lead.leadId) ?? []), txId]);
         proposedTxIds.push(txId);
         const res = oracle.request(txId, lead.reason, lead.leadId);
         const { docs: read } = res.docs.length
@@ -516,8 +522,13 @@ export function makeInvestigator(
         });
         if (source === "pipeline" && read.length) {
           const sofar = buildEvidence(docs, { dataset: "practice", directory, entryOwners });
+          const cited = new Set<string>();
           for (const v of proveEveryone(sofar.evidence, sofar, docs, txOfDoc, all, windows))
-            if (v.verdict.verdict === "proven") proved.add(v.personId);
+            if (v.verdict.verdict === "proven") {
+              proved.add(v.personId);
+              for (const t of v.txIds) cited.add(t);
+            }
+          for (const [k, txs] of askedFor) if (txs.some((t) => cited.has(t))) proved.add(k);
         }
       }
 

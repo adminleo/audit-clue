@@ -29,7 +29,8 @@ export function anomalyLeads(ds: Dataset, free: FreeRecords, limit = 8): Lead[] 
         .map((d) => `${d.feature} z=${d.robustZ.toFixed(1)}`)
         .join(", ");
       const summary = `Unusual among ${r.peerGroupSize} ${r.peerGroup} peers (p=${r.ensembleP}, q=${r.ensembleBhQ}): ${drivers}`;
-      const weight = round3((1 - r.ensembleP) * 0.85);
+      // No pattern, only a distance from peers: enough to add weight to a lead, not to lead on its own.
+      const weight = round3((1 - r.ensembleP) * 0.5);
       return Lead.parse({
         lead_id: `anom-${r.entityId}`,
         dataset: ds,
@@ -52,22 +53,27 @@ export function anomalyLeads(ds: Dataset, free: FreeRecords, limit = 8): Lead[] 
     });
 }
 
+/** Who a lead is about: the suspect, or on a scheme-first lead the supplier / employee record it runs through. */
+const aboutOf = (l: Lead) => l.person_id || `${l.subject?.kind ?? "subject"}:${l.subject?.id ?? l.lead_id}`;
+
 /**
- * One lead per person and pattern from every source, each signal keeping its detector_id. Scores combine as a
- * noisy-OR. Candidate entries are ranked by expected value, raised when the same entry is a candidate for several
- * people (one request can settle two cases); a person's anomaly lead folds into their pattern lead when they have one.
+ * One lead per person (or scheme subject) and pattern from every source, each signal keeping its detector_id.
+ * Scores combine as a noisy-OR over detectors, each detector counted once at its strongest finding (31 hits of one
+ * rule are one piece of evidence, not 31). Candidate entries are ranked by expected value, raised when the same
+ * entry is a candidate for several leads (one request can settle two cases); a person's anomaly lead folds into
+ * their pattern lead when they have one.
  */
 export function mergeLeads(leads: Lead[]): Lead[] {
-  const peopleOfTx = new Map<string, Set<string>>();
+  const aboutOfTx = new Map<string, Set<string>>();
   for (const l of leads)
-    for (const c of l.candidate_tx) peopleOfTx.set(c.tx_id, (peopleOfTx.get(c.tx_id) ?? new Set()).add(l.person_id));
+    for (const c of l.candidate_tx) aboutOfTx.set(c.tx_id, (aboutOfTx.get(c.tx_id) ?? new Set()).add(aboutOf(l)));
   // A person's first patterned lead absorbs their anomaly lead.
   const patternOf = new Map<string, string>();
   for (const l of leads)
-    if (l.pattern_id !== "PX" && !patternOf.has(l.person_id)) patternOf.set(l.person_id, l.pattern_id);
+    if (l.pattern_id !== "PX" && !patternOf.has(aboutOf(l))) patternOf.set(aboutOf(l), l.pattern_id);
   const groups = new Map<string, Lead[]>();
   for (const l of leads) {
-    const key = `${l.person_id}|${l.pattern_id === "PX" ? (patternOf.get(l.person_id) ?? "PX") : l.pattern_id}`;
+    const key = `${aboutOf(l)}|${l.pattern_id === "PX" ? (patternOf.get(aboutOf(l)) ?? "PX") : l.pattern_id}`;
     groups.set(key, [...(groups.get(key) ?? []), l]);
   }
   return [...groups.values()]
@@ -76,20 +82,27 @@ export function mergeLeads(leads: Lead[]): Lead[] {
       const main = ranked.find((l) => l.pattern_id !== "PX") ?? ranked[0]!;
       const best = new Map<string, Lead["candidate_tx"][number]>();
       for (const c of group.flatMap((l) => l.candidate_tx)) {
-        const shared = (peopleOfTx.get(c.tx_id)?.size ?? 1) - 1;
+        const shared = (aboutOfTx.get(c.tx_id)?.size ?? 1) - 1;
         const ev = round3(Math.min(1, c.expected_value * (1 + 0.25 * shared)));
         const reason = shared
-          ? `${c.reason} (also a candidate for ${shared} other ${shared > 1 ? "people" : "person"})`
+          ? `${c.reason} (also a candidate for ${shared} other lead${shared > 1 ? "s" : ""})`
           : c.reason;
         if ((best.get(c.tx_id)?.expected_value ?? -1) < ev)
           best.set(c.tx_id, { tx_id: c.tx_id, reason, expected_value: ev });
       }
+      const byDetector = new Map<string, number>();
+      for (const l of group) {
+        const d = l.signals[0]?.detector_id ?? l.lead_id;
+        byDetector.set(d, Math.max(byDetector.get(d) ?? 0, l.suspicion_score));
+      }
+      const neighbours = new Map(group.flatMap((l) => l.neighbours).map((n) => [n.person_id, n]));
       return Lead.parse({
         ...main,
         hypothesis: [...new Set(ranked.map((l) => l.hypothesis))].join(" · "),
         signals: group.flatMap((l) => l.signals),
-        suspicion_score: round3(1 - group.reduce((p, l) => p * (1 - l.suspicion_score), 1)),
+        suspicion_score: round3(1 - [...byDetector.values()].reduce((p, s) => p * (1 - s), 1)),
         candidate_tx: [...best.values()].sort((a, b) => b.expected_value - a.expected_value).slice(0, 3),
+        neighbours: [...neighbours.values()],
       });
     })
     .sort((a, b) => b.suspicion_score - a.suspicion_score);

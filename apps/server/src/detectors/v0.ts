@@ -71,7 +71,7 @@ async function expenseNearLimit(ctx: Ctx): Promise<Lead[]> {
     emp: string;
     n: string;
     near: string;
-    non_whole_near: string;
+    odd: string;
     repeats: string;
     sample_tx: string[];
   }>(
@@ -79,33 +79,33 @@ async function expenseNearLimit(ctx: Ctx): Promise<Lead[]> {
        SELECT extract(memo, '([0-9]{4,})') AS emp, document_number AS doc, sum(toFloat64(debit)) AS amt, any(tx_id) AS tx
        FROM ledger WHERE source = 'Expense Claims' AND debit > 0 GROUP BY emp, doc)
      SELECT emp, count() AS n, countIf(amt >= {lo:Float64} AND amt < {hi:Float64}) AS near,
-       countIf(amt >= {lo:Float64} AND amt < {hi:Float64} AND toInt64(round(amt * 100)) % 100 != 0) AS non_whole_near,
+       countIf(amt >= {lo:Float64} AND amt < {hi:Float64} AND toInt64(round(amt * 100)) % 100 != 0) AS odd,
        count() - uniqExact(round(amt, 2)) AS repeats,
-       arraySlice(groupArrayIf(tx, amt >= {lo:Float64} AND amt < {hi:Float64}), 1, 3) AS sample_tx
+       arraySlice(groupArrayIf(tx, amt >= {lo:Float64} AND amt < {hi:Float64} AND toInt64(round(amt * 100)) % 100 != 0), 1, 3) AS sample_tx
      FROM c WHERE emp != '' GROUP BY emp HAVING n >= 10`,
     { lo, hi },
   );
   const byEmp = new Map([...ctx.people.values()].map((p) => [p.employee_no, p.person_id]));
   const stats = new Map(rows.flatMap((r) => (byEmp.has(r.emp) ? [[byEmp.get(r.emp)!, r] as const] : [])));
+  // Only amounts cut to the cent count: whole amounts just under the limit are allowances and per diems.
   const totalClaims = [...stats.values()].reduce((s, r) => s + Number(r.n), 0);
-  const totalNonWholeNear = [...stats.values()].reduce((s, r) => s + Number(r.non_whole_near), 0);
-  const nonWholeBase = totalNonWholeNear / Math.max(totalClaims, 1);
+  const totalOdd = [...stats.values()].reduce((s, r) => s + Number(r.odd), 0);
+  const oddBase = totalOdd / Math.max(totalClaims, 1);
   const flagged = new Set(
     [...stats]
       .filter(([, r]) => {
         const n = Number(r.n);
-        const near = Number(r.near);
-        const nw = Number(r.non_whole_near);
-        return near / n >= 0.25 || (nw >= 4 && binomialZ(nw, n, nonWholeBase) >= 3);
+        const odd = Number(r.odd);
+        return odd / n >= 0.25 || (odd >= 4 && binomialZ(odd, n, oddBase) >= 3);
       })
       .map(([p]) => p),
   );
   return [...flagged].map((p) => {
     const r = stats.get(p)!;
     const n = Number(r.n);
-    const nw = Number(r.non_whole_near);
-    const z = binomialZ(nw, n, nonWholeBase);
-    const weight = clamp(Math.max((Number(r.near) / n) * 1.2, z / 10));
+    const odd = Number(r.odd);
+    const z = binomialZ(odd, n, oddBase);
+    const weight = clamp(Math.max((odd / n) * 1.2, z / 10));
     const base = peerRate(flagged, [...stats.keys()], ctx.people, p);
     return Lead.parse({
       lead_id: `v0-exp-${p}`,
@@ -117,7 +117,7 @@ async function expenseNearLimit(ctx: Ctx): Promise<Lead[]> {
         {
           detector_id: "expense_near_limit",
           pattern_id: "P3",
-          summary: `${r.near} of ${r.n} claims between ${lo} and ${hi} (${nw} non-whole, z=${z.toFixed(1)}); ${r.repeats} repeated amounts`,
+          summary: `${r.odd} of ${r.n} claims between ${lo} and ${hi} not in whole amounts (z=${z.toFixed(1)}; ${r.near} in the band; ${r.repeats} repeated amounts)`,
           tx_ids: r.sample_tx,
           zip_paths: [rule.path],
           weight: round(weight),

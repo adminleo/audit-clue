@@ -28,14 +28,14 @@ free data (ledger + records zip) ──► detectors in ClickHouse (chDB) ──
 
 ## Partner technologies
 
-| Partner                      | Used for                                                                                                                 |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| **ClickHouse** (chDB)        | ledger, records, detector SQL, trail of every request, model call and accusation                                         |
-| **Google DeepMind — Gemini** | document reading (incl. scans/photos), hypothesis generation, reasoning drafts                                           |
-| **Vonage** Verify            | second factor on the accusation gate                                                                                     |
-| **Aikido**                   | security scanning of this repository                                                                                     |
-| **F13 Espresso**             | figures in the admin dashboard: charts, org charts, Venn, Gantt and timelines written from the ledger, plus free drawing |
-| Docling (open source)        | PDF and scan parsing with page/bbox provenance                                                                           |
+| Partner                       | Used for                                                                                                                                                |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **ClickHouse** (chDB + Cloud) | ledger, records, detector SQL, trail of every request, model call and accusation (chDB); the team's shared ClickHouse Cloud service for evaluation runs |
+| **Google DeepMind — Gemini**  | document reading (incl. scans/photos), hypothesis generation, reasoning drafts                                                                          |
+| **Vonage** Verify             | second factor on the accusation gate                                                                                                                    |
+| **Aikido**                    | security scanning of this repository                                                                                                                    |
+| **F13 Espresso**              | figure drawing from the ledger (server API; no screen since the admin became Evaluation)                                                                |
+| Docling (open source)         | PDF and scan parsing with page/bbox provenance                                                                                                          |
 
 Details: [PARTNERS.md](PARTNERS.md).
 
@@ -85,6 +85,12 @@ data/local-acme/pbc/<entry number>/*       # the documents behind an entry (PDF,
 ```
 
 Requests in the workbench and in `e2e` read from `pbc/`, with the same cache, log, repeat and budget rules as the API (`AUDIT_CLUE_BUDGET_LOCAL_ACME`, default 1000). Review it with `AUDIT_CLUE_DATASET=local-acme bun run dev`.
+
+## Evaluate
+
+`bun run eval` scores the detect pipeline on synthetic companies (default, hardened and never-tuned holdout seeds): culprits found, innocents and look-alikes accused, units per culprit, and whether the biggest damage is planned first. Locally it adds the golden replay and, with the gitignored answer key, where the known Practice culprits land among the leads (counts only). Results go to `state/eval/scorecard.json`.
+CI runs `bun run eval --synthetic-only --check`: any wrong accusation, fewer culprits found or more than 5 % extra units per culprit against `eval/baseline.json` fails the PR. After an intended improvement, `bun run eval --update-baseline` and commit the new baseline.
+Never tune on the holdout companies; if a change is made because a holdout number moved, give them new seeds.
 
 ## Repository layout
 

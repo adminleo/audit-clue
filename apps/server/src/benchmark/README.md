@@ -88,3 +88,16 @@ All six companies (3 default + 3 hardened, 60 culprits), budget 25:
 | …without the stop rule | 48/60 |   0   |      0      |  102   |          2.13           |
 
 The stop rule saves the units; `memo.ts` keeps the two reworded companies at 9/11 (2/11 without it).
+
+## Processor trap (`processorTrap`, all three hardened companies)
+
+Two more HR business partners and a staff directory sorted by name: a detector that blames "the first HR person", or the clerk who keyed a supplier's invoices, now points at an innocent. Culprits of the off-ledger schemes (vendor bank change, goods never received, ghost hire) only show in the documents.
+
+All six companies, budget 25, trapped hardened companies:
+
+|                                     | Found | Wrong | Look-alikes | Units | Leads naming an innocent on a scheme's entries (before documents) |
+| :---------------------------------- | :---: | :---: | :---------: | :---: | :---------------------------------------------------------------: |
+| detect-pipeline, person leads only  | 48/60 |   0   |      0      |  81   |                                17                                 |
+| detect-pipeline, scheme-first leads | 48/60 |   0   |      0      |  81   |     **1** (an AP supervisor's own approval over their limit)      |
+
+Scheme-first leads stop like person leads: once a proven case cites the entry requested for a supplier or employee record, its other candidates are skipped.

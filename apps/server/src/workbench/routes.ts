@@ -5,6 +5,7 @@ import type { Config } from "../config.ts";
 import type { Db } from "../db.ts";
 import type { PbcClient } from "../pbc/client.ts";
 import type { Store } from "../store.ts";
+import { evaluationFor } from "../evaluation/index.ts";
 import { Workbench, WbError } from "./engine.ts";
 
 type WbCtx = { cfg: Config; db: Db; pbc: PbcClient; store: Store };
@@ -15,7 +16,10 @@ export { WbError };
 
 const ProposedFlagBody = z.object({ title: z.string(), description: z.string() });
 
-export function workbenchRoutes(context: (req: Request) => Promise<WbCtx>, requireUser: (req: Request) => Actor) {
+export function workbenchRoutes(
+  context: (req: Request) => Promise<WbCtx>,
+  requireUser: (req: Request, role?: "admin") => Actor,
+) {
   const benches = new Map<string, Workbench>();
   const bench = async (req: Request) => {
     const ctx = await context(req);
@@ -100,6 +104,14 @@ export function workbenchRoutes(context: (req: Request) => Promise<WbCtx>, requi
         const { reason } = WbUndoBody.parse(await req.json().catch(() => ({})));
         return json((await bench(req)).undo(req.params.decision_id ?? "", actor(req), reason));
       },
+    },
+
+    // Admin → Evaluation: the Detected page against the challenge server's results. Admins only: it names culprits.
+    "/api/admin/evaluation": async (req: Req) => {
+      requireUser(req, "admin");
+      const { cfg, pbc } = await context(req);
+      const fresh = query(req, "fresh") === "1";
+      return json(await evaluationFor(cfg, pbc, await bench(req), { fresh }));
     },
   };
 }

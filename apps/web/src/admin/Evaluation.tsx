@@ -1,0 +1,373 @@
+/**
+ * Admin → Evaluation: the Analyst page scored against the challenge server's results for our team. The server is
+ * the truth: it names the culprits we have found, counts the ones we missed, and marks every accusation right or
+ * wrong. Each culprit row says where the app leaves that person, so a miss points at the test or rule to fix.
+ */
+import { useCallback, useState } from "react";
+import { Link } from "react-router";
+import {
+  type EvalCulprit,
+  type EvalDetectedRow,
+  type EvalStatus,
+  Evaluation as EvaluationSchema,
+  type Evaluation as EvaluationData,
+} from "@audit-clue/contracts";
+import { api, useApi } from "../api.ts";
+import { n, when } from "../wb/format.ts";
+import { Btn, Dots, ErrorLine, Tick, Working } from "../wb/ui.tsx";
+
+const pct = (x: number | null) => (x === null ? "—" : `${Math.round(x * 100)} %`);
+
+const STATUS: Record<EvalStatus, (c: EvalCulprit) => string> = {
+  detected: (c) => `#${c.rank} on the Analyst page`,
+  single_flag: () => "A case with one warning sign: not on the Analyst page",
+  cleared: () => "A case the auditor cleared",
+  keyed_only: () => "Only keyed flagged entries: never a case",
+  dismissed: () => "Flagged only by tests the auditor dismissed",
+  explained: (c) => `Explained away: ${c.explained[0]?.reason ?? "by a record"}`,
+  not_flagged: () => "No test touches them",
+  unknown: () => "Not in the staff records",
+};
+
+function Cross({ className = "" }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 16 16" className={`h-4 w-4 shrink-0 ${className}`} aria-label="wrong">
+      <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function Figure({ label, value, detail }: { label: string; value: string; detail?: string }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-[13px] text-muted">{label}</dt>
+      <dd className="mt-1 text-[28px] font-semibold leading-none tracking-[-0.02em] text-ink tabular-nums">{value}</dd>
+      {detail && <dd className="mt-1.5 text-[13px] text-ink-2">{detail}</dd>}
+    </div>
+  );
+}
+
+/** One cell per row of the Analyst page, in its order; culprits filled. Culprits off the page follow, dashed. */
+function DetectedStrip({ e }: { e: EvaluationData }) {
+  const off = e.culprits.filter((c) => c.status !== "detected");
+  const cell = "grid h-8 w-8 place-items-center rounded-md text-[12px] font-medium tabular-nums";
+  const top = e.score.culprits;
+  return (
+    <figure>
+      <div className="flex flex-wrap items-center gap-1.5" role="list" aria-label="Analyst page, in order">
+        {e.detected.map((r: EvalDetectedRow) => (
+          <span key={r.case_id} role="listitem" className="contents">
+            {r.rank === top + 1 && <span aria-hidden className="mx-1.5 h-8 w-px bg-line-2" />}
+            <Link
+              to={`/app/cases/${r.case_id}`}
+              title={`#${r.rank} ${r.name} · ${r.reason}${r.culprit ? " · culprit" : ""}`}
+              className={`${cell} ${r.culprit ? "bg-ink text-white" : "border border-line-2 bg-panel text-muted hover:border-ink-2"}`}
+            >
+              {r.rank}
+            </Link>
+          </span>
+        ))}
+        {off.length > 0 && (
+          <>
+            <span aria-hidden className="mx-3 h-8 w-px bg-line-2" />
+            {off.map((c) => (
+              <span
+                key={c.name}
+                role="listitem"
+                title={`${c.name} · ${STATUS[c.status](c)}`}
+                className={`${cell} border border-dashed border-open bg-open-soft text-open`}
+              >
+                ?
+              </span>
+            ))}
+          </>
+        )}
+      </div>
+      <figcaption className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-[13px] text-muted">
+        <span className="flex items-center gap-1.5">
+          <span className="h-3 w-3 rounded-sm bg-ink" /> culprit
+        </span>
+        <span className="flex items-center gap-1.5">
+          <span className="h-3 w-3 rounded-sm border border-line-2 bg-panel" /> not a culprit
+        </span>
+        {off.length > 0 && (
+          <span className="flex items-center gap-1.5">
+            <span className="h-3 w-3 rounded-sm border border-dashed border-open bg-open-soft" /> culprit missing from
+            the page
+          </span>
+        )}
+        {e.detected.length > top && <span>The line marks the first {n(top)} rows, one per culprit.</span>}
+        <span>
+          {n(e.other_cases)} more {e.other_cases === 1 ? "case sits" : "cases sit"} below the page (one warning sign or
+          cleared).
+        </span>
+      </figcaption>
+    </figure>
+  );
+}
+
+function CulpritRow({ c }: { c: EvalCulprit }) {
+  const hit = c.status === "detected";
+  const to = c.case_id ? `/app/cases/${c.case_id}` : c.person_id ? `/app/person/${c.person_id}` : null;
+  return (
+    <tr className="border-t border-line align-top">
+      <td className="py-3 pr-4">
+        {to ? (
+          <Link to={to} className="font-medium text-ink hover:text-accent">
+            {c.name}
+          </Link>
+        ) : (
+          <span className="font-medium">{c.name}</span>
+        )}
+        {c.title && <span className="block text-[13px] text-muted">{c.title}</span>}
+        {c.what && <span className="mt-1 block max-w-[52ch] text-[13px] text-ink-2">{c.what}</span>}
+      </td>
+      <td className="py-3 pr-4">
+        <span className={`flex items-center gap-2 ${hit ? "text-ink" : "text-open"}`}>
+          {hit && <Tick />}
+          {STATUS[c.status](c)}
+        </span>
+        {c.strength && (
+          <span className="mt-1 flex items-center gap-2 text-[13px] text-muted">
+            <Dots strength={c.strength} /> {c.strength}
+            {c.state && c.state !== "lead" && ` · ${c.state}`}
+          </span>
+        )}
+        {c.status === "explained" && c.explained.length > 0 && (
+          <span className="mt-1 block text-[13px] text-muted">
+            by {[...new Set(c.explained.map((x) => x.test))].join(", ")}
+          </span>
+        )}
+      </td>
+      <td className="py-3 pr-4">
+        {c.flags.length ? (
+          <span className="flex flex-wrap gap-1">
+            {c.flags.map((f) => (
+              <span key={f} className="rounded border border-line-2 bg-bg px-1.5 py-px text-[12px] text-ink-2">
+                {f}
+              </span>
+            ))}
+          </span>
+        ) : (
+          <span className="text-[13px] text-faint">None open</span>
+        )}
+      </td>
+      <td className="py-3">
+        {c.accusation ? (
+          <span className="flex items-center gap-2">
+            {c.accusation.correct === true ? (
+              <Tick />
+            ) : c.accusation.correct === false ? (
+              <Cross className="text-ink-2" />
+            ) : null}
+            <span className="whitespace-nowrap text-[13px] text-ink-2 tabular-nums">
+              {n(c.accusation.entries_matched)} of {n(c.accusation.entries_cited)} entries matched
+            </span>
+          </span>
+        ) : (
+          <span className="text-[13px] text-faint">Not accused</span>
+        )}
+      </td>
+    </tr>
+  );
+}
+
+const th = "pb-2 pr-4 text-left text-[12px] font-medium text-muted";
+
+function Section({ title, note, children }: { title: string; note?: string; children: React.ReactNode }) {
+  return (
+    <section className="mt-12">
+      <h2 className="text-[17px] font-semibold tracking-[-0.01em]">{title}</h2>
+      {note && <p className="mt-1 max-w-[70ch] text-[14px] text-muted">{note}</p>}
+      <div className="mt-4">{children}</div>
+    </section>
+  );
+}
+
+function Report({ e }: { e: EvaluationData }) {
+  const s = e.score;
+  const found = e.culprits.length;
+  const falsePositives = e.detected.filter((r) => !r.culprit);
+  const wrong = e.accusations.filter((a) => a.correct === false);
+  const rankOf = new Map(e.detected.map((r) => [r.person_id, r.rank]));
+  return (
+    <>
+      <dl className="mt-8 grid grid-cols-2 gap-x-8 gap-y-6 border-y border-line py-6 md:grid-cols-4">
+        <Figure
+          label="Culprits on the Analyst page"
+          value={`${n(s.detected_culprits)} of ${n(s.culprits)}`}
+          detail={`recall ${pct(s.recall)}${e.missed ? ` · ${n(e.missed)} not yet found by us` : ""}`}
+        />
+        <Figure
+          label="Analyst page that is right"
+          value={`${n(s.detected_culprits)} of ${n(s.detected)}`}
+          detail={`precision ${pct(s.precision)} · ${n(s.top_hits)} in the first ${n(s.culprits)} rows`}
+        />
+        <Figure
+          label="Accusations"
+          value={`${n(s.accusations_correct)} right`}
+          detail={`${n(s.accusations_wrong)} wrong · ${n(e.accusations.length)} sent`}
+        />
+        <Figure
+          label="Units metered"
+          value={n(s.units)}
+          detail={found ? `${(s.units / found).toFixed(1).replace(/\.0$/, "")} per culprit found` : undefined}
+        />
+      </dl>
+
+      <Section
+        title="The Analyst page, row by row"
+        note="Each square is one person on the Analyst page, in the order an auditor sees them. Open one to see the case."
+      >
+        <DetectedStrip e={e} />
+      </Section>
+
+      <Section
+        title="Culprits"
+        note={
+          e.released
+            ? "Named by the challenge server. Where the app leaves each one, and the red flags still open on them."
+            : "Results are not released yet: these are the culprits our right accusations named."
+        }
+      >
+        {found ? (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[860px] table-fixed text-[14px]">
+              <colgroup>
+                <col className="w-[38%]" />
+                <col className="w-[24%]" />
+                <col className="w-[22%]" />
+                <col className="w-[16%]" />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th className={th}>Person</th>
+                  <th className={th}>In the app</th>
+                  <th className={th}>Open red flags</th>
+                  <th className={th}>Accusation</th>
+                </tr>
+              </thead>
+              <tbody>
+                {e.culprits.map((c) => (
+                  <CulpritRow key={c.name} c={c} />
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="text-[14px] text-muted">The server names no culprits for this dataset yet.</p>
+        )}
+        {e.missed > 0 && (
+          <p className="mt-3 text-[14px] text-open">
+            The server counts {n(e.missed)} more {e.missed === 1 ? "culprit" : "culprits"} we have not found. It does
+            not name them.
+          </p>
+        )}
+      </Section>
+
+      {wrong.length > 0 && (
+        <Section title="Wrong accusations" note="Sent, and the server says the person is innocent.">
+          <table className="w-full text-[14px]">
+            <thead>
+              <tr>
+                <th className={th}>Person</th>
+                <th className={th}>Entries cited</th>
+                <th className={th}>Sent</th>
+                <th className={th}>In the app</th>
+              </tr>
+            </thead>
+            <tbody>
+              {wrong.map((a) => {
+                const rank = a.person_id ? rankOf.get(a.person_id) : undefined;
+                return (
+                  <tr key={`${a.name}-${a.at}`} className="border-t border-line">
+                    <td className="py-2.5 pr-4 font-medium">{a.name}</td>
+                    <td className="py-2.5 pr-4 text-ink-2 tabular-nums">{n(a.entries_cited)}</td>
+                    <td className="py-2.5 pr-4 text-ink-2">{a.at ? when(a.at) : "—"}</td>
+                    <td className="py-2.5 text-ink-2">{rank ? `#${rank} on the Analyst page` : "Not on the page"}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </Section>
+      )}
+
+      {falsePositives.length > 0 && (
+        <Section
+          title="On the Analyst page, not a culprit"
+          note="Innocent people the app puts in front of an auditor. Each one is a rule that fires on routine work."
+        >
+          <ul className="divide-y divide-line border-y border-line">
+            {falsePositives.map((r) => (
+              <li key={r.case_id} className="grid grid-cols-[3rem_minmax(0,1fr)] gap-3 py-2.5 text-[14px]">
+                <span className="text-muted tabular-nums">#{r.rank}</span>
+                <span>
+                  <Link to={`/app/cases/${r.case_id}`} className="font-medium text-ink hover:text-accent">
+                    {r.name}
+                  </Link>
+                  <span className="text-ink-2"> · {r.reason}</span>
+                  {r.flags.length > 0 && <span className="block text-[13px] text-muted">{r.flags.join(" · ")}</span>}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
+
+      <p className="mt-12 border-t border-line pt-4 text-[13px] text-muted">
+        Shared ClickHouse Cloud:{" "}
+        {e.cloud ? (
+          <>
+            <span className="text-ink-2">{e.cloud.host}</span>
+            {e.cloud.ok ? (
+              <span className="text-checked"> · connected</span>
+            ) : (
+              <span className="text-open"> · not connected: {e.cloud.error}</span>
+            )}
+          </>
+        ) : (
+          "not configured (set CLICKHOUSE_URL, CLICKHOUSE_USER and CLICKHOUSE_PASSWORD in .env)"
+        )}
+      </p>
+    </>
+  );
+}
+
+export function Evaluation() {
+  const state = useApi("/api/admin/evaluation", EvaluationSchema);
+  const [fresh, setFresh] = useState<{ data?: EvaluationData; error?: string; busy: boolean }>({ busy: false });
+  const readAgain = useCallback(() => {
+    setFresh((f) => ({ ...f, busy: true }));
+    api("/api/admin/evaluation?fresh=1", EvaluationSchema).then(
+      (data) => setFresh({ data, busy: false }),
+      (err: Error) => setFresh((f) => ({ ...f, error: err.message, busy: false })),
+    );
+  }, []);
+  const e = fresh.data ?? state.data;
+  return (
+    <div>
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Evaluation</h1>
+          <p className="mt-1 max-w-[70ch] text-[14px] text-muted">
+            The Analyst page against the challenge server's own results
+            {e && (
+              <>
+                {" "}
+                for <span className="text-ink-2">{e.team ?? "our team"}</span> on{" "}
+                <span className="text-ink-2">{e.dataset}</span>, read {when(e.fetched_at)}
+              </>
+            )}
+            .
+          </p>
+        </div>
+        <Btn size="sm" onClick={readAgain} disabled={fresh.busy || !e}>
+          {fresh.busy ? "Reading…" : "Read results again"}
+        </Btn>
+      </div>
+      <ErrorLine error={fresh.error ?? state.error} />
+      {e ? <Report e={e} /> : !state.error && <Working>Scoring the Analyst page against the results…</Working>}
+    </div>
+  );
+}

@@ -1,0 +1,35 @@
+{
+  "default": {
+    "companies": 3,
+    "culprits": 27,
+    "found": 21,
+    "wrong": 0,
+    "lookalikes": 0,
+    "units": 32,
+    "units_per_found": 1.52,
+    "innocents_named_before_documents": 1,
+    "severity_agreement": 0.47
+  },
+  "hardened": {
+    "companies": 3,
+    "culprits": 33,
+    "found": 27,
+    "wrong": 0,
+    "lookalikes": 0,
+    "units": 49,
+    "units_per_found": 1.81,
+    "innocents_named_before_documents": 0,
+    "severity_agreement": 0.52
+  },
+  "holdout": {
+    "companies": 3,
+    "culprits": 31,
+    "found": 25,
+    "wrong": 0,
+    "lookalikes": 0,
+    "units": 44,
+    "units_per_found": 1.76,
+    "innocents_named_before_documents": 1,
+    "severity_agreement": 0.3
+  }
+}

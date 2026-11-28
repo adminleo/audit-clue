@@ -78,10 +78,22 @@ export const Neighbour = z.object({
   why_not_to_blame: z.string().nullable().default(null),
 });
 
+/**
+ * What a scheme-first lead is about before any document names a person: the supplier, employee record or payee
+ * account the scheme runs through. The people who only keyed its entries are neighbours with relation "processor".
+ */
+export const LeadSubject = z.object({
+  kind: z.enum(["supplier", "employee_record", "account"]),
+  id: z.string(),
+  label: z.string(),
+});
+
 export const Lead = z.object({
   lead_id: z.string(),
   dataset: Dataset,
+  /** The suspect; empty on a scheme-first lead until a document names who acted (see `subject`). */
   person_id: z.string(),
+  subject: LeadSubject.nullable().default(null),
   pattern_id: PatternId,
   hypothesis: z.string(),
   signals: z.array(Signal).default([]),
@@ -445,58 +457,7 @@ export const LogResponse = z.object({
   llm: z.array(LlmCall),
 });
 
-// ---- Admin dashboard (free data only, read-only) ---------------------------
-
-export const AdminOverview = z.object({
-  lines: z.int(),
-  entries: z.int(),
-  persons: z.int(),
-  suppliers: z.int(),
-  customers: z.int(),
-  first_date: z.string(),
-  last_date: z.string(),
-  total_debit: z.string(),
-  system_entries: z.int(),
-  lines_without_approver: z.int(),
-  self_approved_lines: z.int(),
-  entries_after_year_end: z.int(),
-});
-
-export const AdminMonthly = z.object({ month: z.string(), source: z.string(), entries: z.int() });
-
-export const AdminPersonCount = z.object({
-  person_id: z.string(),
-  name: z.string(),
-  title: z.string().nullable(),
-  entries: z.int(),
-  lines: z.int(),
-});
-
-export const AdminPeople = z.object({
-  preparers: z.array(AdminPersonCount),
-  approvers: z.array(AdminPersonCount),
-  self_approved: z.array(AdminPersonCount),
-});
-
-export const AdminAccount = z.object({ account: z.string(), lines: z.int(), debit: z.string(), credit: z.string() });
-
-export const AdminRecords = z.object({
-  table: z.string(),
-  zip_path: z.string(),
-  columns: z.array(z.string()),
-  rows: z.array(z.array(z.string())),
-});
-
-export const AdminFunnel = z.object({
-  leads: z.record(LeadStatus, z.int()),
-  drafts: z.record(DraftStatus, z.int()),
-  units_used: z.int(),
-  budget: z.int(),
-  documents_received: z.int(),
-  evidence_items: z.int(),
-});
-
-// ---- Figures drawn by F13 Espresso (admin dashboard) ------------------------
+// ---- Figures drawn by F13 Espresso (server API; no screen since the admin became Evaluation) ----------
 
 /** Label languages Espresso accepts (F13 Espresso API, "Limits"). */
 export const ESPRESSO_LANGUAGES = [
@@ -611,6 +572,7 @@ export type LeadStatus = z.infer<typeof LeadStatus>;
 export type Person = z.infer<typeof Person>;
 export type Signal = z.infer<typeof Signal>;
 export type Lead = z.infer<typeof Lead>;
+export type LeadSubject = z.infer<typeof LeadSubject>;
 export type EvidenceItem = z.infer<typeof EvidenceItem>;
 export type Bbox = z.infer<typeof Bbox>;
 export type Document = z.infer<typeof Document>;
@@ -637,13 +599,6 @@ export type GraphEdge = z.infer<typeof GraphEdge>;
 export type PersonCase = z.infer<typeof PersonCase>;
 export type PlannerNext = z.infer<typeof PlannerNext>;
 export type LogResponse = z.infer<typeof LogResponse>;
-export type AdminOverview = z.infer<typeof AdminOverview>;
-export type AdminMonthly = z.infer<typeof AdminMonthly>;
-export type AdminPersonCount = z.infer<typeof AdminPersonCount>;
-export type AdminPeople = z.infer<typeof AdminPeople>;
-export type AdminAccount = z.infer<typeof AdminAccount>;
-export type AdminRecords = z.infer<typeof AdminRecords>;
-export type AdminFunnel = z.infer<typeof AdminFunnel>;
 export type EspressoLanguage = z.infer<typeof EspressoLanguage>;
 export type FigureRequest = z.infer<typeof FigureRequest>;
 export type Figure = z.infer<typeof Figure>;
@@ -651,6 +606,7 @@ export type FigurePreset = z.infer<typeof FigurePreset>;
 export type EspressoStatus = z.infer<typeof EspressoStatus>;
 
 export * from "./workbench.ts";
+export * from "./evaluation.ts";
 
 /** Schemas written to contracts/*.schema.json. */
 export const SCHEMAS = {
