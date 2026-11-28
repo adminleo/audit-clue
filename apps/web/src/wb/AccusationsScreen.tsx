@@ -3,17 +3,19 @@
  * accuses (entries and documents open the drawer), and "Freigeben" with its phone step-up (ReleaseGate) is the
  * only way out. The AI never releases; this screen only reads drafts.
  */
+import { useState } from "react";
 import { Link, useParams } from "react-router";
 import { z } from "zod";
-import { AccusationDraft } from "@audit-clue/contracts";
+import { AccusationDraft, WbProgress } from "@audit-clue/contracts";
 import { DraftCheck } from "../components/DraftCheck.tsx";
 import { RelatedReviews } from "../pages/ExpenseReviews.tsx";
 import { ReleaseGate } from "../components/ReleaseGate.tsx";
-import { useWb } from "./data.tsx";
+import { useWb, useWbCtx } from "./data.tsx";
 import { n } from "./format.ts";
 import { Empty, ErrorLine, SourceChip, Working } from "./ui.tsx";
 
 const Drafts = z.array(AccusationDraft);
+type Verdict = WbProgress["proof"][number]["verdict"];
 const STATUS_WORD: Record<AccusationDraft["status"], string> = {
   draft: "Draft",
   ready: "Ready to release",
@@ -72,6 +74,14 @@ export function AccusationScreen() {
   const { draftId } = useParams();
   const state = useWb("/api/drafts", Drafts);
   const draft = state.data?.find((d) => d.draft_id === draftId);
+  const progress = useWb("/api/wb/progress", WbProgress);
+  const { refresh } = useWbCtx();
+  // The verdict from a check run here; until then the last one recorded in the audit trail.
+  const [checked, setChecked] = useState<{ id: string; verdict: Verdict } | null>(null);
+  const verdict =
+    checked && checked.id === draftId
+      ? checked.verdict
+      : (progress.data?.proof.find((p) => p.draft_id === draftId)?.verdict ?? null);
   return (
     <div className="mx-auto w-full max-w-[900px] px-4 py-6 md:px-8 md:py-8">
       <Link to="/app/report" className="text-[13px] text-muted hover:text-ink">
@@ -152,8 +162,15 @@ export function AccusationScreen() {
           )}
 
           <RelatedReviews draftId={draft.draft_id} />
-          <DraftCheck key={draft.draft_id} draft={draft} />
-          <ReleaseGate key={draft.draft_id + "-release"} draft={draft} />
+          <DraftCheck
+            key={draft.draft_id}
+            draft={draft}
+            onProof={(v) => {
+              setChecked({ id: draft.draft_id, verdict: v });
+              if (v) refresh();
+            }}
+          />
+          <ReleaseGate key={draft.draft_id + "-release"} draft={draft} verdict={verdict} />
         </>
       )}
     </div>

@@ -289,6 +289,20 @@ describe("accusation step-up", () => {
     expect((await poll(challengeId, cookie)).body!.status).toBe("expired");
   });
 
+  test("Freigeben is refused until the draft's proof check says proven", async () => {
+    routes = createAuth(store, ENV, {
+      draftExists: async (_r, id) => DRAFTS.has(id),
+      draftProven: async (_r, id) => id === "draft-a",
+    }).routes;
+    const cookie = await session();
+    expect((await call(routes["/api/auth/stepup"].POST, req("POST", { draft_id: "draft-b" }, cookie))).status).toBe(
+      409,
+    );
+    expect((await call(routes["/api/auth/stepup"].POST, req("POST", { draft_id: "draft-a" }, cookie))).status).toBe(
+      200,
+    );
+  });
+
   test("unknown drafts and viewers are refused", async () => {
     const cookie = await session();
     expect((await call(routes["/api/auth/stepup"].POST, req("POST", { draft_id: "nope" }, cookie))).status).toBe(404);

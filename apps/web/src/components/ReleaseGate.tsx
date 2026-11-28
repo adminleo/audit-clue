@@ -20,7 +20,17 @@ const post = (body: unknown): RequestInit => ({
 });
 const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
-export function ReleaseGate({ draft }: { draft: AccusationDraft }) {
+/**
+ * `verdict` is the draft's last proof check. Freigeben is enabled only when it is "proven": a wrong accusation
+ * costs points, so "strong" is not enough (the server refuses it too).
+ */
+export function ReleaseGate({
+  draft,
+  verdict,
+}: {
+  draft: AccusationDraft;
+  verdict: "proven" | "strong" | "insufficient" | null;
+}) {
   const { user } = useSession();
   const status = useApi(`/api/auth/stepup/${encodeURIComponent(draft.draft_id)}`, StepUpStatus);
   const [challenge, setChallenge] = useState<LoginResponse | null>(null);
@@ -111,6 +121,17 @@ export function ReleaseGate({ draft }: { draft: AccusationDraft }) {
           >
             Cancel
           </button>
+        </div>
+      ) : verdict !== "proven" ? (
+        <div className="mt-5">
+          <button disabled title="Freigeben needs the proof check to say proven">
+            Freigeben
+          </button>
+          <p className="mt-2 mb-0 text-[13px] text-muted">
+            {verdict
+              ? `The proof check says “${verdict}”. Freigeben unlocks only at “proven”: a wrong accusation costs points.`
+              : "Run the proof check above first. Freigeben unlocks only when it says “proven”."}
+          </p>
         </div>
       ) : draft.status !== "ready" ? (
         <p className="mt-5 text-[14px] text-muted">

@@ -23,6 +23,7 @@ import { useDecide, useWb, useWbCtx } from "./data.tsx";
 import { DrawerContent, useDrawer } from "./drawer.tsx";
 import { caseEvidencePack, download, StoryView } from "./guide.tsx";
 import { AskInChat, AuditReplay } from "./replay.tsx";
+import { ExpectedValue } from "./RequestsScreen.tsx";
 import { ScanButton } from "./scan.tsx";
 import { n, usd } from "./format.ts";
 import {
@@ -468,7 +469,8 @@ function YourCall({ file, onRequested }: { file: WbCaseFile; onRequested: () => 
           onCancel={() => setConfirm(null)}
           onConfirm={() => void send()}
         >
-          <p>{suggestion?.purpose ?? call.consequence}</p>
+          {suggestion && <ExpectedValue s={suggestion} />}
+          <p className={suggestion ? "mt-3" : ""}>{suggestion?.purpose ?? call.consequence}</p>
           {suggestion && (
             <p className="mt-3">
               Entries: <span className="num">{suggestion.tx_ids.join(", ")}</span>
