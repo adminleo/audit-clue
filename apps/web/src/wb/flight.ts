@@ -1,23 +1,22 @@
 /**
  * The source's flight, drawn like an auditor's pen: a loop is drawn around the chip that was clicked, a line runs
  * from it to the evidence panel, and a second loop closes around the line the claim rests on there (the quote marked
- * in the document, else the highlighted row), while the source lands as a sheet laid on the desk (`wb-paper-land`). The marks hold for a moment, then fade. Nothing here changes what is
- * shown; with reduced motion it is skipped and the source simply appears.
+ * in the document, else the highlighted row), while the source lands as a sheet laid on the desk (`wb-paper-land`).
+ * The three marks then stay tied to what they mark: they move when either side scrolls and hide while their end is
+ * scrolled out of view, until the source is closed or another one opens. With reduced motion none of it is drawn.
  */
 
 const LOOP_MS = 260;
 const LINE_MS = 380;
-const HOLD_MS = 420;
-const FADE_MS = 420;
 /** A click older than this does not fly (e.g. the drawer opened by the keyboard later). */
 const FRESH_MS = 900;
 const SVG = "http://www.w3.org/2000/svg";
 
-let launched: { rect: DOMRect; at: number } | null = null;
+let launched: { el: Element; rect: DOMRect; at: number } | null = null;
 
 /** Called by the element that opens a source, just before it opens. */
 export function launchFlight(from: Element) {
-  launched = { rect: from.getBoundingClientRect(), at: performance.now() };
+  launched = { el: from, rect: from.getBoundingClientRect(), at: performance.now() };
 }
 
 const reduced = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
@@ -126,7 +125,14 @@ function findLine(body: HTMLElement, settle: boolean): Line | null {
 /** A line's box on screen. Inside the HTML frame, rects already include the page's zoom (standardized CSS zoom). */
 function boxOf(line: Line): Box {
   const r = line.el.getBoundingClientRect();
-  if (!line.frame) return r;
+  if (!line.frame) {
+    // A cell is as tall as its row: the loop goes round its text.
+    if (line.el.tagName !== "TD") return r;
+    const range = document.createRange();
+    range.selectNodeContents(line.el);
+    const t = range.getBoundingClientRect();
+    return t.width && t.height ? t : r;
+  }
   const f = line.frame.getBoundingClientRect();
   return { left: f.left + r.left, top: f.top + r.top, right: f.left + r.right, bottom: f.top + r.bottom };
 }
@@ -137,41 +143,25 @@ function inView(b: Box, body: HTMLElement): boolean {
   return b.top >= r.top && b.bottom <= r.bottom;
 }
 
-/**
- * Leaves the pen's mark on the line: the loop stays, drawn into the panel so it scrolls with the source, and the line
- * keeps a highlight. The loop goes when the panel changes size (the highlight stays).
- */
-function keepMark(body: HTMLElement, line: Line, d: string, stroke: string) {
+/** The element that scrolls `e` (its nearest scrolling ancestor), so a mark can hide when `e` leaves its view. */
+function scrollerOf(e: Element): Element | null {
+  for (let p = e.parentElement; p; p = p.parentElement) {
+    const o = getComputedStyle(p).overflowY;
+    if (o === "auto" || o === "scroll") return p;
+  }
+  return null;
+}
+
+const within = (b: Box, scroller: Element | null) => {
+  if (!scroller) return true;
+  const r = scroller.getBoundingClientRect();
+  return b.bottom > r.top && b.top < r.bottom && b.right > r.left && b.left < r.right;
+};
+
+/** The highlight that stays on the line the pen landed on. */
+function highlight(line: Line) {
   if (line.frame) line.el.classList.add("ac-cited");
   else (line.row ?? line.el).classList.add("wb-cited");
-  const r = body.getBoundingClientRect();
-  const dx = body.scrollLeft - r.left;
-  const dy = body.scrollTop - r.top;
-  const svg = el("svg", {
-    class: "wb-cite-loop",
-    "aria-hidden": "true",
-    width: body.scrollWidth,
-    height: body.scrollHeight,
-  });
-  const path = el("path", {
-    d,
-    fill: "none",
-    stroke,
-    "stroke-width": 1.8,
-    "stroke-linecap": "round",
-    "stroke-linejoin": "round",
-    transform: `translate(${dx} ${dy})`,
-  });
-  svg.append(path);
-  body.querySelector(":scope > svg.wb-cite-loop")?.remove();
-  body.append(svg);
-  let first = true;
-  const ro = new ResizeObserver(() => {
-    if (first) return void (first = false);
-    svg.remove();
-    ro.disconnect();
-  });
-  ro.observe(body);
 }
 
 function el<K extends keyof SVGElementTagNameMap>(name: K, attrs: Record<string, string | number>) {
@@ -188,8 +178,9 @@ function draw(path: SVGPathElement, p: number) {
 }
 
 /**
- * Flies the last launch to `target` (the drawer's body) and lands it on the exact line the source shows, where the
- * mark then stays. Returns a cancel function. Without a fresh launch, or with reduced motion, the target just shows.
+ * Flies the last launch to `target` (the drawer's body) and lands it on the exact line the source shows; the marks
+ * then stay tied to the chip and the line. Returns the cleanup (the source closes or another opens). Without a fresh
+ * launch, or with reduced motion, the target just shows.
  */
 export function land(target: HTMLElement): () => void {
   // The launch is used up only by a flight that lands: an effect run twice (React's dev check) or cancelled early
@@ -213,16 +204,41 @@ export function land(target: HTMLElement): () => void {
   svg.append(left, line, right);
   document.body.append(svg);
 
-  const leftLoop = loop(from.rect, 5);
-  left.setAttribute("d", leftLoop.d);
+  const chipScroller = scrollerOf(from.el);
   let raf = 0;
   let done = false;
   let landed = false;
+  let tied = false;
   const start = performance.now();
-  // The line starts once the source has its line (or the wait runs out); until then the left loop holds.
+  // The line starts once the source has its line; until then the left loop holds.
   let lineAt: number | null = null;
   let scrolled = false;
   let targetLine: Line | null = null;
+
+  /** Measures both ends and redraws the three marks where they are now; returns the line's entry point. */
+  const place = () => {
+    // The chip may have been re-rendered: the click's position stands in until the next frame finds it again.
+    const chip = from.el.isConnected ? from.el.getBoundingClientRect() : null;
+    const leftLoop = loop(chip ?? from.rect, 5);
+    left.setAttribute("d", leftLoop.d);
+    const leftShown = !!chip && within(chip, chipScroller);
+    left.style.visibility = leftShown || !tied ? "" : "hidden";
+    if (!targetLine) return null;
+    const box = boxOf(targetLine);
+    const rightLoop = loop(box, 7);
+    right.setAttribute("d", rightLoop.d);
+    const rightShown = within(box, target);
+    right.style.visibility = rightShown || !tied ? "" : "hidden";
+    const a = leftLoop.right;
+    const b = rightLoop.left;
+    const lift = Math.min(90, 24 + Math.abs(b.x - a.x) * 0.12);
+    line.setAttribute(
+      "d",
+      `M ${a.x} ${a.y} C ${a.x + (b.x - a.x) * 0.35} ${Math.min(a.y, b.y) - lift}, ${b.x - (b.x - a.x) * 0.3} ${b.y - lift * 0.4}, ${b.x} ${b.y}`,
+    );
+    line.style.visibility = (leftShown && rightShown) || !tied ? "" : "hidden";
+    return b;
+  };
 
   const frame = (now: number) => {
     const t = now - start;
@@ -236,22 +252,12 @@ export function land(target: HTMLElement): () => void {
       if (targetLine.frame) targetLine.el.scrollIntoView({ block: "center" });
     }
     if (lineAt === null && t >= LOOP_MS && targetLine) lineAt = t;
+    const b = place();
     draw(left, easeOut(clamp(t / LOOP_MS)));
-    if (!targetLine) {
+    if (!targetLine || !b) {
       raf = requestAnimationFrame(frame);
       return;
     }
-    const box = boxOf(targetLine);
-    const rightLoop = loop(box, 7);
-    const a = leftLoop.right;
-    const b = rightLoop.left;
-    const lift = Math.min(90, 24 + Math.abs(b.x - a.x) * 0.12);
-    line.setAttribute(
-      "d",
-      `M ${a.x} ${a.y} C ${a.x + (b.x - a.x) * 0.35} ${Math.min(a.y, b.y) - lift}, ${b.x - (b.x - a.x) * 0.3} ${b.y - lift * 0.4}, ${b.x} ${b.y}`,
-    );
-    right.setAttribute("d", rightLoop.d);
-
     const lt = lineAt === null ? -1 : t - lineAt;
     draw(line, easeInOut(clamp(lt / LINE_MS)));
     draw(right, easeOut(clamp((lt - LINE_MS) / LOOP_MS)));
@@ -266,21 +272,36 @@ export function land(target: HTMLElement): () => void {
       target.classList.remove("wb-paper-wait");
       target.classList.add("wb-paper-land");
     }
-    if (lineAt === null || lt < LINE_MS + LOOP_MS + HOLD_MS) {
+    if (lineAt === null || lt < LINE_MS + LOOP_MS) {
       raf = requestAnimationFrame(frame);
       return;
     }
-    // The loop on the line stays; the chip's loop and the line fade.
-    keepMark(target, targetLine, rightLoop.d, accent);
-    right.remove();
-    svg.classList.add("wb-flight-fade");
-    window.setTimeout(finish, FADE_MS);
+    // Drawn: from here the marks stay and follow both sides.
+    tied = true;
+    highlight(targetLine);
+    for (const p of [left, line, right]) p.removeAttribute("stroke-dasharray");
+    for (const p of [left, line, right]) p.removeAttribute("stroke-dashoffset");
+    window.addEventListener("scroll", follow, { capture: true, passive: true });
+    window.addEventListener("resize", follow, { passive: true });
+    place();
+  };
+
+  let pending = 0;
+  const follow = () => {
+    if (pending) return;
+    pending = requestAnimationFrame(() => {
+      pending = 0;
+      place();
+    });
   };
 
   const finish = () => {
     if (done) return;
     done = true;
     cancelAnimationFrame(raf);
+    cancelAnimationFrame(pending);
+    window.removeEventListener("scroll", follow, { capture: true });
+    window.removeEventListener("resize", follow);
     svg.remove();
     target.classList.remove("wb-paper-wait");
   };

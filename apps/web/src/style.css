@@ -320,15 +320,7 @@
   transition: opacity 480ms ease-out;
   opacity: 0 !important;
 }
-/* Where the pen landed: its loop stays on the line, which keeps a highlight. */
-.wb-cite-loop {
-  position: absolute;
-  left: 0;
-  top: 0;
-  pointer-events: none;
-  overflow: visible;
-  z-index: 5;
-}
+/* Where the pen landed: the line keeps a highlight (the loops are drawn by wb/flight.ts). */
 .wb-cited,
 tr.wb-cited > td {
   background: var(--accent-soft) !important;
