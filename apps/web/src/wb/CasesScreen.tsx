@@ -6,6 +6,7 @@ import { RelatedReviews } from "../pages/ExpenseReviews.tsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { z } from "zod";
+import { AnimatePresence, motion } from "motion/react";
 import {
   flagsByPerson,
   orderedCases,
@@ -22,6 +23,7 @@ import {
   WbSent,
 } from "@audit-clue/contracts";
 import { api } from "../api.ts";
+import { MOVE, Reveal, rowExit, scrollBehavior } from "../motion.tsx";
 import { useDecide, useWb, useWbCtx } from "./data.tsx";
 import { DrawerContent, useDrawer } from "./drawer.tsx";
 import { caseEvidencePack, download, StoryView } from "./guide.tsx";
@@ -98,13 +100,15 @@ function CasesOverview() {
   const confirmedCount = primary.filter((person) => person.confirmed).length;
   const loading = cards.loading || tests.loading || practice.loading;
   const p = progress.data;
+  // Rows glide when a decision re-sorts the list and fold away when someone leaves it; J/K only moves the selection.
   const row = (person: AnalystPerson) => (
-    <AnalystPersonRow
-      key={person.personId}
-      person={person}
-      flags={flagsOf?.get(person.personId) ?? []}
-      selected={person.personId === selectedId}
-    />
+    <motion.div key={person.personId} layout="position" transition={MOVE} exit={rowExit}>
+      <AnalystPersonRow
+        person={person}
+        flags={flagsOf?.get(person.personId) ?? []}
+        selected={person.personId === selectedId}
+      />
+    </motion.div>
   );
   return (
     <section aria-labelledby="investigation-findings">
@@ -156,7 +160,7 @@ function CasesOverview() {
       </div>
       <div className="mt-3 border-t border-line">
         <AnalystColumnLabels />
-        {primary.map(row)}
+        <AnimatePresence initial={false}>{primary.map(row)}</AnimatePresence>
         {!primary.length && loading && <PageWorking>Loading investigation findings…</PageWorking>}
         {!primary.length && !loading && cards.data && tests.data && (
           <p className="px-4 py-6 text-[14px] text-muted">No investigation leads meet the evidence threshold yet.</p>
@@ -172,7 +176,11 @@ function CasesOverview() {
           >
             {showAll ? "Hide" : "Show"} the other {n(others.length)} flagged {others.length === 1 ? "person" : "people"}
           </button>
-          {showAll && <div className="mt-2 border-t border-line opacity-80">{others.map(row)}</div>}
+          <Reveal show={showAll}>
+            <div className="mt-2 border-t border-line opacity-80">
+              <AnimatePresence initial={false}>{others.map(row)}</AnimatePresence>
+            </div>
+          </Reveal>
         </section>
       )}
     </section>
@@ -248,7 +256,7 @@ function ExplanationLine({ e }: { e: WbExplanation }) {
         </p>
         <SourceChip source={e.source} className="mt-px" />
       </div>
-      {menu && !asking && (
+      <Reveal show={menu && !asking}>
         <div className="mt-1.5 flex gap-1.5 pl-1 text-[12px]">
           {(["unlikely", "open"] as const).map((s) => (
             <Btn
@@ -270,8 +278,8 @@ function ExplanationLine({ e }: { e: WbExplanation }) {
             Explains it…
           </Btn>
         </div>
-      )}
-      {asking && (
+      </Reveal>
+      <Reveal show={asking}>
         <ReasonPrompt
           label="What explains it?"
           placeholder="e.g. the 2025 sales commission plan pays these amounts in January"
@@ -289,7 +297,7 @@ function ExplanationLine({ e }: { e: WbExplanation }) {
             );
           }}
         />
-      )}
+      </Reveal>
     </li>
   );
 }
@@ -360,7 +368,7 @@ function YourCall({ file, onRequested }: { file: WbCaseFile; onRequested: () => 
           Dismiss…
         </Btn>
       </div>
-      {mode === "dismiss" && (
+      <Reveal show={mode === "dismiss"}>
         <ReasonPrompt
           label="Why dismiss this case?"
           placeholder="e.g. covered by a delegation the register missed"
@@ -371,8 +379,8 @@ function YourCall({ file, onRequested }: { file: WbCaseFile; onRequested: () => 
             void decide({ target, action: "dismiss", reason }, `${file.card.name}: dismissed`);
           }}
         />
-      )}
-      {mode === "clear" && (
+      </Reveal>
+      <Reveal show={mode === "clear"}>
         <ReasonPrompt
           label="Clear the case because…"
           placeholder={call.consequence}
@@ -383,8 +391,8 @@ function YourCall({ file, onRequested }: { file: WbCaseFile; onRequested: () => 
             void decide({ target, action: "clear", reason }, `${file.card.name}: cleared`);
           }}
         />
-      )}
-      {mode === "conclude" && (
+      </Reveal>
+      <Reveal show={mode === "conclude"}>
         <div className="mt-2 rounded-lg border border-line-2 bg-panel p-3">
           <p className="text-[12px] font-medium text-ink-2">Conclusion</p>
           <div className="mt-1.5 flex flex-wrap gap-3 text-[13px]">
@@ -413,57 +421,61 @@ function YourCall({ file, onRequested }: { file: WbCaseFile; onRequested: () => 
             }}
           />
         </div>
-      )}
-      {confirm === "request" && (
-        <ConfirmDialog
-          title={call.label}
-          confirm={busy ? "Sending…" : "Send request"}
-          busy={busy}
-          onCancel={() => setConfirm(null)}
-          onConfirm={() => void send()}
-        >
-          {suggestion && <ExpectedValue s={suggestion} />}
-          <p className={suggestion ? "mt-3" : ""}>{suggestion?.purpose ?? call.consequence}</p>
-          {suggestion && (
-            <p className="mt-3">
-              Entries: <span className="num">{suggestion.tx_ids.join(", ")}</span>
+      </Reveal>
+      <AnimatePresence>
+        {confirm === "request" && (
+          <ConfirmDialog
+            title={call.label}
+            confirm={busy ? "Sending…" : "Send request"}
+            busy={busy}
+            onCancel={() => setConfirm(null)}
+            onConfirm={() => void send()}
+          >
+            {suggestion && <ExpectedValue s={suggestion} />}
+            <p className={suggestion ? "mt-3" : ""}>{suggestion?.purpose ?? call.consequence}</p>
+            {suggestion && (
+              <p className="mt-3">
+                Entries: <span className="num">{suggestion.tx_ids.join(", ")}</span>
+              </p>
+            )}
+            {requests.data && suggestion && (
+              <p className="mt-3 font-medium">
+                Requests used: <span className="num">{n(requests.data.used)}</span> →{" "}
+                <span className="num">{n(requests.data.used + (requests.data.dry_run ? 0 : suggestion.units))}</span> of{" "}
+                <span className="num">{n(requests.data.budget)}</span>
+              </p>
+            )}
+            {requests.data?.dry_run && suggestion && (
+              <p className="mt-2 text-muted">
+                Dry run: it is logged, nothing is sent and no units are spent. Sent live it would use{" "}
+                {n(suggestion.units)} {suggestion.units === 1 ? "unit" : "units"}.
+              </p>
+            )}
+          </ConfirmDialog>
+        )}
+      </AnimatePresence>
+      <AnimatePresence>
+        {confirm && typeof confirm === "object" && (
+          <ConfirmDialog
+            title={`Conclude fraud for ${file.card.name}?`}
+            confirm="Conclude fraud"
+            danger
+            onCancel={() => setConfirm(null)}
+            onConfirm={() => {
+              const reason = confirm.reason;
+              setConfirm(null);
+              setMode(null);
+              void decide({ target, action: "conclude", value: "fraud", reason }, `${file.card.name}: concluded fraud`);
+            }}
+          >
+            <p>
+              This records your conclusion that {file.card.name} committed fraud. It goes into the report and the
+              decision log under your name.
             </p>
-          )}
-          {requests.data && suggestion && (
-            <p className="mt-3 font-medium">
-              Requests used: <span className="num">{n(requests.data.used)}</span> →{" "}
-              <span className="num">{n(requests.data.used + (requests.data.dry_run ? 0 : suggestion.units))}</span> of{" "}
-              <span className="num">{n(requests.data.budget)}</span>
-            </p>
-          )}
-          {requests.data?.dry_run && suggestion && (
-            <p className="mt-2 text-muted">
-              Dry run: it is logged, nothing is sent and no units are spent. Sent live it would use{" "}
-              {n(suggestion.units)} {suggestion.units === 1 ? "unit" : "units"}.
-            </p>
-          )}
-        </ConfirmDialog>
-      )}
-      {confirm && typeof confirm === "object" && (
-        <ConfirmDialog
-          title={`Conclude fraud for ${file.card.name}?`}
-          confirm="Conclude fraud"
-          danger
-          onCancel={() => setConfirm(null)}
-          onConfirm={() => {
-            const reason = confirm.reason;
-            setConfirm(null);
-            setMode(null);
-            void decide({ target, action: "conclude", value: "fraud", reason }, `${file.card.name}: concluded fraud`);
-          }}
-        >
-          <p>
-            This records your conclusion that {file.card.name} committed fraud. It goes into the report and the decision
-            log under your name.
-          </p>
-          <p className="mt-2 text-muted">You can undo it from the decision log; nothing is sent to anyone.</p>
-        </ConfirmDialog>
-      )}
+            <p className="mt-2 text-muted">You can undo it from the decision log; nothing is sent to anyone.</p>
+          </ConfirmDialog>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
@@ -634,8 +646,8 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).closest("input, textarea, select, [contenteditable], [role=dialog]")) return;
-      if (e.key === "ArrowLeft" && prev) void navigate(`/app/cases/${prev.case_id}`, { state: { dir: "prev" } });
-      if (e.key === "ArrowRight" && next) void navigate(`/app/cases/${next.case_id}`, { state: { dir: "next" } });
+      if (e.key === "ArrowLeft" && prev) void navigate(`/app/cases/${prev.case_id}`);
+      if (e.key === "ArrowRight" && next) void navigate(`/app/cases/${next.case_id}`);
       if (e.key === "Backspace") void navigate("/app/cases");
     };
     window.addEventListener("keydown", onKey);
@@ -698,7 +710,7 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
               caseId={caseId}
               onDecide={() => {
                 setFileOpen(true);
-                setTimeout(() => fileRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+                setTimeout(() => fileRef.current?.scrollIntoView({ behavior: scrollBehavior(), block: "start" }), 50);
               }}
             />
             <div className="mt-10">

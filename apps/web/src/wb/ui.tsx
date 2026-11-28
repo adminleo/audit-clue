@@ -6,10 +6,12 @@
  * - every number and every source chip opens the evidence drawer.
  */
 import { type FormEvent, type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { motion } from "motion/react";
 import type { WbDecided, WbSourceRef, WbStrength } from "@audit-clue/contracts";
 import { useDrawer } from "./drawer.tsx";
 import { when } from "./format.ts";
 import { launchFlight } from "./flight.ts";
+import { fade, popIn, scrollBehavior } from "../motion.tsx";
 
 export const STRENGTH_LABEL: Record<WbStrength, string> = {
   indication: "Indication",
@@ -177,7 +179,7 @@ export function Btn({
   return (
     <button
       type="button"
-      className={`rounded-md font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${k} ${s} ${className}`}
+      className={`rounded-md font-medium transition-[color,background-color,border-color,scale] duration-100 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50 disabled:active:scale-100 ${k} ${s} ${className}`}
       {...rest}
     >
       {children}
@@ -185,7 +187,10 @@ export function Btn({
   );
 }
 
-/** A small inline form that asks for a reason before an action (no modal: only requests and fraud get a dialog). */
+/**
+ * A small inline form that asks for a reason before an action (no modal: only requests and fraud get a dialog).
+ * Callers mount it inside `<Reveal>`, which grows it open and folds it away; it comes into view once grown.
+ */
 export function ReasonPrompt({
   label,
   placeholder,
@@ -203,7 +208,15 @@ export function ReasonPrompt({
 }) {
   const [reason, setReason] = useState("");
   const ref = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => ref.current?.focus(), []);
+  useEffect(() => {
+    // Focusing inside the growing (clipped) box must not scroll it; bring the form into view once it has grown.
+    ref.current?.focus({ preventScroll: true });
+    const t = setTimeout(
+      () => ref.current?.form?.scrollIntoView({ block: "nearest", behavior: scrollBehavior() }),
+      220,
+    );
+    return () => clearTimeout(t);
+  }, []);
   function submit(e: FormEvent) {
     e.preventDefault();
     if (required && !reason.trim()) return;
@@ -264,13 +277,14 @@ export function ConfirmDialog({
     return () => window.removeEventListener("keydown", onKey);
   }, [onCancel]);
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-ink/25 p-6" onClick={onCancel}>
-      <div
+    <motion.div {...fade} className="fixed inset-0 z-50 grid place-items-center bg-ink/25 p-6" onClick={onCancel}>
+      <motion.div
+        {...popIn}
         ref={ref}
         role="dialog"
         aria-modal="true"
         aria-labelledby="confirm-title"
-        className="w-full max-w-md rounded-xl bg-panel p-6 shadow-[0_24px_48px_-16px_rgba(0,0,0,0.3)]"
+        className="w-full max-w-md origin-center rounded-xl bg-panel p-6 shadow-[0_24px_48px_-16px_rgba(0,0,0,0.3)]"
         onClick={(e) => e.stopPropagation()}
       >
         <h2 id="confirm-title" className="text-[17px] font-semibold tracking-[-0.01em]">
@@ -285,8 +299,8 @@ export function ConfirmDialog({
             {confirm}
           </Btn>
         </div>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }
 

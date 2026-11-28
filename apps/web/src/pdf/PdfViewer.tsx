@@ -4,6 +4,7 @@
  * to. Pages render only when they come near the viewport.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
+import { scrollBehavior } from "../motion.tsx";
 import { Working } from "../wb/ui.tsx";
 import type { PdfHits, PdfRect, PdfRequest, PdfResponse } from "./worker.ts";
 
@@ -105,7 +106,7 @@ export function PdfViewer({
     el.scrollBy({
       top: r.top - c.top - c.height / 3,
       left: zoom > 1 ? r.left - c.left - c.width / 3 : 0,
-      behavior: "smooth",
+      behavior: scrollBehavior(),
     });
   }, [hits, focus, zoom]);
 

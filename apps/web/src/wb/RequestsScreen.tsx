@@ -4,6 +4,7 @@
  * concern, with the checks that were made between the two.
  */
 import { type CSSProperties, useEffect, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import { Link, useNavigate, useParams } from "react-router";
 import { WbRequests, WbReturned, WbSent, type WbSuggestion } from "@audit-clue/contracts";
 import { api } from "../api.ts";
@@ -25,6 +26,7 @@ import {
   Tick,
   Working,
 } from "./ui.tsx";
+import { MOVE, Reveal, rowExit } from "../motion.tsx";
 
 const REQUESTS = "/api/wb/requests";
 /** How many suggestions are shown before "Show the rest". */
@@ -135,7 +137,7 @@ function SuggestionCard({
   const decide = useDecide();
   const [skipping, setSkipping] = useState(false);
   return (
-    <li
+    <div
       className={`rounded-lg border border-line-2 bg-panel p-5 ${draftBorder(s.decided)}`}
       title={decidedTitle(s.decided)}
     >
@@ -183,24 +185,22 @@ function SuggestionCard({
           </Btn>
         </div>
       </div>
-      {skipping && (
-        <div className="ml-11 max-w-[560px]">
-          <ReasonPrompt
-            label="Why skip this request?"
-            placeholder="e.g. The plan is already in the file"
-            confirm="Skip request"
-            onCancel={() => setSkipping(false)}
-            onSubmit={(reason) => {
-              setSkipping(false);
-              void decide(
-                { target: { kind: "suggestion", id: s.suggestion_id }, action: "skip", reason },
-                `Skipped “${s.label}”`,
-              );
-            }}
-          />
-        </div>
-      )}
-    </li>
+      <Reveal show={skipping} className="ml-11 max-w-[560px]">
+        <ReasonPrompt
+          label="Why skip this request?"
+          placeholder="e.g. The plan is already in the file"
+          confirm="Skip request"
+          onCancel={() => setSkipping(false)}
+          onSubmit={(reason) => {
+            setSkipping(false);
+            void decide(
+              { target: { kind: "suggestion", id: s.suggestion_id }, action: "skip", reason },
+              `Skipped “${s.label}”`,
+            );
+          }}
+        />
+      </Reveal>
+    </div>
   );
 }
 
@@ -312,7 +312,23 @@ function RequestsList() {
 
   const open = d?.suggestions.filter((s) => s.status === "suggested") ?? [];
   const handled = d?.suggestions.filter((s) => s.status !== "suggested") ?? [];
-  const visible = showAll ? open : open.slice(0, FIRST_PAGE);
+
+  // A card that is sent or skipped folds away and the ones below glide up. The gap above each card sits inside the
+  // animated row, so it folds with it. The cards after the first page open and close with "Show the rest".
+  const card = (s: WbSuggestion) => (
+    <motion.li key={s.suggestion_id} layout="position" transition={MOVE} exit={rowExit}>
+      <div className="pt-3">
+        <SuggestionCard
+          s={s}
+          affordable={d !== undefined && d.used + s.units <= d.budget}
+          onRequest={(x) => {
+            setError(undefined);
+            setConfirming(x);
+          }}
+        />
+      </div>
+    </motion.li>
+  );
   const matchedSuggestion = llmNext
     ? open.find((s) => llmNext.primary_action.tx_ids.some((tx) => s.tx_ids.includes(tx)))
     : undefined;
@@ -401,27 +417,21 @@ function RequestsList() {
               Suggested{" "}
               <span className="num font-normal text-muted">· {of(open.length, d.suggestions.length)} still open</span>
             </h2>
-            {open.length === 0 ? (
+            <ul>
+              <AnimatePresence initial={false}>{open.slice(0, FIRST_PAGE).map(card)}</AnimatePresence>
+            </ul>
+            <Reveal show={showAll}>
+              <ul>
+                <AnimatePresence initial={false}>{open.slice(FIRST_PAGE).map(card)}</AnimatePresence>
+              </ul>
+            </Reveal>
+            <Reveal show={open.length === 0}>
               <div className="mt-3">
                 <Empty>
                   Every suggestion has been sent or skipped. New ones appear here when a case needs a document.
                 </Empty>
               </div>
-            ) : (
-              <ul className="mt-3 space-y-3">
-                {visible.map((s) => (
-                  <SuggestionCard
-                    key={s.suggestion_id}
-                    s={s}
-                    affordable={d.used + s.units <= d.budget}
-                    onRequest={(x) => {
-                      setError(undefined);
-                      setConfirming(x);
-                    }}
-                  />
-                ))}
-              </ul>
-            )}
+            </Reveal>
             {open.length > FIRST_PAGE && (
               <div className="mt-3">
                 <Btn kind="secondary" size="sm" onClick={() => setShowAll((v) => !v)}>
@@ -475,41 +485,43 @@ function RequestsList() {
         )}
       </div>
 
-      {confirming && d && (
-        <ConfirmDialog
-          title={confirming.label}
-          confirm={busy ? "Sending…" : d.dry_run ? "Run dry run" : "Send request"}
-          busy={busy}
-          onCancel={() => setConfirming(null)}
-          onConfirm={() => void send(confirming)}
-        >
-          <ExpectedValue s={confirming} />
-          <p className="mt-3">{confirming.purpose}</p>
-          {confirming.settles.length > 0 && (
-            <p className="mt-2 text-ink-2">
-              Can settle: <CaseNames settles={confirming.settles} />
+      <AnimatePresence>
+        {confirming && d && (
+          <ConfirmDialog
+            title={confirming.label}
+            confirm={busy ? "Sending…" : d.dry_run ? "Run dry run" : "Send request"}
+            busy={busy}
+            onCancel={() => setConfirming(null)}
+            onConfirm={() => void send(confirming)}
+          >
+            <ExpectedValue s={confirming} />
+            <p className="mt-3">{confirming.purpose}</p>
+            {confirming.settles.length > 0 && (
+              <p className="mt-2 text-ink-2">
+                Can settle: <CaseNames settles={confirming.settles} />
+              </p>
+            )}
+            <p className="mt-3 max-h-24 overflow-auto">
+              {confirming.tx_ids.length === 1 ? "Entry" : "Entries"}:{" "}
+              <span className="num">{confirming.tx_ids.join(", ")}</span>
             </p>
-          )}
-          <p className="mt-3 max-h-24 overflow-auto">
-            {confirming.tx_ids.length === 1 ? "Entry" : "Entries"}:{" "}
-            <span className="num">{confirming.tx_ids.join(", ")}</span>
-          </p>
-          <p className="mt-3 font-medium">
-            Requests used: <span className="num">{n(d.used)}</span> →{" "}
-            <span className="num">{n(d.dry_run ? d.used : d.used + confirming.units)}</span> of{" "}
-            <span className="num">{n(d.budget)}</span>
-          </p>
-          {d.dry_run && (
-            <p className="mt-2 text-muted">
-              Dry run: it is logged, nothing is sent and no units are spent. Sent for real it would use{" "}
-              <span className="num">{units(confirming.units)}</span>.
+            <p className="mt-3 font-medium">
+              Requests used: <span className="num">{n(d.used)}</span> →{" "}
+              <span className="num">{n(d.dry_run ? d.used : d.used + confirming.units)}</span> of{" "}
+              <span className="num">{n(d.budget)}</span>
             </p>
-          )}
-          <div className="mt-2">
-            <ErrorLine error={error} />
-          </div>
-        </ConfirmDialog>
-      )}
+            {d.dry_run && (
+              <p className="mt-2 text-muted">
+                Dry run: it is logged, nothing is sent and no units are spent. Sent for real it would use{" "}
+                <span className="num">{units(confirming.units)}</span>.
+              </p>
+            )}
+            <div className="mt-2">
+              <ErrorLine error={error} />
+            </div>
+          </ConfirmDialog>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

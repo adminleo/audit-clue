@@ -6,6 +6,7 @@ import {
   startAuthentication,
   type AuthenticationResponseJSON,
 } from "@simplewebauthn/browser";
+import { AnimatePresence, motion } from "motion/react";
 import {
   type LoginResponse as Challenge,
   LoginResponse,
@@ -17,6 +18,7 @@ import { api } from "../api.ts";
 import { Brand } from "../components/Brand.tsx";
 import { PreviewRevision } from "../components/PreviewRevision.tsx";
 import { SecondFactor } from "../components/SecondFactor.tsx";
+import { fade, MOVE } from "../motion.tsx";
 
 type Step = { kind: "password" } | { kind: "factor"; challenge: Challenge };
 
@@ -138,86 +140,90 @@ export function Login() {
         <Brand />
         <PreviewRevision offerCase />
         <div className="flex flex-1 items-center">
-          <div className="w-full max-w-[360px]">
-            {step.kind === "password" ? (
-              <form onSubmit={submitPassword}>
-                <h1 className="text-[28px] font-semibold tracking-[-0.025em]">Log in</h1>
-                <p className="mt-2 text-[15px] text-muted">
-                  Accounts are created by an admin. Use your passkey, or your password and a confirmation on your phone.
-                </p>
-                <label className="mt-8 block text-[13px] font-medium text-ink-2">
-                  Email
-                  <input
-                    className={field}
-                    type="email"
-                    autoComplete="username webauthn"
-                    required
-                    autoFocus
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                  />
-                </label>
-                <label className="mt-4 block text-[13px] font-medium text-ink-2">
-                  Password
-                  <input
-                    className={field}
-                    type="password"
-                    autoComplete="current-password"
-                    required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                  />
-                </label>
-                {error && (
-                  <p role="alert" className="mt-4 text-[14px] text-refutes">
-                    {error}
+          {/* The card eases to the height of the next step while the two steps crossfade. */}
+          <motion.div layout transition={MOVE} className="relative w-full max-w-[360px]">
+            <AnimatePresence mode="popLayout" initial={false}>
+              {step.kind === "password" ? (
+                <motion.form key="password" layout="position" {...fade} onSubmit={submitPassword}>
+                  <h1 className="text-[28px] font-semibold tracking-[-0.025em]">Log in</h1>
+                  <p className="mt-2 text-[15px] text-muted">
+                    Accounts are created by an admin. Use your passkey, or your password and a confirmation on your
+                    phone.
                   </p>
-                )}
-                <button
-                  disabled={busy}
-                  className="mt-7 w-full rounded-lg bg-ink py-2.5 text-[15px] font-medium text-white transition hover:bg-ink-2 disabled:opacity-50"
-                >
-                  {busy ? "Checking…" : "Continue"}
-                </button>
-                {passkeySupported && autofill === false && (
+                  <label className="mt-8 block text-[13px] font-medium text-ink-2">
+                    Email
+                    <input
+                      className={field}
+                      type="email"
+                      autoComplete="username webauthn"
+                      required
+                      autoFocus
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                    />
+                  </label>
+                  <label className="mt-4 block text-[13px] font-medium text-ink-2">
+                    Password
+                    <input
+                      className={field}
+                      type="password"
+                      autoComplete="current-password"
+                      required
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                    />
+                  </label>
+                  {error && (
+                    <p role="alert" className="mt-4 text-[14px] text-refutes">
+                      {error}
+                    </p>
+                  )}
+                  <button
+                    disabled={busy}
+                    className="mt-7 w-full rounded-lg bg-ink py-2.5 text-[15px] font-medium text-white transition hover:bg-ink-2 disabled:opacity-50"
+                  >
+                    {busy ? "Checking…" : "Continue"}
+                  </button>
+                  {passkeySupported && autofill === false && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void loginWithPasskey()}
+                      className="mt-3 w-full rounded-lg border border-line-2 bg-panel py-2.5 text-[15px] font-medium text-ink transition hover:border-ink disabled:opacity-50"
+                    >
+                      Use passkey
+                    </button>
+                  )}
+                  <p className="mt-5 text-[14px] text-muted">
+                    No account?{" "}
+                    <Link to="/signup" className="text-ink hover:underline">
+                      Request access
+                    </Link>
+                  </p>
+                </motion.form>
+              ) : (
+                <motion.div key="factor" layout="position" {...fade}>
+                  <h1 className="text-[28px] font-semibold tracking-[-0.025em]">Check your phone</h1>
+                  <p className="mt-2 mb-6 text-[15px] text-muted">
+                    Confirm it is you. The first answer that arrives counts.
+                  </p>
+                  <SecondFactor
+                    challenge={step.challenge}
+                    verifyResponse={UserResponse}
+                    onApproved={approved}
+                    onRestart={restart}
+                  />
                   <button
                     type="button"
-                    disabled={busy}
-                    onClick={() => void loginWithPasskey()}
-                    className="mt-3 w-full rounded-lg border border-line-2 bg-panel py-2.5 text-[15px] font-medium text-ink transition hover:border-ink disabled:opacity-50"
+                    onClick={() => restart("")}
+                    className="mt-4 bg-transparent p-0 text-[14px] font-normal text-muted hover:text-ink"
                   >
-                    Use passkey
+                    ← Use a different account
                   </button>
-                )}
-                <p className="mt-5 text-[14px] text-muted">
-                  No account?{" "}
-                  <Link to="/signup" className="text-ink hover:underline">
-                    Request access
-                  </Link>
-                </p>
-              </form>
-            ) : (
-              <div>
-                <h1 className="text-[28px] font-semibold tracking-[-0.025em]">Check your phone</h1>
-                <p className="mt-2 mb-6 text-[15px] text-muted">
-                  Confirm it is you. The first answer that arrives counts.
-                </p>
-                <SecondFactor
-                  challenge={step.challenge}
-                  verifyResponse={UserResponse}
-                  onApproved={approved}
-                  onRestart={restart}
-                />
-                <button
-                  type="button"
-                  onClick={() => restart("")}
-                  className="mt-4 bg-transparent p-0 text-[14px] font-normal text-muted hover:text-ink"
-                >
-                  ← Use a different account
-                </button>
-              </div>
-            )}
-          </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </motion.div>
         </div>
         <p className="text-[12px] text-faint">Passkeys (WebAuthn) · second factor by Vonage Verify</p>
       </div>

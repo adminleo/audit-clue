@@ -118,7 +118,9 @@ export function SecondFactor<T extends z.ZodType>({
               {CHANNEL_LABEL[c] ?? c}
               {i > 0 && <span className="text-faint"> if step {i} gets no answer</span>}
             </span>
-            {i === 0 && tap && <span className="h-2 w-2 animate-pulse rounded-full bg-supports" aria-hidden />}
+            {i === 0 && tap && (
+              <span className="h-2 w-2 animate-pulse rounded-full bg-supports motion-reduce:animate-none" aria-hidden />
+            )}
           </li>
         ))}
       </ol>

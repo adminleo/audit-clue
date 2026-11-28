@@ -17,12 +17,14 @@ import {
   WebauthnOptions,
 } from "@audit-clue/contracts";
 import { z } from "zod";
+import { AnimatePresence, motion } from "motion/react";
 import { api, useApi } from "../api.ts";
 import { Avatar } from "../components/Avatar.tsx";
 import { CHANNEL_LABEL, SecondFactor } from "../components/SecondFactor.tsx";
 import { useSession } from "../session.tsx";
 import { when } from "../wb/format.ts";
 import { Btn } from "../wb/ui.tsx";
+import { MOVE, Reveal, rowExit } from "../motion.tsx";
 
 const send = (method: string, body?: unknown): RequestInit => ({
   method,
@@ -296,19 +298,26 @@ function Passkeys({ onChange }: { onChange: () => void }) {
       </div>
       <ul className="mt-3 divide-y divide-line rounded-lg border border-line">
         {!list.length && <li className="px-3.5 py-3 text-[13px] text-muted">No passkey yet.</li>}
-        {list.map((k) => (
-          <li key={k.credential_id} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-3.5 py-2.5 text-[13px]">
-            <span className="font-medium text-ink">Passkey</span>
-            <span className="text-muted">added {when(k.created_at)}</span>
-            <span className="text-muted">{k.last_used_at ? `last used ${when(k.last_used_at)}` : "not used yet"}</span>
-            <button
-              onClick={() => void remove(k.credential_id)}
-              className="ml-auto text-[13px] text-muted transition hover:text-refutes"
-            >
-              Remove
-            </button>
-          </li>
-        ))}
+        <AnimatePresence initial={false}>
+          {list.map((k) => (
+            // The padding sits on the inner div: a row cannot fold to zero height with padding of its own.
+            <motion.li key={k.credential_id} layout="position" transition={MOVE} exit={rowExit}>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-3.5 py-2.5 text-[13px]">
+                <span className="font-medium text-ink">Passkey</span>
+                <span className="text-muted">added {when(k.created_at)}</span>
+                <span className="text-muted">
+                  {k.last_used_at ? `last used ${when(k.last_used_at)}` : "not used yet"}
+                </span>
+                <button
+                  onClick={() => void remove(k.credential_id)}
+                  className="ml-auto text-[13px] text-muted transition hover:text-refutes"
+                >
+                  Remove
+                </button>
+              </div>
+            </motion.li>
+          ))}
+        </AnimatePresence>
       </ul>
       <div className="mt-2">
         <Status error={error ?? keys.error} />
@@ -457,14 +466,16 @@ function TwoStep() {
         )}
       </dl>
       <div className="border-t border-line px-5 py-5">
-        {!editing ? (
+        {/* Each state opens as the previous one folds away, so the card changes height smoothly. */}
+        <Reveal show={!editing}>
           <div className="flex items-center gap-3">
             <Btn size="sm" onClick={() => setEditing(true)} disabled={!s}>
               Change phone number
             </Btn>
             <Status ok={ok} />
           </div>
-        ) : !challenge ? (
+        </Reveal>
+        <Reveal show={editing && !challenge}>
           <form onSubmit={start} className="flex flex-wrap items-end gap-3">
             <label className={`${label} w-full max-w-xs`}>
               New mobile number
@@ -492,29 +503,32 @@ function TwoStep() {
               <Status error={error} />
             </div>
           </form>
-        ) : (
-          <div className="max-w-sm">
-            <SecondFactor
-              challenge={challenge}
-              verifyResponse={UserResponse}
-              submitLabel="Confirm new number"
-              onApproved={(_how, body) => {
-                const parsed = UserResponse.safeParse(body);
-                if (parsed.success) setUser(parsed.data.user);
-                security.reload();
-                setOk(`Your codes now go to ${challenge.phone_hint}.`);
-                reset();
-              }}
-              onRestart={(message) => {
-                setError(message);
-                setChallenge(null);
-              }}
-            />
-            <Btn size="sm" kind="ghost" className="mt-3" onClick={reset}>
-              Cancel
-            </Btn>
-          </div>
-        )}
+        </Reveal>
+        <Reveal show={editing && !!challenge}>
+          {challenge && (
+            <div className="max-w-sm">
+              <SecondFactor
+                challenge={challenge}
+                verifyResponse={UserResponse}
+                submitLabel="Confirm new number"
+                onApproved={(_how, body) => {
+                  const parsed = UserResponse.safeParse(body);
+                  if (parsed.success) setUser(parsed.data.user);
+                  security.reload();
+                  setOk(`Your codes now go to ${challenge.phone_hint}.`);
+                  reset();
+                }}
+                onRestart={(message) => {
+                  setError(message);
+                  setChallenge(null);
+                }}
+              />
+              <Btn size="sm" kind="ghost" className="mt-3" onClick={reset}>
+                Cancel
+              </Btn>
+            </div>
+          )}
+        </Reveal>
       </div>
     </Section>
   );
@@ -575,32 +589,37 @@ function Sessions() {
     >
       <ul className="divide-y divide-line">
         {!sessions.data && <li className="px-5 py-4 text-[13px] text-muted">{sessions.error ?? "Reading…"}</li>}
-        {list.map((s) => (
-          <li key={s.session_id} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-5 py-3.5 text-[13px]">
-            <span className="min-w-0">
-              <span className="flex items-center gap-2 text-[14px] font-medium text-ink">
-                {deviceOf(s.user_agent)}
-                {s.current && (
-                  <span className="rounded-full bg-supports-soft px-2 py-0.5 text-[11px] font-medium text-supports">
-                    This device
+        <AnimatePresence initial={false}>
+          {list.map((s) => (
+            // The padding sits on the inner div: a row cannot fold to zero height with padding of its own.
+            <motion.li key={s.session_id} layout="position" transition={MOVE} exit={rowExit}>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-5 py-3.5 text-[13px]">
+                <span className="min-w-0">
+                  <span className="flex items-center gap-2 text-[14px] font-medium text-ink">
+                    {deviceOf(s.user_agent)}
+                    {s.current && (
+                      <span className="rounded-full bg-supports-soft px-2 py-0.5 text-[11px] font-medium text-supports">
+                        This device
+                      </span>
+                    )}
                   </span>
+                  <span className="block text-muted">
+                    Signed in {when(s.created_at)}
+                    {s.ip ? ` · ${s.ip}` : ""}
+                  </span>
+                </span>
+                {!s.current && (
+                  <button
+                    onClick={() => void end(s)}
+                    className="ml-auto text-[13px] text-muted transition hover:text-refutes"
+                  >
+                    Sign out
+                  </button>
                 )}
-              </span>
-              <span className="block text-muted">
-                Signed in {when(s.created_at)}
-                {s.ip ? ` · ${s.ip}` : ""}
-              </span>
-            </span>
-            {!s.current && (
-              <button
-                onClick={() => void end(s)}
-                className="ml-auto text-[13px] text-muted transition hover:text-refutes"
-              >
-                Sign out
-              </button>
-            )}
-          </li>
-        ))}
+              </div>
+            </motion.li>
+          ))}
+        </AnimatePresence>
       </ul>
       <div className="flex flex-wrap items-center gap-3 border-t border-line px-5 py-4">
         <Btn size="sm" disabled={others === 0} onClick={() => void end()}>

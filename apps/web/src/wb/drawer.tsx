@@ -5,6 +5,8 @@
  */
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { TX_PATTERN, WbSourceView, type WbChart, type WbPassage, type WbRows } from "@audit-clue/contracts";
+import { AnimatePresence, motion, useIsPresent } from "motion/react";
+import { ENTER, EXIT, fade, scrollBehavior } from "../motion.tsx";
 import { PdfViewer } from "../pdf/PdfViewer.tsx";
 import { useWb } from "./data.tsx";
 import { land, launchFlight } from "./flight.ts";
@@ -108,7 +110,16 @@ function EntryCell({ id }: { id: string }) {
   );
 }
 
-export function RowsTable({ rows, dense = false }: { rows: WbRows; dense?: boolean }) {
+/** `fresh` rows (just revealed by "Show all") fade in instead of appearing at once. */
+export function RowsTable({
+  rows,
+  dense = false,
+  fresh,
+}: {
+  rows: WbRows;
+  dense?: boolean;
+  fresh?: ReadonlySet<WbRows["rows"][number]>;
+}) {
   return (
     <div className="overflow-x-auto">
       <table className={`w-full border-collapse ${dense ? "text-[12px]" : "text-[13px]"}`}>
@@ -125,21 +136,32 @@ export function RowsTable({ rows, dense = false }: { rows: WbRows; dense?: boole
           </tr>
         </thead>
         <tbody>
-          {rows.rows.map((r, i) => (
-            <tr key={i} data-key-row={r.highlight || undefined} className={r.highlight ? "bg-accent-soft/60" : ""}>
-              {r.cells.map((cell, j) => {
-                const c = rows.columns[j]!;
-                return (
-                  <td
-                    key={j}
-                    className={`border-b border-line/70 px-2 py-1.5 align-top ${c.numeric ? "num text-right whitespace-nowrap" : c.mono ? `num ${cell.includes(" ") ? "" : "whitespace-nowrap"}` : ""}`}
-                  >
-                    {TX_PATTERN.test(cell) ? <EntryCell id={cell} /> : cell}
-                  </td>
-                );
-              })}
-            </tr>
-          ))}
+          {rows.rows.map((r, i) => {
+            const attrs = {
+              "data-key-row": r.highlight || undefined,
+              className: r.highlight ? "bg-accent-soft/60" : "",
+            };
+            const cells = r.cells.map((cell, j) => {
+              const c = rows.columns[j]!;
+              return (
+                <td
+                  key={j}
+                  className={`border-b border-line/70 px-2 py-1.5 align-top ${c.numeric ? "num text-right whitespace-nowrap" : c.mono ? `num ${cell.includes(" ") ? "" : "whitespace-nowrap"}` : ""}`}
+                >
+                  {TX_PATTERN.test(cell) ? <EntryCell id={cell} /> : cell}
+                </td>
+              );
+            });
+            return fresh?.has(r) ? (
+              <motion.tr key={i} {...attrs} initial={{ opacity: 0 }} animate={{ opacity: 1, transition: ENTER }}>
+                {cells}
+              </motion.tr>
+            ) : (
+              <tr key={i} {...attrs}>
+                {cells}
+              </tr>
+            );
+          })}
         </tbody>
       </table>
       <p className="mt-2 text-[12px] text-muted">
@@ -155,7 +177,7 @@ export function RowsTable({ rows, dense = false }: { rows: WbRows; dense?: boole
 export function Passage({ text, highlights }: { text: string; highlights: { start: number; end: number }[] }) {
   const first = useRef<HTMLElement | null>(null);
   useEffect(() => {
-    first.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+    first.current?.scrollIntoView({ block: "center", behavior: scrollBehavior() });
   }, [text, highlights]);
   const sorted = [...highlights].sort((a, b) => a.start - b.start);
   const parts: ReactNode[] = [];
@@ -218,7 +240,7 @@ function KeyRows({ rows }: { rows: WbRows }) {
   const shown = all ? rows : { ...rows, rows: key, shown: key.length };
   return (
     <div className="mt-5">
-      <RowsTable rows={shown} dense />
+      <RowsTable rows={shown} dense fresh={all ? new Set(rows.rows.filter((r) => !key.includes(r))) : undefined} />
       {!all && rows.rows.length > key.length && (
         <button onClick={() => setAll(true)} className="mt-1 text-[13px] font-medium text-accent hover:underline">
           Show all {rows.total.toLocaleString("en-US")} rows
@@ -298,9 +320,11 @@ function SourceBody({ id }: { id: string }) {
 }
 
 /** The scrolling body of the drawer; a source opened from a chip flies in and lands here (flight.ts). */
-function Landing({ children }: { children: ReactNode }) {
+function Landing({ source, children }: { source: string; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => (ref.current ? land(ref.current) : undefined), []);
+  // The pen's marks go as soon as the drawer starts to slide out, not when it has gone (they would point at nothing).
+  const present = useIsPresent();
+  useEffect(() => (ref.current && present ? land(ref.current, source) : undefined), [present, source]);
   return (
     <div ref={ref} className="relative flex-1 overflow-y-auto px-5 pb-8">
       {children}
@@ -336,7 +360,7 @@ export function DrawerContent({ docked = false }: { docked?: boolean }) {
           ×
         </button>
       </div>
-      <Landing key={id}>
+      <Landing key={id} source={id}>
         <SourceBody id={id} />
       </Landing>
     </div>
@@ -344,33 +368,50 @@ export function DrawerContent({ docked = false }: { docked?: boolean }) {
 }
 
 /**
- * Floating drawer: slides in from the right over the page (200 ms, easing out). On phones and tablets every source
- * opens here as a bottom sheet instead, docked screens included.
+ * Floating drawer: slides in from the right over the page (200 ms, easing out) and back out the same way (150 ms).
+ * On phones and tablets every source opens here as a bottom sheet instead, docked screens included.
  */
 export function FloatingDrawer() {
-  const { stack, docked, close } = useDrawer();
+  const drawer = useDrawer();
+  const { stack, docked, close } = drawer;
   const wide = useWide();
-  if (!stack.length) return null;
-  if (!wide)
-    return (
-      <>
-        <div aria-hidden className="fixed inset-0 z-40 bg-ink/25" onClick={close} />
-        <aside
-          aria-label="Evidence"
-          className="wb-sheet fixed inset-x-0 bottom-0 z-50 h-[80dvh] overflow-hidden rounded-t-2xl border-t border-line bg-panel shadow-[0_-12px_32px_-16px_rgba(0,0,0,0.25)]"
-        >
-          <div aria-hidden className="mx-auto mt-2 h-1 w-10 rounded-full bg-line-2" />
-          <DrawerContent />
-        </aside>
-      </>
-    );
-  if (docked) return null;
+  const open = stack.length > 0;
+  // Each panel carries the drawer state of the render that showed it (`Ctx.Provider` below): AnimatePresence keeps
+  // that element while it slides out, and by then the live stack is already empty.
   return (
-    <aside
-      aria-label="Evidence"
-      className="wb-drawer fixed inset-y-0 right-0 z-40 w-[34vw] min-w-[380px] border-l border-line bg-panel shadow-[-12px_0_32px_-16px_rgba(0,0,0,0.18)]"
-    >
-      <DrawerContent />
-    </aside>
+    <AnimatePresence>
+      {open && !wide && (
+        <motion.div key="backdrop" aria-hidden className="fixed inset-0 z-40 bg-ink/25" onClick={close} {...fade} />
+      )}
+      {open && !wide && (
+        <motion.aside
+          key="sheet"
+          aria-label="Evidence"
+          className="fixed inset-x-0 bottom-0 z-50 h-[80dvh] overflow-hidden rounded-t-2xl border-t border-line bg-panel shadow-[0_-12px_32px_-16px_rgba(0,0,0,0.25)]"
+          initial={{ y: "100%" }}
+          animate={{ y: 0, transition: ENTER }}
+          exit={{ y: "100%", transition: EXIT }}
+        >
+          <Ctx.Provider value={drawer}>
+            <div aria-hidden className="mx-auto mt-2 h-1 w-10 rounded-full bg-line-2" />
+            <DrawerContent />
+          </Ctx.Provider>
+        </motion.aside>
+      )}
+      {open && wide && !docked && (
+        <motion.aside
+          key="drawer"
+          aria-label="Evidence"
+          className="fixed inset-y-0 right-0 z-40 w-[34vw] min-w-[380px] border-l border-line bg-panel shadow-[-12px_0_32px_-16px_rgba(0,0,0,0.18)]"
+          initial={{ x: "100%" }}
+          animate={{ x: 0, transition: ENTER }}
+          exit={{ x: "100%", transition: EXIT }}
+        >
+          <Ctx.Provider value={drawer}>
+            <DrawerContent />
+          </Ctx.Provider>
+        </motion.aside>
+      )}
+    </AnimatePresence>
   );
 }

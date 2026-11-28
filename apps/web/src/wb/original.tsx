@@ -4,8 +4,9 @@
  * sweeps in once the sheet has landed. Only files already received or in the records zip are read: nothing here
  * requests a document.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { type WbOriginal, WbSourceView } from "@audit-clue/contracts";
+import { TabIndicator } from "../motion.tsx";
 import { PdfViewer } from "../pdf/PdfViewer.tsx";
 import { useWb } from "./data.tsx";
 import { Working } from "./ui.tsx";
@@ -300,6 +301,7 @@ export function EntryOriginals({ originals }: { originals: WbSourceView["origina
     ),
   );
   const chosen = originals[Math.min(pick, originals.length - 1)];
+  const tabs = useId();
   const state = useWb(chosen ? `/api/wb/source?id=${encodeURIComponent(chosen.source_id)}` : null, WbSourceView);
   const v = state.data?.source_id === chosen?.source_id ? state.data : undefined;
   if (!originals.length) return null;
@@ -316,13 +318,17 @@ export function EntryOriginals({ originals }: { originals: WbSourceView["origina
             aria-selected={i === pick}
             onClick={() => setPick(i)}
             title={o.name}
-            className={`max-w-[220px] shrink-0 truncate rounded-t-lg border border-b-0 px-3 py-1.5 text-[12px] transition ${
-              i === pick
-                ? "border-[#e3dccd] bg-[#fbfaf7] font-medium text-ink"
-                : "border-transparent text-muted hover:text-ink"
+            className={`relative max-w-[220px] shrink-0 rounded-t-lg border border-b-0 border-transparent px-3 py-1.5 text-[12px] transition ${
+              i === pick ? "font-medium text-ink" : "text-muted hover:text-ink"
             }`}
           >
-            {o.name.replace(/[-_]/g, " ").replace(/\.\w+$/, "")}
+            {i === pick && (
+              <TabIndicator
+                id={`originals-${tabs}`}
+                className="-inset-x-px -top-px bottom-0 rounded-t-lg border border-b-0 border-[#e3dccd] bg-[#fbfaf7]"
+              />
+            )}
+            <span className="relative z-10 block truncate">{o.name.replace(/[-_]/g, " ").replace(/\.\w+$/, "")}</span>
           </button>
         ))}
       </div>

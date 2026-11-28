@@ -7,6 +7,7 @@ import { type FormEvent, useEffect, useState } from "react";
 import { Link, useMatch, useSearchParams } from "react-router";
 import { WbPersonPage, WbPersonRow, WbRulebook, type WbActAlone, type WbRule } from "@audit-clue/contracts";
 import { z } from "zod";
+import { Reveal, TabIndicator } from "../motion.tsx";
 import { useDecide, useWb } from "./data.tsx";
 import { cap, n, of } from "./format.ts";
 import {
@@ -62,7 +63,7 @@ function Tab({ to, current, children }: { to: string; current: boolean; children
       className={`relative px-3 py-2.5 text-[14px] transition ${current ? "font-semibold text-ink" : "text-ink-2 hover:text-ink"}`}
     >
       {children}
-      {current && <span className="absolute inset-x-3 -bottom-px h-[2px] rounded-full bg-accent" />}
+      {current && <TabIndicator id="rules-tab" className="inset-x-3 -bottom-px h-[2px] rounded-full bg-accent" />}
     </Link>
   );
 }
@@ -192,7 +193,7 @@ function RuleCard({ rule }: { rule: WbRule }) {
           </div>
         </form>
       )}
-      {mode === "reject" && (
+      <Reveal show={mode === "reject"}>
         <ReasonPrompt
           label="Why does this rule not apply?"
           placeholder="e.g. The company does not work this way"
@@ -204,7 +205,7 @@ function RuleCard({ rule }: { rule: WbRule }) {
             )
           }
         />
-      )}
+      </Reveal>
     </article>
   );
 }

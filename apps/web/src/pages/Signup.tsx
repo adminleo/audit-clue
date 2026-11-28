@@ -2,10 +2,12 @@
 import { type FormEvent, useCallback, useState } from "react";
 import { Link } from "react-router";
 import { browserSupportsWebAuthn, startRegistration } from "@simplewebauthn/browser";
+import { AnimatePresence, motion } from "motion/react";
 import { type LoginResponse, SignupResponse, SignupStatus, WebauthnOptions } from "@audit-clue/contracts";
 import { api } from "../api.ts";
 import { Brand } from "../components/Brand.tsx";
 import { SecondFactor } from "../components/SecondFactor.tsx";
+import { fade, MOVE } from "../motion.tsx";
 
 type Step =
   | { kind: "form" }
@@ -91,191 +93,194 @@ export function Signup() {
       <div className="flex flex-col px-8 py-7 sm:px-14">
         <Brand />
         <div className="flex flex-1 items-center py-10">
-          <div className="w-full max-w-[380px]">
-            {step.kind === "form" && (
-              <form onSubmit={submit}>
-                <h1 className="text-[28px] font-semibold tracking-[-0.025em]">Request access</h1>
-                <p className="mt-2 text-[15px] text-muted">
-                  We confirm your phone now. An admin approves your account and gives it a role.
-                </p>
-                <label className={`${label} mt-8`}>
-                  Full name
-                  <input
-                    className={field}
-                    required
-                    minLength={2}
-                    autoComplete="name"
-                    autoFocus
-                    value={form.name}
-                    onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  />
-                </label>
-                <label className={label}>
-                  Work email
-                  <input
-                    className={field}
-                    type="email"
-                    required
-                    autoComplete="email"
-                    value={form.email}
-                    onChange={(e) => setForm({ ...form, email: e.target.value })}
-                  />
-                </label>
-                <label className={label}>
-                  Organisation / team
-                  <input
-                    className={field}
-                    required
-                    minLength={2}
-                    autoComplete="organization"
-                    value={form.organisation}
-                    onChange={(e) => setForm({ ...form, organisation: e.target.value })}
-                  />
-                </label>
-                <label className={label}>
-                  Mobile for confirmations
-                  <input
-                    className={`${field} num`}
-                    required
-                    pattern="\+\d{7,15}"
-                    placeholder="+4915112345678"
-                    autoComplete="tel"
-                    value={form.phone}
-                    onChange={(e) => setForm({ ...form, phone: e.target.value.replace(/[^\d+]/g, "") })}
-                  />
-                </label>
-                <fieldset className="mt-4">
-                  <legend className="text-[13px] font-medium text-ink-2">Sign in with</legend>
-                  <div className="mt-1.5 grid grid-cols-2 overflow-hidden rounded-lg border border-line-2 text-[14px]">
-                    {(["passkey", "password"] as const).map((m) => (
-                      <label
-                        key={m}
-                        className={`flex cursor-pointer items-center justify-center gap-2 py-2 ${method === m ? "bg-ink text-white" : "bg-panel"} ${
-                          m === "passkey" && !passkeySupported ? "pointer-events-none opacity-40" : ""
-                        }`}
-                      >
-                        <input
-                          type="radio"
-                          name="method"
-                          className="sr-only"
-                          checked={method === m}
-                          onChange={() => setMethod(m)}
-                        />
-                        {m === "passkey" ? "Passkey" : "Password"}
-                      </label>
-                    ))}
-                  </div>
-                </fieldset>
-                {method === "password" && (
-                  <label className={label}>
-                    Password
+          {/* The card eases to the height of the next step while the steps crossfade. */}
+          <motion.div layout transition={MOVE} className="relative w-full max-w-[380px]">
+            <AnimatePresence mode="popLayout" initial={false}>
+              {step.kind === "form" && (
+                <motion.form key="form" layout="position" {...fade} onSubmit={submit}>
+                  <h1 className="text-[28px] font-semibold tracking-[-0.025em]">Request access</h1>
+                  <p className="mt-2 text-[15px] text-muted">
+                    We confirm your phone now. An admin approves your account and gives it a role.
+                  </p>
+                  <label className={`${label} mt-8`}>
+                    Full name
                     <input
                       className={field}
-                      type="password"
                       required
-                      minLength={12}
-                      autoComplete="new-password"
-                      value={form.password}
-                      onChange={(e) => setForm({ ...form, password: e.target.value })}
+                      minLength={2}
+                      autoComplete="name"
+                      autoFocus
+                      value={form.name}
+                      onChange={(e) => setForm({ ...form, name: e.target.value })}
                     />
-                    <span className="mt-1 block text-[12px] font-normal text-muted">At least 12 characters.</span>
                   </label>
-                )}
-                <label className="mt-5 flex items-start gap-2.5 text-[13px] text-ink-2">
-                  <input
-                    type="checkbox"
-                    required
-                    className="mt-0.5 accent-ink"
-                    checked={consent}
-                    onChange={(e) => setConsent(e.target.checked)}
-                  />
-                  <span>
-                    I accept the{" "}
-                    <Link to="/legal#terms" target="_blank" className="underline">
-                      terms
-                    </Link>{" "}
-                    and the{" "}
-                    <Link to="/legal#privacy" target="_blank" className="underline">
-                      privacy notice
+                  <label className={label}>
+                    Work email
+                    <input
+                      className={field}
+                      type="email"
+                      required
+                      autoComplete="email"
+                      value={form.email}
+                      onChange={(e) => setForm({ ...form, email: e.target.value })}
+                    />
+                  </label>
+                  <label className={label}>
+                    Organisation / team
+                    <input
+                      className={field}
+                      required
+                      minLength={2}
+                      autoComplete="organization"
+                      value={form.organisation}
+                      onChange={(e) => setForm({ ...form, organisation: e.target.value })}
+                    />
+                  </label>
+                  <label className={label}>
+                    Mobile for confirmations
+                    <input
+                      className={`${field} num`}
+                      required
+                      pattern="\+\d{7,15}"
+                      placeholder="+4915112345678"
+                      autoComplete="tel"
+                      value={form.phone}
+                      onChange={(e) => setForm({ ...form, phone: e.target.value.replace(/[^\d+]/g, "") })}
+                    />
+                  </label>
+                  <fieldset className="mt-4">
+                    <legend className="text-[13px] font-medium text-ink-2">Sign in with</legend>
+                    <div className="mt-1.5 grid grid-cols-2 overflow-hidden rounded-lg border border-line-2 text-[14px]">
+                      {(["passkey", "password"] as const).map((m) => (
+                        <label
+                          key={m}
+                          className={`flex cursor-pointer items-center justify-center gap-2 py-2 ${method === m ? "bg-ink text-white" : "bg-panel"} ${
+                            m === "passkey" && !passkeySupported ? "pointer-events-none opacity-40" : ""
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="method"
+                            className="sr-only"
+                            checked={method === m}
+                            onChange={() => setMethod(m)}
+                          />
+                          {m === "passkey" ? "Passkey" : "Password"}
+                        </label>
+                      ))}
+                    </div>
+                  </fieldset>
+                  {method === "password" && (
+                    <label className={label}>
+                      Password
+                      <input
+                        className={field}
+                        type="password"
+                        required
+                        minLength={12}
+                        autoComplete="new-password"
+                        value={form.password}
+                        onChange={(e) => setForm({ ...form, password: e.target.value })}
+                      />
+                      <span className="mt-1 block text-[12px] font-normal text-muted">At least 12 characters.</span>
+                    </label>
+                  )}
+                  <label className="mt-5 flex items-start gap-2.5 text-[13px] text-ink-2">
+                    <input
+                      type="checkbox"
+                      required
+                      className="mt-0.5 accent-ink"
+                      checked={consent}
+                      onChange={(e) => setConsent(e.target.checked)}
+                    />
+                    <span>
+                      I accept the{" "}
+                      <Link to="/legal#terms" target="_blank" className="underline">
+                        terms
+                      </Link>{" "}
+                      and the{" "}
+                      <Link to="/legal#privacy" target="_blank" className="underline">
+                        privacy notice
+                      </Link>
+                      .
+                    </span>
+                  </label>
+                  {error && (
+                    <p role="alert" className="mt-4 text-[14px] text-refutes">
+                      {error}
+                    </p>
+                  )}
+                  <button disabled={busy || !consent} className={primary}>
+                    {busy ? "Sending…" : "Confirm my phone"}
+                  </button>
+                  <p className="mt-5 text-[14px] text-muted">
+                    Have an account?{" "}
+                    <Link to="/login" className="text-ink hover:underline">
+                      Log in
                     </Link>
-                    .
-                  </span>
-                </label>
-                {error && (
-                  <p role="alert" className="mt-4 text-[14px] text-refutes">
-                    {error}
                   </p>
-                )}
-                <button disabled={busy || !consent} className={primary}>
-                  {busy ? "Sending…" : "Confirm my phone"}
-                </button>
-                <p className="mt-5 text-[14px] text-muted">
-                  Have an account?{" "}
-                  <Link to="/login" className="text-ink hover:underline">
-                    Log in
+                </motion.form>
+              )}
+
+              {step.kind === "phone" && (
+                <motion.div key="phone" layout="position" {...fade}>
+                  <h1 className="text-[28px] font-semibold tracking-[-0.025em]">Confirm your phone</h1>
+                  <p className="mt-2 mb-6 text-[15px] text-muted">The first answer that arrives counts.</p>
+                  <SecondFactor
+                    challenge={step.challenge}
+                    verifyResponse={SignupStatus}
+                    onApproved={phoneConfirmed}
+                    onRestart={restart}
+                    submitLabel="Confirm"
+                    paths={{
+                      poll: `/api/auth/signup/${encodeURIComponent(step.signupId)}`,
+                      verify: `/api/auth/signup/${encodeURIComponent(step.signupId)}/verify`,
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => restart("")}
+                    className="mt-4 bg-transparent p-0 text-[14px] font-normal text-muted hover:text-ink"
+                  >
+                    ← Change my details
+                  </button>
+                </motion.div>
+              )}
+
+              {step.kind === "passkey" && (
+                <motion.div key="passkey" layout="position" {...fade}>
+                  <h1 className="text-[28px] font-semibold tracking-[-0.025em]">Create your passkey</h1>
+                  <p className="mt-2 text-[15px] text-muted">
+                    Phone confirmed. Now save a passkey on this device (Touch ID, Face ID or your device PIN). You log
+                    in with it, no password.
+                  </p>
+                  {error && (
+                    <p role="alert" className="mt-4 text-[14px] text-refutes">
+                      {error}
+                    </p>
+                  )}
+                  <button disabled={busy} onClick={() => void createPasskey(step.signupId)} className={primary}>
+                    {busy ? "Waiting for your device…" : "Create passkey"}
+                  </button>
+                </motion.div>
+              )}
+
+              {step.kind === "done" && (
+                <motion.div key="done" layout="position" {...fade}>
+                  <h1 className="text-[28px] font-semibold tracking-[-0.025em]">Request sent</h1>
+                  <p className="mt-2 text-[15px] text-muted">
+                    An admin reviews your request and gives your account a role. Once approved, you can log in.
+                  </p>
+                  <Link
+                    to="/login"
+                    className="mt-7 inline-block rounded-lg bg-ink px-4 py-2.5 text-[15px] font-medium text-white hover:bg-ink-2"
+                  >
+                    Go to login
                   </Link>
-                </p>
-              </form>
-            )}
-
-            {step.kind === "phone" && (
-              <div>
-                <h1 className="text-[28px] font-semibold tracking-[-0.025em]">Confirm your phone</h1>
-                <p className="mt-2 mb-6 text-[15px] text-muted">The first answer that arrives counts.</p>
-                <SecondFactor
-                  challenge={step.challenge}
-                  verifyResponse={SignupStatus}
-                  onApproved={phoneConfirmed}
-                  onRestart={restart}
-                  submitLabel="Confirm"
-                  paths={{
-                    poll: `/api/auth/signup/${encodeURIComponent(step.signupId)}`,
-                    verify: `/api/auth/signup/${encodeURIComponent(step.signupId)}/verify`,
-                  }}
-                />
-                <button
-                  type="button"
-                  onClick={() => restart("")}
-                  className="mt-4 bg-transparent p-0 text-[14px] font-normal text-muted hover:text-ink"
-                >
-                  ← Change my details
-                </button>
-              </div>
-            )}
-
-            {step.kind === "passkey" && (
-              <div>
-                <h1 className="text-[28px] font-semibold tracking-[-0.025em]">Create your passkey</h1>
-                <p className="mt-2 text-[15px] text-muted">
-                  Phone confirmed. Now save a passkey on this device (Touch ID, Face ID or your device PIN). You log in
-                  with it, no password.
-                </p>
-                {error && (
-                  <p role="alert" className="mt-4 text-[14px] text-refutes">
-                    {error}
-                  </p>
-                )}
-                <button disabled={busy} onClick={() => void createPasskey(step.signupId)} className={primary}>
-                  {busy ? "Waiting for your device…" : "Create passkey"}
-                </button>
-              </div>
-            )}
-
-            {step.kind === "done" && (
-              <div>
-                <h1 className="text-[28px] font-semibold tracking-[-0.025em]">Request sent</h1>
-                <p className="mt-2 text-[15px] text-muted">
-                  An admin reviews your request and gives your account a role. Once approved, you can log in.
-                </p>
-                <Link
-                  to="/login"
-                  className="mt-7 inline-block rounded-lg bg-ink px-4 py-2.5 text-[15px] font-medium text-white hover:bg-ink-2"
-                >
-                  Go to login
-                </Link>
-              </div>
-            )}
-          </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </motion.div>
         </div>
         <p className="text-[12px] text-faint">Phone confirmation by Vonage Verify · passkeys (WebAuthn)</p>
       </div>
