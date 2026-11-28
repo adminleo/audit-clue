@@ -7,7 +7,9 @@ import { FigureDetail } from "./admin/FigureDetail.tsx";
 import { FiguresPage } from "./admin/FiguresPage.tsx";
 import { Layout } from "./Layout.tsx";
 import { Landing } from "./pages/Landing.tsx";
+import { Legal } from "./pages/Legal.tsx";
 import { Login } from "./pages/Login.tsx";
+import { Signup } from "./pages/Signup.tsx";
 import { Users } from "./pages/Users.tsx";
 import { Accusations } from "./pages/Accusations.tsx";
 import { DocumentViewer, ZipViewer } from "./pages/DocumentViewer.tsx";
@@ -25,6 +27,8 @@ createRoot(document.getElementById("root")!).render(
       <Routes>
         <Route index element={<Landing />} />
         <Route path="login" element={<Login />} />
+        <Route path="signup" element={<Signup />} />
+        <Route path="legal" element={<Legal />} />
         <Route path="app" element={<Layout />}>
           <Route index element={<LeadBoard />} />
           <Route path="users" element={<Users />} />

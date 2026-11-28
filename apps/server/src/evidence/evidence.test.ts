@@ -207,6 +207,7 @@ test("readReceived reads cached PBC documents, writes evidence idempotently, han
     rows: async () => [],
     exec: async () => {},
     insertCsv: async () => {},
+    insertJson: async () => {},
     hasTable: async () => false,
     close: () => {},
   };

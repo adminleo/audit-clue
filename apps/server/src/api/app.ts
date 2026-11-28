@@ -16,6 +16,7 @@ import {
 import { accounts, monthly, overview, people, records } from "../admin/index.ts";
 import { type Config, loadConfig, ROOT } from "../config.ts";
 import { type Db, openDb } from "../db.ts";
+import { withSecurityHeaders } from "./headers.ts";
 import { EspressoClient } from "../espresso/client.ts";
 import { FigureStore } from "../espresso/figures.ts";
 import { PRESETS } from "../espresso/presets.ts";
@@ -110,14 +111,16 @@ function param(req: { params: Record<string, string> }, name: string): string {
 
 /** Wraps every route so it needs a logged-in user (the `/api/*` 404 fallback included). */
 function protect<T extends Record<string, RouteValue>>(routes: T, requireUser: (req: Request) => unknown): T {
-  const wrap =
-    (h: Handler): Handler =>
-    (req) => {
-      requireUser(req);
-      return h(req);
-    };
+  return mapHandlers(routes, (h) => (req) => {
+    requireUser(req);
+    return h(req);
+  });
+}
+
+/** Applies `wrap` to every handler of a route map, plain or per method. */
+function mapHandlers<T extends object>(routes: T, wrap: (h: Handler) => Handler): T {
   return Object.fromEntries(
-    Object.entries(routes).map(([path, v]) => [
+    Object.entries(routes as Record<string, RouteValue>).map(([path, v]) => [
       path,
       typeof v === "function"
         ? wrap(v)
@@ -126,8 +129,16 @@ function protect<T extends Record<string, RouteValue>>(routes: T, requireUser: (
   ) as T;
 }
 
+/** Every route answer gets the security headers (errors get them in `error`). */
+const secured =
+  (h: Handler): Handler =>
+  async (req) =>
+    withSecurityHeaders(await h(req));
+
 export function createServer(port: number) {
-  const auth = createAuth(new AuthStore(join(ROOT, "state")));
+  const auth = createAuth(new AuthStore(join(ROOT, "state")), Bun.env, {
+    draftExists: async (req, draftId) => (await context(req)).store.drafts().some((d) => d.draft_id === draftId),
+  });
   const workbench: Record<string, RouteValue> = {
     "/api/config": async (req) => {
       const { cfg, pbc } = await context(req);
@@ -373,23 +384,35 @@ export function createServer(port: number) {
 
   return Bun.serve({
     port,
-    routes: { ...auth.routes, ...protect(workbench, auth.requireUser) },
+    routes: mapHandlers(
+      {
+        // Liveness only (Docker HEALTHCHECK): no data, no login.
+        "/api/health": () => Response.json({ ok: true }),
+        ...auth.routes,
+        ...protect(workbench, auth.requireUser),
+      },
+      secured,
+    ),
 
     // Production: serve the built web app (apps/web/dist) with SPA fallback.
     async fetch(req) {
       const { pathname } = new URL(req.url);
       const file = pathname !== "/" && existsSync(WEB_DIST) ? Bun.file(safeJoin(WEB_DIST, pathname.slice(1))) : null;
-      if (file && (await file.exists())) return new Response(file);
+      if (file && (await file.exists())) return withSecurityHeaders(new Response(file), { page: true });
       const index = Bun.file(join(WEB_DIST, "index.html"));
-      if (await index.exists()) return new Response(index);
-      return new Response("Web app not built. Run `bun run dev` (Vite) or `bun run build` first.", { status: 404 });
+      if (await index.exists()) return withSecurityHeaders(new Response(index), { page: true });
+      return withSecurityHeaders(
+        new Response("Web app not built. Run `bun run dev` (Vite) or `bun run build` first.", { status: 404 }),
+      );
     },
 
     error(err) {
       const status =
         err instanceof HttpError || err instanceof AuthError ? err.status : err instanceof z.ZodError ? 400 : 500;
       if (status === 500) console.error(err);
-      return Response.json({ error: err instanceof z.ZodError ? z.prettifyError(err) : err.message }, { status });
+      // Internal errors stay in the server log; the client gets no stack or internals.
+      const error = status === 500 ? "internal error" : err instanceof z.ZodError ? z.prettifyError(err) : err.message;
+      return withSecurityHeaders(Response.json({ error }, { status }));
     },
   });
 }
