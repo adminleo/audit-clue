@@ -149,7 +149,7 @@ function CasesOverview({ list }: { list: WbCaseCard[] }) {
     <div className="mx-auto w-full max-w-5xl px-4 py-6 md:px-8 md:py-8">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Detected</h1>
+          <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Analyst</h1>
           {p && tests.data && (
             <p className="mt-1 max-w-[640px] text-[14px] text-muted">
               <span className="num text-ink-2">{detected.length}</span>{" "}
@@ -672,12 +672,12 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
         <Link
           to="/app/cases"
           className="text-[18px] leading-none text-muted hover:text-ink"
-          aria-label="Back to Detected"
+          aria-label="Back to Analyst"
         >
           ←
         </Link>
         <Link to="/app/cases" className="hidden text-muted hover:text-ink sm:inline">
-          Detected
+          Analyst
         </Link>
         <span className="hidden text-faint sm:inline">/</span>
         <span className="min-w-0 truncate font-medium">{name}</span>
