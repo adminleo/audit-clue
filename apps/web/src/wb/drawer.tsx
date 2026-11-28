@@ -4,9 +4,11 @@
  * Floating (slides in from the right, a third of the width) on most screens; docked as a column on Cases.
  */
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { WbSourceView, type WbChart, type WbPassage, type WbRows } from "@audit-clue/contracts";
+import { TX_PATTERN, WbSourceView, type WbChart, type WbPassage, type WbRows } from "@audit-clue/contracts";
 import { PdfViewer } from "../pdf/PdfViewer.tsx";
 import { useWb } from "./data.tsx";
+import { land, launchFlight } from "./flight.ts";
+import { EntryOriginals, OriginalView } from "./original.tsx";
 import { useWide } from "./ui.tsx";
 
 type DrawerCtx = {
@@ -88,6 +90,24 @@ function Bars({ chart }: { chart: WbChart }) {
   );
 }
 
+/** A ledger entry number in a table opens that entry, and with it the documents received for it. */
+function EntryCell({ id }: { id: string }) {
+  const { push } = useDrawer();
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        launchFlight(e.currentTarget);
+        push(`tx:${id}`);
+      }}
+      className="num underline decoration-faint decoration-dotted underline-offset-[3px] hover:text-accent hover:decoration-accent"
+      title="Open this entry and the paper behind it"
+    >
+      {id}
+    </button>
+  );
+}
+
 export function RowsTable({ rows, dense = false }: { rows: WbRows; dense?: boolean }) {
   return (
     <div className="overflow-x-auto">
@@ -106,7 +126,7 @@ export function RowsTable({ rows, dense = false }: { rows: WbRows; dense?: boole
         </thead>
         <tbody>
           {rows.rows.map((r, i) => (
-            <tr key={i} className={r.highlight ? "bg-accent-soft/60" : ""}>
+            <tr key={i} data-key-row={r.highlight || undefined} className={r.highlight ? "bg-accent-soft/60" : ""}>
               {r.cells.map((cell, j) => {
                 const c = rows.columns[j]!;
                 return (
@@ -114,7 +134,7 @@ export function RowsTable({ rows, dense = false }: { rows: WbRows; dense?: boole
                     key={j}
                     className={`border-b border-line/70 px-2 py-1.5 align-top ${c.numeric ? "num text-right whitespace-nowrap" : c.mono ? `num ${cell.includes(" ") ? "" : "whitespace-nowrap"}` : ""}`}
                   >
-                    {cell}
+                    {TX_PATTERN.test(cell) ? <EntryCell id={cell} /> : cell}
                   </td>
                 );
               })}
@@ -188,31 +208,58 @@ function PassageBlock({ passage, folded }: { passage: WbPassage; folded: boolean
   );
 }
 
+/** The rows that make the point: the highlighted ones (else the first few), the rest one click away. */
+const KEY_ROWS = 6;
+function KeyRows({ rows }: { rows: WbRows }) {
+  const [all, setAll] = useState(false);
+  const marked = rows.rows.filter((r) => r.highlight);
+  const key =
+    marked.length && marked.length < rows.rows.length ? marked.slice(0, KEY_ROWS) : rows.rows.slice(0, KEY_ROWS);
+  const shown = all ? rows : { ...rows, rows: key, shown: key.length };
+  return (
+    <div className="mt-5">
+      <RowsTable rows={shown} dense />
+      {!all && rows.rows.length > key.length && (
+        <button onClick={() => setAll(true)} className="mt-1 text-[13px] font-medium text-accent hover:underline">
+          Show all {rows.total.toLocaleString("en-US")} rows
+        </button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * One thing first, straight to the point: the original itself (or the paper behind an entry), else the shape and the
+ * rows that matter, else the passage. Everything else sits folded under "Details".
+ */
 function SourceBody({ id }: { id: string }) {
   const { push } = useDrawer();
   const state = useWb(`/api/wb/source?id=${encodeURIComponent(id)}`, WbSourceView);
   const v = state.data?.source_id === id ? state.data : undefined;
   if (state.error) return <p className="mt-6 text-[13px] text-ink-2">Could not read this source: {state.error}</p>;
   if (!v) return <p className="mt-6 text-[13px] text-muted">Reading {id.split(":")[0]} records…</p>;
+  const pdf = !v.original ? v.passage?.pdf_url : null;
+  const paper = v.originals.length > 0 || Boolean(v.original) || Boolean(pdf);
+  const rowsUp = !paper && Boolean(v.rows);
+  const chartUp = !paper && Boolean(v.chart);
+  const passageUp = !paper && !v.rows && Boolean(v.passage);
   return (
     <>
       <p className="mt-1 text-[13px] text-muted">{v.scope}</p>
-      {v.chart && <Bars chart={v.chart} />}
-      {v.rows && (
-        <div className="mt-5">
-          <RowsTable rows={v.rows} dense />
-        </div>
-      )}
-      {v.passage?.pdf_url && (
+      {v.originals.length > 0 && <EntryOriginals originals={v.originals} />}
+      {v.original && <OriginalView original={v.original} />}
+      {pdf && (
         <PdfViewer
-          key={v.passage.pdf_url}
-          url={v.passage.pdf_url}
+          key={pdf}
+          url={pdf}
           name={v.scope}
-          highlights={v.passage.highlights.map((h) => v.passage!.text.slice(h.start, h.end))}
+          highlights={v.passage!.highlights.map((h) => v.passage!.text.slice(h.start, h.end))}
           className="mt-5 h-[62vh] overflow-hidden rounded-lg border border-line"
         />
       )}
-      {v.passage && <PassageBlock passage={v.passage} folded={Boolean(v.passage.pdf_url)} />}
+      {chartUp && <Bars chart={v.chart!} />}
+      {rowsUp && <KeyRows rows={v.rows!} />}
+      {passageUp && <PassageBlock passage={v.passage!} folded={false} />}
       {v.more && (
         <button
           onClick={() => push(v.more!.source_id)}
@@ -222,15 +269,42 @@ function SourceBody({ id }: { id: string }) {
         </button>
       )}
       <details className="group mt-6 border-t border-line pt-3">
-        <summary className="cursor-pointer list-none text-[13px] font-medium text-ink-2 marker:hidden">
-          <span className="mr-1 inline-block transition-transform group-open:rotate-90">›</span> How this was computed
+        <summary className="cursor-pointer list-none text-[13px] font-medium text-muted marker:hidden hover:text-ink">
+          <span className="mr-1 inline-block transition-transform group-open:rotate-90">›</span> Details
         </summary>
-        <p className="mt-2 text-[13px] text-ink-2">{v.computed.rule}</p>
+        {v.chart && !chartUp && <Bars chart={v.chart} />}
+        {v.rows && !rowsUp && (
+          <div className="mt-4">
+            <p className="mb-1 text-[12px] font-medium text-muted">{v.originals.length ? "In the ledger" : "Rows"}</p>
+            <RowsTable rows={v.rows} dense />
+          </div>
+        )}
+        {v.passage && !passageUp && (
+          <div className="mt-4">
+            <p className="mb-1 text-[12px] font-medium text-muted">Text as read</p>
+            <div className="rounded-lg border border-line bg-bg/60 p-4">
+              <Passage text={v.passage.text} highlights={v.passage.highlights} />
+            </div>
+          </div>
+        )}
+        <p className="mt-4 text-[12px] font-medium text-muted">How this was computed</p>
+        <p className="mt-1 text-[13px] text-ink-2">{v.computed.rule}</p>
         <pre className="num mt-2 overflow-x-auto rounded-md bg-bg p-3 text-[11.5px] leading-relaxed text-ink-2">
           {v.computed.query}
         </pre>
       </details>
     </>
+  );
+}
+
+/** The scrolling body of the drawer; a source opened from a chip flies in and lands here (flight.ts). */
+function Landing({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => (ref.current ? land(ref.current) : undefined), []);
+  return (
+    <div ref={ref} className="flex-1 overflow-y-auto px-5 pb-8">
+      {children}
+    </div>
   );
 }
 
@@ -262,9 +336,9 @@ export function DrawerContent({ docked = false }: { docked?: boolean }) {
           ×
         </button>
       </div>
-      <div className="flex-1 overflow-y-auto px-5 pb-8">
+      <Landing key={id}>
         <SourceBody id={id} />
-      </div>
+      </Landing>
     </div>
   );
 }

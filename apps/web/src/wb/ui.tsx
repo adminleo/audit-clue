@@ -9,6 +9,7 @@ import { type FormEvent, type ReactNode, useEffect, useRef, useState, useSyncExt
 import type { WbDecided, WbSourceRef, WbStrength } from "@audit-clue/contracts";
 import { useDrawer } from "./drawer.tsx";
 import { when } from "./format.ts";
+import { launchFlight } from "./flight.ts";
 
 export const STRENGTH_LABEL: Record<WbStrength, string> = {
   indication: "Indication",
@@ -82,6 +83,7 @@ export function SourceChip({ source, className = "" }: { source: WbSourceRef | n
       type="button"
       onClick={(e) => {
         e.stopPropagation();
+        launchFlight(e.currentTarget);
         open(source.source_id);
       }}
       className={`inline-flex shrink-0 items-center gap-1 rounded-md border border-line-2 bg-panel px-2 py-0.5 text-[12px] text-ink-2 transition hover:border-ink-2 ${className}`}
@@ -113,6 +115,7 @@ export function Num({
       type="button"
       onClick={(e) => {
         e.stopPropagation();
+        launchFlight(e.currentTarget);
         open(id);
       }}
       className={`num cursor-pointer underline decoration-faint decoration-dotted underline-offset-[3px] hover:decoration-ink ${className}`}

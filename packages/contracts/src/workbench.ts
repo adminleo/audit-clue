@@ -76,6 +76,16 @@ export const WbPassage = z.object({
   pdf_url: z.string().nullable(),
 });
 
+/** The original file behind a source, shown as itself: the PDF page, the HTML document, the CSV sheet, the image. */
+export const WbOriginal = z.object({
+  url: z.string(),
+  kind: z.enum(["pdf", "html", "csv", "image", "text"]),
+  /** File name as received or as it sits in the records zip. */
+  name: z.string(),
+  /** Verbatim quotes the evidence relies on; marked on the original where they appear. */
+  quotes: z.array(z.string()),
+});
+
 export const WbSourceView = z.object({
   source_id: z.string(),
   /** "Source · Payroll" */
@@ -86,6 +96,10 @@ export const WbSourceView = z.object({
   chart: WbChart.nullable(),
   rows: WbRows.nullable(),
   passage: WbPassage.nullable(),
+  /** The source's own original file, when it has one. */
+  original: WbOriginal.nullable().default(null),
+  /** For a ledger entry: the documents already received for it (opened as `doc:` sources). Never a new request. */
+  originals: z.array(z.object({ source_id: z.string(), name: z.string(), kind: WbOriginal.shape.kind })).default([]),
   more: z.object({ label: z.string(), source_id: z.string() }).nullable(),
   /** "How this was computed": the rule in words and the query. */
   computed: z.object({ rule: z.string(), query: z.string() }),
@@ -420,6 +434,7 @@ export type WbRows = z.infer<typeof WbRows>;
 export type WbChart = z.infer<typeof WbChart>;
 export type WbPassage = z.infer<typeof WbPassage>;
 export type WbSourceView = z.infer<typeof WbSourceView>;
+export type WbOriginal = z.infer<typeof WbOriginal>;
 export type WbStep = z.infer<typeof WbStep>;
 export type WbProgress = z.infer<typeof WbProgress>;
 export type WbSearchHit = z.infer<typeof WbSearchHit>;
