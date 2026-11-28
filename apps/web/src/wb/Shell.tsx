@@ -1,6 +1,6 @@
 /**
- * The app shell: one header with two tabs (Cases, Chat), the dataset badge, requests used and the user menu.
- * Everything else of the workflow (intake, rules, tests, requests, report) lives in the user menu.
+ * The app shell: one header with three tabs (Cases, Red flags, Chat), the dataset badge, requests used and the user
+ * menu. The rest of the workflow (intake, rules, requests, report, graph) lives in the user menu.
  */
 import { useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet } from "react-router";
@@ -14,7 +14,6 @@ import { n } from "./format.ts";
 const MENU: { to: string; label: string }[] = [
   { to: "/app/intake", label: "Intake: what was checked" },
   { to: "/app/rules", label: "How it should work" },
-  { to: "/app/tests", label: "Tests" },
   { to: "/app/requests", label: "Requests" },
   { to: "/app/report", label: "Report and accusations" },
   { to: "/app/graph", label: "Evidence graph" },
@@ -90,6 +89,9 @@ function Header({ progress }: { progress: WbProgress | undefined }) {
       <nav aria-label="Main" className="flex">
         <NavLink to="/app/cases" className={tab}>
           Cases
+        </NavLink>
+        <NavLink to="/app/tests" className={tab} title="The rules we ran over the whole ledger, and who they point at">
+          Red flags
         </NavLink>
         <NavLink to="/app/chat" className={tab}>
           Chat

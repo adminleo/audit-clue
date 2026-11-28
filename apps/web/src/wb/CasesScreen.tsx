@@ -14,6 +14,7 @@ import {
   type WbQuestion,
   WbProgress,
   WbRequests,
+  WbTest,
   WbSent,
 } from "@audit-clue/contracts";
 import { api } from "../api.ts";
@@ -39,6 +40,7 @@ import {
 } from "./ui.tsx";
 
 const Cards = z.array(WbCaseCardSchema);
+const Tests = z.array(WbTest);
 
 const GROUPS: { title: string; states: WbCaseCard["state"][]; empty: string }[] = [
   { title: "Investigating", states: ["investigating", "supported"], empty: "Nothing under investigation yet." },
@@ -91,6 +93,8 @@ function CaseRow({ c, cursor, onOpen }: { c: WbCaseCard; cursor: boolean; onOpen
 function CasesOverview({ list }: { list: WbCaseCard[] }) {
   const navigate = useNavigate();
   const progress = useWb("/api/wb/progress", WbProgress);
+  const tests = useWb("/api/wb/tests", Tests);
+  const flags = (tests.data ?? []).filter((t) => t.exceptions > 0).length;
   const [cursor, setCursor] = useState(0);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -114,7 +118,13 @@ function CasesOverview({ list }: { list: WbCaseCard[] }) {
             <p className="mt-1 text-[14px] text-muted">
               From <span className="num text-ink-2">{n(p.ledger_lines)}</span> ledger lines and{" "}
               <span className="num text-ink-2">{n(p.record_files)}</span> record files ·{" "}
-              <span className="num text-ink-2">{list.length}</span> cases
+              <span className="num text-ink-2">{list.length}</span> cases, found by{" "}
+              <Link
+                to="/app/tests"
+                className="text-ink-2 underline decoration-line-2 underline-offset-2 hover:decoration-ink"
+              >
+                {flags} red flags
+              </Link>
             </p>
           )}
         </div>
@@ -444,6 +454,29 @@ function YourCall({ file, onRequested }: { file: WbCaseFile; onRequested: () => 
   );
 }
 
+/** "Found by": the red flags that put this person on the list, each linking to the Red flags page. */
+function FoundBy({ ids }: { ids: string[] }) {
+  const tests = useWb(ids.length ? "/api/wb/tests" : null, Tests);
+  const titles = ids.map((id) => tests.data?.find((t) => t.test_id === id)).filter((t): t is WbTest => !!t);
+  if (!titles.length) return null;
+  return (
+    <p className="mt-1.5 text-[13px] text-muted">
+      Found by{" "}
+      {titles.map((t, i) => (
+        <span key={t.test_id}>
+          {i > 0 && ", "}
+          <Link
+            to="/app/tests"
+            className="text-ink-2 underline decoration-line-2 underline-offset-2 hover:decoration-ink"
+          >
+            {t.title}
+          </Link>
+        </span>
+      ))}
+    </p>
+  );
+}
+
 function CaseFileView({ caseId, story, onStory }: { caseId: string; story: boolean; onStory: (on: boolean) => void }) {
   const state = useWb(`/api/wb/cases/${caseId}`, WbCaseFileSchema);
   const [packing, setPacking] = useState(false);
@@ -487,6 +520,7 @@ function CaseFileView({ caseId, story, onStory }: { caseId: string; story: boole
             · <Num source={file.default_source}>{usd(c.amount)}</Num> at stake
             {!c.decided && <span className="text-faint"> · placed by the AI</span>}
           </p>
+          <FoundBy ids={file.tests} />
         </div>
         <div className="flex shrink-0 flex-col items-end gap-2">
           <div className="flex gap-1.5">
@@ -566,7 +600,7 @@ function CaseFileView({ caseId, story, onStory }: { caseId: string; story: boole
 /** A case on its own page: breadcrumbs and back, the case file, and its evidence docked next to it. */
 function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
   const navigate = useNavigate();
-  const { setDocked } = useDrawer();
+  const { setDocked, close } = useDrawer();
   const [story, setStory] = useState(false);
   const i = list.findIndex((c) => c.case_id === caseId);
   const prev = i > 0 ? list[i - 1] : undefined;
@@ -575,8 +609,12 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
 
   useEffect(() => {
     setDocked(true);
-    return () => setDocked(false);
-  }, [setDocked]);
+    // Leaving the page closes its evidence, so it does not float over the next screen.
+    return () => {
+      setDocked(false);
+      close();
+    };
+  }, [setDocked, close]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).closest("input, textarea, select, [contenteditable], [role=dialog]")) return;

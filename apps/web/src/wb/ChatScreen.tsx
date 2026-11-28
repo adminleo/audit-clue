@@ -113,7 +113,7 @@ export function ChatScreen() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const llm = useLlmEnabled();
-  const { open, stack, setDocked } = useDrawer();
+  const { open, stack, setDocked, close } = useDrawer();
   const cards = useWb("/api/wb/cases", Cards);
   const progress = useWb("/api/wb/progress", WbProgress);
   const list = useMemo(
@@ -144,8 +144,12 @@ export function ChatScreen() {
   // Evidence opens as a column beside the conversation (never over it); the chat is full width otherwise.
   useEffect(() => {
     setDocked(true);
-    return () => setDocked(false);
-  }, [setDocked]);
+    // Leaving the page closes its evidence, so it does not float over the next screen.
+    return () => {
+      setDocked(false);
+      close();
+    };
+  }, [setDocked, close]);
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end", behavior: "smooth" });
   }, [msgs.length, busy]);
@@ -283,8 +287,12 @@ export function ChatScreen() {
                 )}
               </p>
               <p className="mt-2 text-ink-2">
-                I walk you through them, strongest first. Each case shows its proof next to the chat; you decide on the
-                case page.
+                They come from the{" "}
+                <Link to="/app/tests" className="underline decoration-line-2 underline-offset-2">
+                  red flags
+                </Link>{" "}
+                we ran over the whole ledger. I walk you through them, strongest first. Each case shows its proof next
+                to the chat; you decide on the case page.
               </p>
               {first && !current && (
                 <div className="mt-3 flex flex-wrap gap-2">

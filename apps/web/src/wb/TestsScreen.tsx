@@ -3,16 +3,17 @@
  * tested, how much money that is, who is involved, and how much of it is already explained. The auditor decides per
  * row (pursue, dismiss with a reason, note, reopen) or on several rows at once.
  */
-import { Fragment, useMemo, useState } from "react";
+import { createContext, Fragment, useContext, useMemo, useState } from "react";
 import { Link } from "react-router";
 import { z } from "zod";
-import { WbSourceView, WbTest } from "@audit-clue/contracts";
+import { WbCaseCard, WbSourceView, WbTest } from "@audit-clue/contracts";
 import { useDecide, useWb } from "./data.tsx";
 import { RowsTable } from "./drawer.tsx";
 import { money, n, of, when } from "./format.ts";
 import { Btn, decidedTitle, Empty, ErrorLine, Num, ReasonPrompt, Tick, Working } from "./ui.tsx";
 
 const Tests = z.array(WbTest);
+const Cards = z.array(WbCaseCard);
 
 /** Checkbox · test · count and split bar · amount · people. */
 const COLS = "grid grid-cols-[24px_minmax(0,2.2fr)_minmax(0,1.6fr)_132px_minmax(0,1.4fr)] gap-x-5";
@@ -50,7 +51,11 @@ function SplitBar({ t }: { t: WbTest }) {
 }
 
 /** First three names (each opens the person's page) and how many more. */
+/** Person ids that have a case: their names link to the case page, the others to their person page. */
+const CaseIds = createContext<Set<string>>(new Set());
+
 function People({ people }: { people: WbTest["people"] }) {
+  const withCase = useContext(CaseIds);
   if (people.length === 0) return <span className="text-[13px] text-muted">No one in particular</span>;
   const rest = people.slice(3);
   return (
@@ -59,7 +64,8 @@ function People({ people }: { people: WbTest["people"] }) {
         <Fragment key={p.person_id}>
           {i > 0 && ", "}
           <Link
-            to={`/app/rules/people/${p.person_id}`}
+            to={withCase.has(p.person_id) ? `/app/cases/c-${p.person_id}` : `/app/rules/people/${p.person_id}`}
+            title={withCase.has(p.person_id) ? "Open their case" : "Open their person page"}
             className="underline decoration-line-2 underline-offset-2 hover:decoration-ink"
           >
             {p.name}
@@ -156,7 +162,7 @@ function TestRow({ t, selected, onToggle }: { t: WbTest; selected: boolean; onTo
               <Tick />
               <span>
                 <span className="num">0</span> of <span className="num">{n(t.population.total)}</span>{" "}
-                {t.population.unit}: passed
+                {t.population.unit}: nothing found
               </span>
             </p>
           ) : (
@@ -180,13 +186,16 @@ function TestRow({ t, selected, onToggle }: { t: WbTest; selected: boolean; onTo
       <div className="space-y-2 px-4 pb-3.5 pl-[60px]">
         <div className="flex flex-wrap items-center gap-2">
           {!passed && t.status !== "pursued" && (
-            <Btn size="sm" onClick={() => void decide({ target, action: "pursue" }, `Pursuing “${t.title}”`)}>
-              Pursue
+            <Btn
+              size="sm"
+              onClick={() => void decide({ target, action: "pursue" }, `Investigating the people behind “${t.title}”`)}
+            >
+              Investigate these people
             </Btn>
           )}
           {!passed && !dismissed && (
             <Btn size="sm" onClick={() => setMode(mode === "dismiss" ? null : "dismiss")}>
-              Dismiss…
+              Not a problem…
             </Btn>
           )}
           <Btn size="sm" kind="ghost" onClick={() => setMode(mode === "note" ? null : "note")}>
@@ -201,7 +210,7 @@ function TestRow({ t, selected, onToggle }: { t: WbTest; selected: boolean; onTo
               Reopen
             </Btn>
           )}
-          {t.status === "pursued" && <span className="text-[13px] font-medium text-ink-2">Pursued</span>}
+          {t.status === "pursued" && <span className="text-[13px] font-medium text-ink-2">Under investigation</span>}
           {dismissed && (
             <span className="text-[13px] text-muted">
               Dismissed{t.decided?.reason ? `: “${t.decided.reason}”` : ""}
@@ -212,9 +221,9 @@ function TestRow({ t, selected, onToggle }: { t: WbTest; selected: boolean; onTo
         {mode === "dismiss" && (
           <div className="max-w-[560px]">
             <ReasonPrompt
-              label="Why dismiss this test?"
+              label="Why is this not a problem?"
               placeholder="e.g. Month-end batch, checked against the payment run"
-              confirm="Dismiss"
+              confirm="Mark as not a problem"
               onCancel={() => setMode(null)}
               onSubmit={(reason) => {
                 setMode(null);
@@ -263,6 +272,8 @@ function TestRow({ t, selected, onToggle }: { t: WbTest; selected: boolean; onTo
 
 export function TestsScreen() {
   const state = useWb("/api/wb/tests", Tests);
+  const cases = useWb("/api/wb/cases", Cards);
+  const caseIds = useMemo(() => new Set((cases.data ?? []).map((c) => c.person_id)), [cases.data]);
   const decide = useDecide();
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [bulkDismiss, setBulkDismiss] = useState(false);
@@ -290,7 +301,7 @@ export function TestsScreen() {
 
   async function applyBulk(action: "pursue" | "dismiss", targets: WbTest[], reason: string | null) {
     setBusy(true);
-    const verb = action === "pursue" ? "Pursued" : "Dismissed";
+    const verb = action === "pursue" ? "Investigating" : "Marked as not a problem:";
     let ok = true;
     for (const [i, t] of targets.entries()) {
       const last = i === targets.length - 1;
@@ -298,7 +309,7 @@ export function TestsScreen() {
         targets.length === 1
           ? `${verb} “${t.title}”`
           : last
-            ? `${verb} ${n(targets.length)} tests. Undo takes back “${t.title}” only.`
+            ? `${verb} ${n(targets.length)} red flags. Undo takes back “${t.title}” only.`
             : `${verb} “${t.title}”`;
       if (!(await decide({ target: { kind: "test", id: t.test_id }, action, reason }, text))) {
         ok = false;
@@ -317,23 +328,23 @@ export function TestsScreen() {
 
   return (
     <div className="mx-auto w-full max-w-[1200px] px-8 py-8">
-      <h1 className="text-[22px] font-semibold tracking-[-0.02em]">Tests</h1>
+      <h1 className="text-[22px] font-semibold tracking-[-0.02em]">Red flags</h1>
       <p className="mt-1 max-w-[680px] text-[14px] text-muted">
-        Each rule run against the whole ledger. Click a count to see the lines behind it, open a row to read them in
-        place.
+        Each red flag is a rule we ran over the whole ledger, for free. “Explained” means we found an innocent reason in
+        the data itself, such as a delegation or a credit note. Click a number to see the lines behind it.
       </p>
       {tests && tests.length > 0 && (
         <p className="mt-3 text-[13px] text-ink-2">
-          <span className="num">{of(withExceptions.length, tests.length)}</span> tests found exceptions ·{" "}
-          <span className="num">{of(decidedCount, withExceptions.length)}</span> decided
+          <span className="num">{of(withExceptions.length, tests.length)}</span> red flags found something ·{" "}
+          <span className="num">{of(decidedCount, withExceptions.length)}</span> reviewed by you
         </p>
       )}
 
       <div className="mt-6">
         {state.error && !tests && <ErrorLine error={state.error} />}
-        {!tests && !state.error && <Working>Running the tests against the ledger…</Working>}
+        {!tests && !state.error && <Working>Running the red flags over the ledger…</Working>}
         {tests && tests.length === 0 && (
-          <Empty>No tests have run yet. Accept a rule on the previous step and its test will run here.</Empty>
+          <Empty>No red flags have run yet. Accept a rule under “How it should work” and it runs here.</Empty>
         )}
 
         {tests && tests.length > 0 && (
@@ -351,14 +362,14 @@ export function TestsScreen() {
                       disabled={busy || pursuable.length === 0}
                       onClick={() => void applyBulk("pursue", pursuable, null)}
                     >
-                      Pursue {n(pursuable.length)}
+                      Investigate {n(pursuable.length)}
                     </Btn>
                     <Btn
                       size="sm"
                       disabled={busy || dismissable.length === 0}
                       onClick={() => setBulkDismiss((v) => !v)}
                     >
-                      Dismiss {n(dismissable.length)}…
+                      Not a problem ({n(dismissable.length)})…
                     </Btn>
                     <Btn
                       size="sm"
@@ -374,9 +385,9 @@ export function TestsScreen() {
                   {bulkDismiss && (
                     <div className="max-w-[560px]">
                       <ReasonPrompt
-                        label={`Why dismiss ${dismissable.length === 1 ? "this test" : `these ${n(dismissable.length)} tests`}? One reason for all.`}
+                        label={`Why ${dismissable.length === 1 ? "is this red flag" : `are these ${n(dismissable.length)} red flags`} not a problem? One reason for all.`}
                         placeholder="e.g. Known batch jobs, reviewed with the finance team"
-                        confirm={`Dismiss ${n(dismissable.length)}`}
+                        confirm={`Mark ${n(dismissable.length)} as not a problem`}
                         onCancel={() => setBulkDismiss(false)}
                         onSubmit={(reason) => void applyBulk("dismiss", dismissable, reason)}
                       />
@@ -389,23 +400,30 @@ export function TestsScreen() {
                     type="checkbox"
                     checked={allChosen}
                     onChange={() => setSelected(allChosen ? new Set() : new Set(withExceptions.map((t) => t.test_id)))}
-                    aria-label="Select all tests with exceptions"
+                    aria-label="Select all red flags that found something"
                     className="h-4 w-4 cursor-pointer accent-ink-2"
                   />
-                  <span>Test</span>
-                  <span>Exception lines</span>
+                  <span>Red flag</span>
+                  <span>Lines that trip it</span>
                   <span className="text-right" title="Amount on the lines that are not explained">
-                    Unexplained amount
+                    Money not explained
                   </span>
-                  <span>People involved</span>
+                  <span>People who acted</span>
                 </div>
               )}
             </div>
-            <ul className="space-y-2.5">
-              {tests.map((t) => (
-                <TestRow key={t.test_id} t={t} selected={selected.has(t.test_id)} onToggle={() => toggle(t.test_id)} />
-              ))}
-            </ul>
+            <CaseIds.Provider value={caseIds}>
+              <ul className="space-y-2.5">
+                {tests.map((t) => (
+                  <TestRow
+                    key={t.test_id}
+                    t={t}
+                    selected={selected.has(t.test_id)}
+                    onToggle={() => toggle(t.test_id)}
+                  />
+                ))}
+              </ul>
+            </CaseIds.Provider>
           </>
         )}
       </div>
