@@ -16,6 +16,7 @@ import {
   type WbTest,
 } from "@audit-clue/contracts";
 import { Cloud } from "../cloud.ts";
+import { recordRun } from "./runs.ts";
 import type { Config } from "../config.ts";
 import type { PbcClient } from "../pbc/client.ts";
 import { type Workbench, WbError } from "../workbench/engine.ts";
@@ -219,6 +220,7 @@ export function evaluate(input: EvalInput): Evaluation {
       question_documents: int(team.metered?.question_documents),
     },
     cloud: input.cloud,
+    run: null,
   };
 }
 
@@ -240,27 +242,32 @@ async function teamResults(cfg: Config, pbc: PbcClient, fresh: boolean): Promise
 
 function cloudOf(cfg: Config): Cloud | null {
   if (!cfg.clickhouse) return null;
-  const key = `${cfg.clickhouse.url}|${cfg.clickhouse.user}`;
+  // The password is part of the key: a changed .env gets a fresh client, not the old credentials.
+  const key = `${cfg.clickhouse.url}|${cfg.clickhouse.user}|${cfg.clickhouse.password}`;
   let cloud = clouds.get(key);
   if (!cloud) clouds.set(key, (cloud = new Cloud(cfg.clickhouse)));
   return cloud;
 }
 
-/** One evaluation of the current Detected page against the server's results. */
+/**
+ * One evaluation of the current Analyst page against the server's results, recorded as a run in the shared history
+ * when ClickHouse Cloud is configured and reachable.
+ */
 export async function evaluationFor(
   cfg: Config,
   pbc: PbcClient,
   wb: Workbench,
-  opts: { fresh?: boolean } = {},
+  opts: { fresh?: boolean; openedBy?: string } = {},
 ): Promise<Evaluation> {
+  const cloudClient = cloudOf(cfg);
   const [team, a, cards, tests, cloud] = await Promise.all([
     teamResults(cfg, pbc, opts.fresh ?? false),
     wb.analysis(),
     wb.cases(),
     wb.tests(),
-    cloudOf(cfg)?.status() ?? null,
+    cloudClient?.status() ?? null,
   ]);
-  return evaluate({
+  const e = evaluate({
     dataset: cfg.dataset,
     fetchedAt: new Date(team.at).toISOString(),
     team: team.value,
@@ -270,4 +277,6 @@ export async function evaluationFor(
     explained: explainedByPerson(a.runs),
     cloud,
   });
+  if (!cloudClient || !cloud?.ok) return e;
+  return { ...e, run: await recordRun(cloudClient, e, opts.openedBy ?? "unknown") };
 }

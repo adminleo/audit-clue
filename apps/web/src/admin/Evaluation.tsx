@@ -325,6 +325,15 @@ function Report({ e }: { e: EvaluationData }) {
             ) : (
               <span className="text-open"> · not connected: {e.cloud.error}</span>
             )}
+            {e.run &&
+              (e.run.recorded ? (
+                <span>
+                  {" "}
+                  · this run is in audit_clue.eval_runs ({when(e.run.at)}, commit {e.run.commit.slice(0, 7)})
+                </span>
+              ) : (
+                <span className="text-open"> · this run was not recorded: {e.run.error}</span>
+              ))}
           </>
         ) : (
           "not configured (set CLICKHOUSE_URL, CLICKHOUSE_USER and CLICKHOUSE_PASSWORD in .env)"

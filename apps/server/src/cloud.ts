@@ -7,11 +7,13 @@ import { z } from "zod";
 import type { Config } from "./config.ts";
 
 export type CloudConfig = NonNullable<Config["clickhouse"]>;
+/** The one call shape the client makes; tests pass a fake. */
+export type CloudHttp = (url: URL, init: RequestInit) => Promise<Response>;
 
 export class Cloud {
   constructor(
     readonly cfg: CloudConfig,
-    private readonly http: typeof fetch = fetch,
+    private readonly http: CloudHttp = (url, init) => fetch(url, init),
   ) {}
 
   get host(): string {
