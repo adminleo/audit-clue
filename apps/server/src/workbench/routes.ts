@@ -120,7 +120,8 @@ export function workbenchRoutes(
         json({ enabled: Boolean(opinion), ...(await (await bench(req)).secondOpinion(req.params.case_id ?? "")) }),
       POST: async (req: Req) => {
         actor(req);
-        if (!opinion) throw new WbError(503, "Gemini is not configured (GEMINI_API_KEY is empty)");
+        if (!opinion)
+          throw new WbError(503, "No AI model is configured (GEMINI_API_KEY, or LLM_PROVIDER=openai-compatible)");
         try {
           return json(await (await bench(req)).askSecondOpinion(req.params.case_id ?? "", opinion));
         } catch (err) {

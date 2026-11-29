@@ -1,0 +1,20 @@
+[package]
+name = "audit-clue-desktop"
+version = "0.1.0"
+description = "Audit Clue on your Mac: bring your own keys, keep your data local"
+edition = "2021"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+keyring = { version = "3", features = ["apple-native"] }
+getrandom = "0.2"
+
+[profile.release]
+strip = true
+lto = true

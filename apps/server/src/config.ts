@@ -4,6 +4,11 @@ import { Dataset } from "@audit-clue/contracts";
 
 export const ROOT = resolve(import.meta.dir, "../../..");
 
+/** Where data/, cache/, state/ and logs/ live: the repo root, or AUDIT_CLUE_HOME (the desktop app's own folder). */
+export function homeDir(env: Record<string, string | undefined> = Bun.env): string {
+  return env.AUDIT_CLUE_HOME ? resolve(env.AUDIT_CLUE_HOME) : ROOT;
+}
+
 /** `local` = development on a laptop (mock 2FA allowed, no HSTS); `production` = the EC2 server. */
 export const ENVS = ["local", "production"] as const;
 export type AppEnv = (typeof ENVS)[number];
@@ -42,7 +47,11 @@ export function cloudDatabase(cfg: Config, dataset: string = cfg.dataset): strin
   return `${prefix}_${dataset.replaceAll("-", "_")}`;
 }
 
-export function loadConfig(dataset?: string, env: Record<string, string | undefined> = Bun.env, root = ROOT): Config {
+export function loadConfig(
+  dataset?: string,
+  env: Record<string, string | undefined> = Bun.env,
+  root = homeDir(env),
+): Config {
   const ds = Dataset.parse(dataset ?? env.AUDIT_CLUE_DATASET ?? "practice");
   const appenv = appEnv(env);
   return {

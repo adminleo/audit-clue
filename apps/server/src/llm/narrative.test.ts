@@ -12,7 +12,7 @@ const file = {
   department: "Finance",
   manager: null,
   could: { finding: "Can create payees", number: null, source: src("rights:x-1") },
-  did: { finding: "Paid 3 invoices to 1 new payee", number: "3×", source: src("hits:t1:x-1") },
+  did: { finding: "Paid 3 invoices to 1 new payee; documents name x-1", number: "3×", source: src("hits:t1:x-1") },
   gain: { finding: null, number: null, source: null },
   explanations: [
     { explanation_id: "e1", question: "Rent?", status: "unlikely", reason: "not a lessor", source: src("zip:rent") },
@@ -26,7 +26,16 @@ const input: CaseFactsInput = {
   span: { first: "2025-01-02", last: "2025-03-04", entries: 3, source: src("hits:t1:x-1") },
   baseline: [],
   around: {
-    neighbours: [{ person_id: "x-2", name: "Ben Sample", title: "AP clerk", relation: "processor", why: null }],
+    neighbours: [
+      { person_id: "x-2", name: "Ben Sample", title: "AP clerk", relation: "processor", why: null },
+      {
+        person_id: "x-3",
+        name: "Dee Test",
+        title: "AP supervisor",
+        relation: "could have acted",
+        why: "AP supervisor: holds the right, but no record shows them using it",
+      },
+    ],
     instructions: [
       { label: "Approved by", quote: "Ada Example (x-1)", document_id: "d1" },
       { label: "Requested by", quote: "Cleo Demo", document_id: "d2" },
@@ -53,8 +62,12 @@ test("facts carry sources; a fact without one, and the person's own approval, ar
   expect(texts).not.toContain("Refund"); // no source
   expect(texts).not.toContain("no benefit found"); // failed check with no document
   expect(texts).toContain("Who acted: 2 facts name Ada Example.");
+  expect(texts).toContain("Paid 3 invoices to 1 new payee; documents name Ada Example (3×).");
   expect(texts).toContain("Ben Sample (AP clerk) only processed the entries and is not a suspect.");
   expect(texts).not.toContain("Ada Example (x-1)");
+  expect(texts).toContain(
+    "Dee Test (AP supervisor) could have acted, and was cleared: holds the right, but no record shows them using it.",
+  );
   expect(texts).toContain('Requested by, in the document\'s own words: "Cleo Demo".');
   expect(facts.find((f) => f.text.startsWith("Who acted"))!.sources[0]!.label).toBe("invoice-1.pdf");
 });

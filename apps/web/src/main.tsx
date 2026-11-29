@@ -18,6 +18,7 @@ import { Legal } from "./pages/Legal.tsx";
 import { Login } from "./pages/Login.tsx";
 import { Signup } from "./pages/Signup.tsx";
 import { Account } from "./pages/Account.tsx";
+import { DesktopSettings } from "./pages/DesktopSettings.tsx";
 import { AccusationScreen, OldAccusationLink } from "./wb/AccusationsScreen.tsx";
 import { CasesScreen } from "./wb/CasesScreen.tsx";
 import { IntakeScreen } from "./wb/IntakeScreen.tsx";
@@ -121,6 +122,7 @@ createRoot(document.getElementById("root")!).render(
             }
           />
           <Route path="account" element={<Account />} />
+          <Route path="settings" element={<DesktopSettings />} />
           <Route path="users" element={<Navigate to="/app/account" replace />} />
         </Route>
         <Route path="admin" element={<Layout />}>

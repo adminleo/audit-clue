@@ -11,7 +11,7 @@ import {
   PbcRequestBody,
   ProofOverride,
 } from "@audit-clue/contracts";
-import { type Config, loadConfig, ROOT } from "../config.ts";
+import { type Config, homeDir, loadConfig, ROOT } from "../config.ts";
 import { syntheticBenchmarkRoutes } from "../benchmark/routes.ts";
 import { type Db, openDb } from "../db.ts";
 import { ensureDetectorLeads } from "../detectors/run.ts";
@@ -32,6 +32,7 @@ import { latestVerdicts, proveDraft, recordOverride } from "../review/proof.ts";
 import { validateDraft } from "../review/validate.ts";
 import { AuthError, createAuth } from "../auth/routes.ts";
 import { AuthStore } from "../auth/store.ts";
+import { type DesktopOptions, desktopRoutes } from "../desktop/runtime.ts";
 import { llmRoutes } from "../llm/routes.ts";
 import { narrativeRunner } from "../llm/narrative.ts";
 import { loadLlmConfig } from "../llm/model.ts";
@@ -113,7 +114,7 @@ export function safeJoin(dir: string, relative: string): string {
   return path;
 }
 
-const WEB_DIST = join(ROOT, "apps", "web", "dist");
+const WEB_DIST = Bun.env.AUDIT_CLUE_WEB_DIST ? resolve(Bun.env.AUDIT_CLUE_WEB_DIST) : join(ROOT, "apps", "web", "dist");
 
 type Handler = (req: Request & { params: Record<string, string> }) => Response | Promise<Response>;
 export type RouteValue = Handler | Partial<Record<"GET" | "POST" | "PATCH" | "DELETE", Handler>>;
@@ -169,16 +170,22 @@ const secured =
   async (req) =>
     withSecurityHeaders(await h(req));
 
-export function createServer(port: number, options: { preview?: PreviewRuntime; hostname?: string } = {}) {
+export function createServer(
+  port: number,
+  options: { preview?: PreviewRuntime; hostname?: string; desktop?: DesktopOptions } = {},
+) {
   const preview = options.preview;
   const espressoCfg = (preview?.cfg ?? loadConfig()).espresso;
   const espresso = new EspressoClient(espressoCfg.apiKey, espressoCfg.baseUrl);
   let espressoStatus: { at: number; status: EspressoStatus } | null = null;
   const context = makeContext(espresso, preview);
+  const authStore = preview ? null : new AuthStore(join(homeDir(), "state"));
+  // Desktop app only: a local single user and the key status page (desktop/runtime.ts).
+  const desktop = options.desktop && authStore ? desktopRoutes(options.desktop, authStore, Bun.env) : null;
   const bench = workbenchFor(context);
   const auth =
     preview?.auth ??
-    createAuth(new AuthStore(join(ROOT, "state")), Bun.env, {
+    createAuth(authStore!, Bun.env, {
       draftExists: async (req, draftId) => (await context(req)).store.drafts().some((d) => d.draft_id === draftId),
       draftProven: async (req, draftId) => latestVerdicts((await context(req)).cfg).get(draftId)?.verdict === "proven",
     });
@@ -481,6 +488,8 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
       bench,
     ),
 
+    ...desktop?.guarded,
+
     "/api/*": () => {
       throw new HttpError(404, "no such endpoint");
     },
@@ -488,7 +497,7 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
 
   return Bun.serve({
     port,
-    hostname: options.hostname ?? Bun.env.AUDIT_CLUE_HOST,
+    hostname: options.desktop ? "127.0.0.1" : (options.hostname ?? Bun.env.AUDIT_CLUE_HOST),
     // Gemini answers (ask, second opinion) take 10-60 s; Bun's default 10 s idle timeout cut them off mid-call.
     idleTimeout: 120,
     routes: mapHandlers(
@@ -496,6 +505,7 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
         // Liveness only (Docker HEALTHCHECK): no data, no login.
         "/api/health": () => Response.json(previewHealth(Boolean(options.preview), Bun.env)),
         ...auth.routes,
+        ...desktop?.open,
         ...protect(preview ? preview.readRoutes(workbench) : workbench, auth.requireUser),
       },
       secured,

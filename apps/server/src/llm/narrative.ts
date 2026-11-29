@@ -19,7 +19,7 @@ import {
 import type { Dataset } from "@audit-clue/contracts";
 import type { Db } from "../db.ts";
 import { chdbLog, loggedModel } from "./log.ts";
-import { geminiModel, jsonSchema, type LlmConfig, LlmError, type Model, textOf } from "./model.ts";
+import { jsonSchema, type LlmConfig, LlmError, llmModel, type Model, textOf } from "./model.ts";
 import { JUDGING, numbers } from "./trail.ts";
 
 export type SectionId = WbNarrative["sections"][number]["id"];
@@ -65,8 +65,10 @@ export function caseFacts(i: CaseFactsInput): Fact[] {
   const facts: Fact[] = [];
   const add = (section: SectionId, text: string, sources: (WbSourceRef | null)[]) => {
     const refs = sources.filter((s): s is WbSourceRef => !!s);
-    if (refs.length && text.trim())
-      facts.push({ id: `f${facts.length + 1}`, section, text: stop(text), sources: refs });
+    // Detector texts name people by id; the reader knows them by name.
+    const named = text.replaceAll(file.card.person_id, file.card.name);
+    if (refs.length && named.trim())
+      facts.push({ id: `f${facts.length + 1}`, section, text: stop(named), sources: refs });
   };
   const person: WbSourceRef = { source_id: `person:${file.card.person_id}`, label: "staff directory" };
   const doc = (id: string): WbSourceRef => ({ source_id: `doc:${id}`, label: i.docNames.get(id) ?? `document ${id}` });
@@ -117,8 +119,7 @@ export function caseFacts(i: CaseFactsInput): Fact[] {
   for (const c of i.proof?.checks ?? []) {
     const label = CHECK_WORDS[c.id];
     if (!label) continue;
-    const detail = c.detail.replaceAll(file.card.person_id, file.card.name);
-    add("proof", `${label}: ${c.ok ? "" : "not yet shown. "}${detail}`, c.document_ids.map(doc));
+    add("proof", `${label}: ${c.ok ? "" : "not yet shown. "}${c.detail}`, c.document_ids.map(doc));
   }
 
   for (const n of i.around.neighbours) {
@@ -127,9 +128,11 @@ export function caseFacts(i: CaseFactsInput): Fact[] {
       n.relation === "processor"
         ? "only processed the entries and is not a suspect"
         : "could have acted, and was cleared";
-    add("others", `${n.name}${role} ${what}${n.why ? `: ${lower(n.why)}` : ""}`, [
-      { source_id: `person:${n.person_id}`, label: "staff directory" },
-    ]);
+    add(
+      "others",
+      `${n.name}${role} ${what}${n.why ? `: ${lower(n.title && n.why.startsWith(`${n.title}: `) ? n.why.slice(n.title.length + 2) : n.why)}` : ""}`,
+      [{ source_id: `person:${n.person_id}`, label: "staff directory" }],
+    );
   }
   // Only instructions from someone else: their own approval is the act, not a reason to clear others.
   const self = [file.card.person_id, file.card.name];
@@ -274,10 +277,10 @@ const NARRATIVE_TIMEOUT_MS = 90_000;
  * answers inside the request timeout.
  */
 export function narrativeRunner(llm: LlmConfig, injected?: Model): NarrativeRunner | null {
-  if (!injected && !llm.apiKey) return null;
+  if (!injected && !llm.enabled) return null;
   // The facts show at once and the brief fades in when it arrives, so it may take longer than an interactive call
   // (within the server's 120 s idle timeout).
-  const base = injected ?? geminiModel({ ...llm, timeoutMs: Math.max(llm.timeoutMs, NARRATIVE_TIMEOUT_MS) });
+  const base = injected ?? llmModel({ ...llm, timeoutMs: Math.max(llm.timeoutMs, NARRATIVE_TIMEOUT_MS) });
   return (caseId, facts, { db, dataset }) =>
     wordNarrative(
       loggedModel(base, chdbLog(db), { dataset, purpose: "reasoning", lead_id: caseId }, llm.apiKey),
