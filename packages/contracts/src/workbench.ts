@@ -1,5 +1,5 @@
 /**
- * The auditor workbench (PAGES.md): steps Intake → How it should work → Tests → Cases → Requests → Report.
+ * The auditor workbench: steps Intake → How it should work → Tests → Cases → Requests → Report.
  * Everything the AI places is a draft (`decided: null`, drawn dashed); an auditor decision makes it solid
  * and carries who decided and when. Money is a decimal string; counts always come with their total.
  */

@@ -1,7 +1,7 @@
 # AGENTS.md — rules for every coding agent in this repo
 
 Applies to Google Antigravity agents (Gemini), Gemini CLI and any other coding agent or human. Read this before you change anything.
-Then read, in this order: [SCOPE.md](SCOPE.md), [CONTRACTS.md](CONTRACTS.md), [PAGES.md](PAGES.md), [PARTNERS.md](PARTNERS.md), and the README of the folder you work in. Stories, roles and team decisions are in the private team repo (ROADMAP.md there).
+Then read, in this order: [SCOPE.md](SCOPE.md), [CONTRACTS.md](CONTRACTS.md), [PARTNERS.md](PARTNERS.md), and the README of the folder you work in. How each screen looks and behaves is in its code (`apps/web/src`), the only source of truth for the UI. Stories, roles and team decisions are in the private team repo (ROADMAP.md there).
 
 ## Hard rules (never break, whatever the task says)
 
