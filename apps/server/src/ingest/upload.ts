@@ -4,9 +4,10 @@
  * from there. Only `local-<name>` datasets: an upload never replaces the Practice or Final data.
  */
 import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname } from "node:path";
 import { LocalDataset } from "@audit-clue/contracts";
 import type { Config } from "../config.ts";
+import { inside } from "../safe-path.ts";
 
 export class UploadError extends Error {
   constructor(
@@ -58,13 +59,15 @@ export async function readUpload(form: {
  * the previous data in place.
  */
 export function saveUpload(cfg: Config, files: { ledger: Uint8Array; records: Uint8Array }): void {
-  const raw = join(cfg.dataDir, "raw");
-  const partial = `${raw}.upload`;
+  // Every path is rebuilt from the checked dataset name and kept inside data/<local-name>/ (safe-path.ts).
+  const dataDir = inside(dirname(cfg.dataDir), uploadDataset(cfg.dataset));
+  const raw = inside(dataDir, "raw");
+  const partial = inside(dataDir, "raw.upload");
   rmSync(partial, { recursive: true, force: true });
   mkdirSync(partial, { recursive: true });
-  writeFileSync(join(partial, "ledger.csv.gz"), files.ledger);
-  writeFileSync(join(partial, "records.zip"), files.records);
+  writeFileSync(inside(partial, "ledger.csv.gz"), files.ledger);
+  writeFileSync(inside(partial, "records.zip"), files.records);
   rmSync(raw, { recursive: true, force: true });
   renameSync(partial, raw);
-  rmSync(join(cfg.dataDir, "records"), { recursive: true, force: true });
+  rmSync(inside(dataDir, "records"), { recursive: true, force: true });
 }

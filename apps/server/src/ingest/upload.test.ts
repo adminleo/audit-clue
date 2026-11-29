@@ -5,6 +5,16 @@ import { join } from "node:path";
 import { loadConfig } from "../config.ts";
 import { readUpload, saveUpload, uploadDataset } from "./upload.ts";
 
+/** The error a promise rejects with (the test fails if it resolves). */
+async function rejection(p: Promise<unknown>): Promise<string> {
+  try {
+    await p;
+  } catch (e) {
+    return (e as Error).message;
+  }
+  throw new Error("expected a rejection");
+}
+
 const HEADER =
   "Entry number,Line,Line ID,Parent line ID,Posting date,Source,Document number,Memo,Account,Debit,Credit,Preparer,Approver,Status,Company,Company code,Preparer ID,Approver ID";
 const ZIP = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0, 0]);
@@ -30,9 +40,9 @@ test("a plain CSV ledger is gzipped; a gzipped one is kept as is", async () => {
 });
 
 test("wrong files are refused before anything is written", async () => {
-  await expect(readUpload(form(`${HEADER}\n`, null))).rejects.toThrow("send two files");
-  await expect(readUpload(form(`${HEADER}\n`, "not a zip"))).rejects.toThrow("not a zip");
-  await expect(readUpload(form("a,b,c\n1,2,3\n", ZIP))).rejects.toThrow("ledger header lacks: Entry number");
+  expect(await rejection(readUpload(form(`${HEADER}\n`, null)))).toContain("send two files");
+  expect(await rejection(readUpload(form(`${HEADER}\n`, "not a zip")))).toContain("not a zip");
+  expect(await rejection(readUpload(form("a,b,c\n1,2,3\n", ZIP)))).toContain("ledger header lacks: Entry number");
 });
 
 test("save replaces raw/ and drops the unpacked records so the next ingest reads the upload", () => {
@@ -45,4 +55,11 @@ test("save replaces raw/ and drops the unpacked records so the next ingest reads
   expect(existsSync(join(cfg.dataDir, "raw", "stale.csv"))).toBe(false);
   expect(existsSync(join(cfg.dataDir, "records"))).toBe(false);
   expect(readFileSync(join(cfg.dataDir, "raw", "records.zip"))).toEqual(Buffer.from(ZIP));
+});
+
+test("save refuses a dataset that is not local-<name>, whatever the config says", () => {
+  const root = mkdtempSync(join(tmpdir(), "upload-"));
+  const cfg = { ...loadConfig("final", {}, root), dataDir: join(root, "data", "final") };
+  expect(() => saveUpload(cfg, { ledger: Bun.gzipSync("x"), records: ZIP })).toThrow("local-<name>");
+  expect(existsSync(join(root, "data", "final"))).toBe(false);
 });

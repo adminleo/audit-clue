@@ -3,13 +3,21 @@
  * database per dataset (audit_clue_<dataset>), so datasets never mix and the detectors run unchanged. Everything
  * goes over the HTTPS interface: parameters are bound server-side, rows are sent as data, never spliced into SQL.
  */
-import type { Config } from "../config.ts";
+import { type Config, cloudDatabase } from "../config.ts";
 import type { Db } from "../db.ts";
+import { assertSafeId } from "../safe-path.ts";
 
 export type CloudHttp = (url: URL, init: RequestInit) => Promise<Response>;
 
-/** audit_clue_<dataset>, letters, digits and underscores only. */
-export const cloudDatabase = (dataset: string) => `audit_clue_${dataset.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`;
+/**
+ * A database or table name as it may appear in SQL: a safe ID (safe-path.ts) that is also a plain identifier
+ * (letters, digits, underscore, no dots), so it can never close the statement or name another database.
+ */
+export function sqlIdentifier(name: string, what = "identifier"): string {
+  assertSafeId(name, what);
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error(`unsafe ${what}: ${JSON.stringify(name)}`);
+  return name;
+}
 
 /** A bound parameter in ClickHouse's text format: arrays as [..] literals, everything else as plain text. */
 export function paramValue(v: unknown): string {
@@ -21,7 +29,8 @@ const quote = (s: string) => `'${s.replaceAll("\\", "\\\\").replaceAll("'", "\\'
 export async function cloudDb(cfg: Config, http: CloudHttp = (url, init) => fetch(url, init)): Promise<Db> {
   const cc = cfg.clickhouse;
   if (!cc) throw new Error("AUDIT_CLUE_STORE=cloud needs CLICKHOUSE_URL, CLICKHOUSE_USER and CLICKHOUSE_PASSWORD");
-  const database = cloudDatabase(cfg.dataset);
+  // audit_clue_<dataset> in production, audit_clue_dev_<dataset> on a laptop (config.ts), checked before use.
+  const database = sqlIdentifier(cloudDatabase(cfg), "database");
   const timeoutMs = Number(Bun.env.CLICKHOUSE_TIMEOUT_MS ?? 300_000);
   const auth = `Basic ${btoa(`${cc.user}:${cc.password}`)}`;
 
@@ -60,12 +69,14 @@ export async function cloudDb(cfg: Config, http: CloudHttp = (url, init) => fetc
       await (await post({}, sql)).text();
     },
     async insertCsv(table, csv) {
-      await (await post({ query: `INSERT INTO ${table} FORMAT CSV` }, csv as RequestInit["body"])).text();
+      await (
+        await post({ query: `INSERT INTO ${sqlIdentifier(table, "table")} FORMAT CSV` }, csv as RequestInit["body"])
+      ).text();
     },
     async insertJson(table, rows) {
       if (!rows.length) return;
       const ndjson = rows.map((r) => JSON.stringify(r)).join("\n");
-      await (await post({ query: `INSERT INTO ${table} FORMAT JSONEachRow` }, ndjson)).text();
+      await (await post({ query: `INSERT INTO ${sqlIdentifier(table, "table")} FORMAT JSONEachRow` }, ndjson)).text();
     },
     async insertBody(sql, body, { gzip = false } = {}) {
       await (
