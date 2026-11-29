@@ -115,9 +115,25 @@ test("skips proven people and refuted probes unless another unsettled lead share
     { _requested_ids: [third], documents: [{ document_id: "D-3" }] },
   ];
   const settled = settledTargetsFromStore([proven, refuted], evidence, cached);
+  // Proven person settles the entire person_id; refuted lead settles ONLY that specific lead_id!
   expect(settled.has("p-00001")).toBe(true);
-  expect(settled.has("p-00002")).toBe(true);
+  expect(settled.has("p-00002")).toBe(false);
+  expect(settled.has("l-refuted")).toBe(true);
   expect(nextRequest([proven, refuted], (id) => id === shared || id === third, { settledTargets: settled })).toBeNull();
+
+  // Refuting Lead A for p-00002 MUST NOT suppress a separate unrelated Lead B for the same person!
+  const unrelatedForP2 = lead("l-other-p2", ["GJ-2025-0000009"], 0.75, "Check deferred revenue release", {
+    detector: "deferred_revenue_release",
+    personId: "p-00002",
+  });
+  const settledWithSecond = settledTargetsFromStore([proven, refuted, unrelatedForP2], evidence, cached);
+  expect(settledWithSecond.has("l-refuted")).toBe(true);
+  expect(settledWithSecond.has("l-other-p2")).toBe(false);
+  expect(
+    nextRequest([proven, refuted, unrelatedForP2], (id) => id === shared || id === third, {
+      settledTargets: settledWithSecond,
+    })?.tx_ids,
+  ).toEqual(["GJ-2025-0000009"]);
 
   // If an unsettled person shares `separate`, it is still requested.
   const openOther = lead("l-open", [separate], 0.5, "Check co-actor", {
@@ -143,6 +159,7 @@ test("empty unavailable[] bundle never settles a target; pair-required leads wai
   // First probe returns 0 documents (unavailable[]): MUST NOT mark target settled, falls through to candidate #2.
   const settledAfterEmpty1 = settledTargetsFromStore([unavailLead], [], [{ _requested_ids: [shared], documents: [] }]);
   expect(settledAfterEmpty1.has("p-00011")).toBe(false);
+  expect(settledAfterEmpty1.has("l-unavail")).toBe(false);
   expect(nextRequest([unavailLead], (id) => id === shared, { settledTargets: settledAfterEmpty1 })?.tx_ids).toEqual([
     separate,
   ]);
@@ -157,23 +174,24 @@ test("empty unavailable[] bundle never settles a target; pair-required leads wai
     ],
   );
   expect(settledAfterEmpty2.has("p-00011")).toBe(false);
+  expect(settledAfterEmpty2.has("l-unavail")).toBe(false);
   expect(
     nextRequest([unavailLead], (id) => id === shared || id === separate, { settledTargets: settledAfterEmpty2 })
       ?.tx_ids,
   ).toEqual([third]);
 
   // A pair-required lead (duplicate_expense_claim) MUST NOT settle after only 1 clean claim bundle;
-  // it requires both legs (>= 2 parsed bundles) before a refutation settles the target.
+  // it requires both legs (>= 2 parsed bundles) before a refutation settles the lead.
   const oneCleanEv = [pbcEvidence("E-DUP-1", "p-00012", "D-CLM-1", "refutes")];
   const settledOneLeg = settledTargetsFromStore([dupExpLead], oneCleanEv, [
     { _requested_ids: [fourth], documents: [{ document_id: "D-CLM-1" }] },
   ]);
-  expect(settledOneLeg.has("p-00012")).toBe(false);
+  expect(settledOneLeg.has("l-dupexp")).toBe(false);
   expect(nextRequest([dupExpLead], (id) => id === fourth, { settledTargets: settledOneLeg })?.tx_ids).toEqual([
     "GJ-2025-0000005",
   ]);
 
-  // Once BOTH claims are parsed and clean (refutes, zero supports), the pair-required lead cleanly settles.
+  // Once BOTH claims are parsed and clean (refutes, zero supports), the pair-required lead cleanly settles by lead_id.
   const twoCleanEv = [
     pbcEvidence("E-DUP-1", "p-00012", "D-CLM-1", "refutes"),
     pbcEvidence("E-DUP-2", "p-00012", "D-CLM-2", "refutes"),
@@ -182,7 +200,8 @@ test("empty unavailable[] bundle never settles a target; pair-required leads wai
     { _requested_ids: [fourth], documents: [{ document_id: "D-CLM-1" }] },
     { _requested_ids: ["GJ-2025-0000005"], documents: [{ document_id: "D-CLM-2" }] },
   ]);
-  expect(settledTwoLegs.has("p-00012")).toBe(true);
+  expect(settledTwoLegs.has("l-dupexp")).toBe(true);
+  expect(settledTwoLegs.has("p-00012")).toBe(false);
 
   // External parent_line_splits also waits for both child split + parent master bundles (>= 2 parsed bundles).
   const splitLead = lead("lead-parent-split", [fourth, "GJ-2025-0000005"], 0.85, "Check external split", {
@@ -194,7 +213,7 @@ test("empty unavailable[] bundle never settles a target; pair-required leads wai
     [pbcEvidence("E-SP-1", "p-00013", "D-SP-1", "refutes")],
     [{ _requested_ids: [fourth], documents: [{ document_id: "D-SP-1" }] }],
   );
-  expect(splitOne.has("p-00013")).toBe(false);
+  expect(splitOne.has("lead-parent-split")).toBe(false);
   const splitTwo = settledTargetsFromStore(
     [splitLead],
     [pbcEvidence("E-SP-1", "p-00013", "D-SP-1", "refutes"), pbcEvidence("E-SP-2", "p-00013", "D-SP-2", "refutes")],
@@ -203,5 +222,6 @@ test("empty unavailable[] bundle never settles a target; pair-required leads wai
       { _requested_ids: ["GJ-2025-0000005"], documents: [{ document_id: "D-SP-2" }] },
     ],
   );
-  expect(splitTwo.has("p-00013")).toBe(true);
+  expect(splitTwo.has("lead-parent-split")).toBe(true);
+  expect(splitTwo.has("p-00013")).toBe(false);
 });

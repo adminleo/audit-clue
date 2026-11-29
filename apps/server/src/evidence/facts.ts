@@ -5,20 +5,31 @@
 import type { DocFacts, DocKind, DocRef, Fact, FactRelation, ParsedDoc, PartyRef, Subject, Table } from "./types.ts";
 
 export const ID = {
-  person: /\bp-\d{5}\b/,
-  supplier: /\bsupplier-\d{5}\b/,
-  customer: /\bcustomer-\d{6}\b/,
-  registry: /\bREG-\d{6,}\b/,
-  account: /\b(?:ACCT-\d{6,}|[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]{4}){2,7}(?:[ -]?[A-Z0-9]{1,4})?)\b/,
-  po: /\bPO-\d+\b/,
-  invoice: /\bINV-\d+\b/,
-  receipt: /\bGR-\d+\b/,
-  claim: /\bEC-\d+\b/,
-  entry: /\bGJ-\d{4}-\d{7}\b/,
+  person: /\bp\s*-\s*\d{5}\b/i,
+  supplier: /\bsupplier\s*-\s*\d{5}\b/i,
+  customer: /\bcustomer\s*-\s*\d{6}\b/i,
+  registry: /\bREG\s*-\s*\d{6,}\b/i,
+  account:
+    /\b(?:[Aa][Cc][Cc][Tt](?:\s*-\s*|\s+)(?:\d[\s-]*){5,}\d|[A-Z]{2}\d{2}(?:[\s-]*[A-Z0-9]{4}){2,7}(?:[\s-]*[A-Z0-9]{1,4})?)\b/,
+  po: /\bPO\s*-\s*\d+\b/i,
+  invoice: /\bINV\s*-\s*\d+\b/i,
+  receipt: /\bGR\s*-\s*\d+\b/i,
+  claim: /\bEC\s*-\s*\d+\b/i,
+  entry: /\bGJ\s*-\s*\d{4}\s*-\s*\d{7}\b/i,
 };
 
-/** Normalizes account IDs (`ACCT-...` unchanged; IBANs stripped of spaces/hyphens for exact cross-doc matching). */
-export const normAccount = (raw: string) => (raw.startsWith("ACCT-") ? raw : raw.replace(/[\s-]+/g, ""));
+/** Normalizes OCR-spaced person IDs (`"p - 00011"` → `"p-00011"`). */
+export const normPersonId = (raw: string) => raw.replace(/\s+/g, "").toLowerCase();
+
+/** Normalizes OCR-spaced supplier/customer IDs (`"supplier - 00034"` → `"supplier-00034"`). */
+export const normSupplierId = (raw: string) => raw.replace(/\s+/g, "").toLowerCase();
+
+/** Normalizes account IDs (`"ACCT - 8901 0000 3201"` → `"ACCT-890100003201"`; IBANs stripped of spaces/hyphens). */
+export const normAccount = (raw: string) => {
+  const cleaned = raw.trim();
+  if (/^acct/i.test(cleaned)) return `ACCT-${cleaned.replace(/\D+/g, "")}`;
+  return cleaned.replace(/[\s-]+/g, "").toUpperCase();
+};
 
 /** Normalizes ISO (`YYYY-MM-DD`) and European (`DD/MM/YYYY`, `DD.MM.YYYY`, `DD-MM-YYYY`) dates to `YYYY-MM-DD`. */
 export function normDate(v: string): string | null {
@@ -41,11 +52,17 @@ export function normDate(v: string): string | null {
 const EMPTY = new Set(["", "-", "none", "none recorded", "n/a", "name as keyed on the payment"]);
 const isEmpty = (v: string) => EMPTY.has(v.trim().toLowerCase());
 
-/** "Zara K. Pemwood (p-00031)" → name + staff ID; a bare name keeps person_id null for later resolution. */
+/** "Zara K. Pemwood (p-00031)" or OCR "( p - 00031 )" → name + staff ID; bare name keeps person_id null. */
 export function party(value: string): PartyRef | null {
   if (isEmpty(value)) return null;
-  const m = value.match(/^(.*?)\s*\((p-\d{5})\)\s*$/);
-  return m ? { name: m[1]!.trim(), person_id: m[2]! } : { name: value.trim(), person_id: null };
+  const trimmed = value.trim();
+  const bare = trimmed.match(/^(p\s*-\s*\d{5})$/i);
+  if (bare) {
+    const pid = normPersonId(bare[1]!);
+    return { name: pid, person_id: pid };
+  }
+  const m = trimmed.match(/^(.*?)\s*\(\s*(p\s*-\s*\d{5})\s*\)\s*$/i);
+  return m ? { name: m[1]!.trim(), person_id: normPersonId(m[2]!) } : { name: trimmed, person_id: null };
 }
 
 /** "30 days", "30", "Net 30" → "30". */
@@ -220,23 +237,30 @@ function subjectOf(doc: ParsedDoc, kind: DocKind): Subject {
           ? get(/^account holder$/i)
           : (get(/^supplier$|^entity$|^name$|^supplier name$/i) ?? get(/^customer$|^customer name$/i));
   const recordsField = get(/^records$/i) ?? "";
+  const rawSupId =
+    get(/^supplier id$|^party id$/i)?.match(ID.supplier)?.[0] ??
+    recordsField.match(ID.supplier)?.[0] ??
+    all.match(ID.supplier)?.[0] ??
+    null;
+  const rawRegNo =
+    get(/registry no|registration number/i)?.match(ID.registry)?.[0] ??
+    (kind === "invoice" ? (doc.text.match(ID.registry)?.[0] ?? null) : null);
+  const rawPid =
+    [/^person id$/i, /^filter$/i, /^employee$/i].map((re) => get(re)?.match(ID.person)?.[0]).find(Boolean) ??
+    recordsField.match(ID.person)?.[0] ??
+    null;
   return {
-    supplier_id:
-      get(/^supplier id$|^party id$/i)?.match(ID.supplier)?.[0] ??
-      recordsField.match(ID.supplier)?.[0] ??
-      all.match(ID.supplier)?.[0] ??
-      null,
+    supplier_id: rawSupId ? normSupplierId(rawSupId) : null,
     supplier_name: supplierName,
     // Only a labelled registry no., or an invoice's first one (its issuer); headers also print our own company's.
-    registry_no:
-      get(/registry no|registration number/i)?.match(ID.registry)?.[0] ??
-      (kind === "invoice" ? (doc.text.match(ID.registry)?.[0] ?? null) : null),
-    person_id:
-      [/^person id$/i, /^filter$/i, /^employee$/i].map((re) => get(re)?.match(ID.person)?.[0]).find(Boolean) ??
-      recordsField.match(ID.person)?.[0] ??
-      null,
+    registry_no: rawRegNo ? rawRegNo.replace(/\s+/g, "").toUpperCase() : null,
+    person_id: rawPid ? normPersonId(rawPid) : null,
     account: (() => {
-      const m = doc.title.match(ID.account)?.[0];
+      const m =
+        doc.title.match(ID.account)?.[0] ??
+        (kind === "account_holder" || kind === "payee_setup"
+          ? get(/^(?:bank\s+|remittance\s+)?account(?:\s+(?:no\.?|number))?$|^iban$/i)?.match(ID.account)?.[0]
+          : null);
       return m ? normAccount(m) : null;
     })(),
   };
@@ -356,7 +380,10 @@ function tableFacts(t: Table, prefix: string, subject: Subject): Fact[] {
         party: p,
         target: {
           kind: "supplier",
-          id: (supplierId >= 0 ? r[supplierId] : "")?.match(ID.supplier)?.[0] ?? null,
+          id: (() => {
+            const raw = (supplierId >= 0 ? r[supplierId] : "")?.match(ID.supplier)?.[0] ?? null;
+            return raw ? normSupplierId(raw) : null;
+          })(),
           label: r[supplier]!,
         },
         detail: [nature >= 0 ? r[nature] : "", filed >= 0 ? `filed ${r[filed]}` : ""].filter(Boolean).join(", "),
@@ -393,7 +420,8 @@ function tableFacts(t: Table, prefix: string, subject: Subject): Fact[] {
         detail: [record, `${fld}: ${oldVal} ? ${newVal}`].join(" ? "),
       };
       facts.push({ ...base, field: `${prefix}.change`, value: `${fld}: ${newVal}` });
-      const onBehalf = newVal.match(/approved as (p-\d{5})/i)?.[1];
+      const onBehalfRaw = newVal.match(/approved as (p\s*-\s*\d{5})/i)?.[1];
+      const onBehalf = onBehalfRaw ? normPersonId(onBehalfRaw) : undefined;
       if (onBehalf && onBehalf !== actor.person_id)
         facts.push({
           ...base,
@@ -402,8 +430,7 @@ function tableFacts(t: Table, prefix: string, subject: Subject): Fact[] {
         });
       else if (onBehalf)
         facts.push({ ...base, field: `${prefix}.self_approval`, value: `${onBehalf} approved own entry` });
-      if (/approval/i.test(fld) && /approved as (p-\d{5})/i.test(newVal)) {
-        const asPid = newVal.match(/approved as (p-\d{5})/i)![1]!;
+      if (/approval/i.test(fld) && onBehalf) {
         facts.push({
           field: `${prefix}.forged_approval`,
           value: newVal,
@@ -411,7 +438,7 @@ function tableFacts(t: Table, prefix: string, subject: Subject): Fact[] {
           page: t.page,
           relation: "forged_approval",
           party: actor,
-          target: { kind: "person", id: asPid, label: asPid },
+          target: { kind: "person", id: onBehalf, label: onBehalf },
           detail: baseDetail,
         });
       } else if (/bank|remittance|account|iban/i.test(fld) && ID.account.test(newVal)) {
@@ -447,7 +474,8 @@ function tableFacts(t: Table, prefix: string, subject: Subject): Fact[] {
           detail: baseDetail,
         });
       } else if (ID.person.test(record) && /^created$/i.test(newVal)) {
-        const targetPid = record.match(ID.person)?.[0] ?? null;
+        const rawTargetPid = record.match(ID.person)?.[0] ?? null;
+        const targetPid = rawTargetPid ? normPersonId(rawTargetPid) : null;
         facts.push({
           field: `${prefix}.${/^record$/i.test(fld) && /people|employee|payroll/i.test(recordType) ? "record_created" : "created_record"}`,
           value: targetPid ?? record,
@@ -459,7 +487,7 @@ function tableFacts(t: Table, prefix: string, subject: Subject): Fact[] {
           detail: baseDetail,
         });
       } else if (ID.supplier.test(record) && /^(created|onboarded)$/i.test(newVal)) {
-        const sid = record.match(ID.supplier)![0]!;
+        const sid = normSupplierId(record.match(ID.supplier)![0]!);
         facts.push({
           field: `${prefix}.onboarded_by`,
           value: actor.person_id ?? actor.name,
@@ -472,7 +500,7 @@ function tableFacts(t: Table, prefix: string, subject: Subject): Fact[] {
         });
       } else if (
         /\b(overrid\w*|bypass\w*|waiv\w*|forced|manual_override)\b/i.test(newVal) &&
-        /(check|price|variance|tolerance|match|count|stock|writeoff|write_off|verif|witness|limit|capex|capital|policy|control|override)/i.test(
+        /(check|price|variance|tolerance|match|count|stock|writeoff|write_off|verif|witness|limit|capex|capital|policy|control|override|schedule|amortiz|defer|rev_rec|revenue|cutoff|period|release|accrual|reserve)/i.test(
           fld,
         )
       ) {
@@ -718,12 +746,20 @@ export function readFacts(doc: ParsedDoc, ref: DocRef): DocFacts {
         break;
       }
       case "id": {
-        const id =
+        const rawId =
           f.value.match(rule.id ?? DOC_NUMBER)?.[0] ??
           ((kind === "expense_receipt" && rule.name === "number") || (kind === "claim_form" && rule.name === "claim_no")
             ? (f.value.match(/[A-Za-z0-9][\w/-]*\d[\w/-]*/)?.[0] ?? f.value.trim())
             : null);
-        if (id) facts.push({ ...base, value: id });
+        if (rawId) {
+          const id =
+            rule.name === "supplier_id"
+              ? normSupplierId(rawId)
+              : /^(?:PO|INV|GR|EC|REG|GJ)\s*-/i.test(rawId)
+                ? rawId.replace(/\s+/g, "").toUpperCase()
+                : rawId;
+          facts.push({ ...base, value: id });
+        }
         break;
       }
       case "date": {
@@ -801,7 +837,12 @@ export function readFacts(doc: ParsedDoc, ref: DocRef): DocFacts {
     });
 
   // Ledger entries a document names (e.g. a change history about an entry) link it to the ledger (pattern from #6).
-  for (const entry of new Set(doc.text.match(new RegExp(ID.entry.source, "g")) ?? []))
-    facts.push({ field: `${prefix}.entry_ref`, value: entry, quote: entry, page: null });
+  for (const entry of new Set(doc.text.match(new RegExp(ID.entry.source, "gi")) ?? []))
+    facts.push({
+      field: `${prefix}.entry_ref`,
+      value: entry.replace(/\s+/g, "").toUpperCase(),
+      quote: entry,
+      page: null,
+    });
   return { ref, kind, title: doc.title, text: doc.text, subject, facts, ...(doc.boxes ? { boxes: doc.boxes } : {}) };
 }

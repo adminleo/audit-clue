@@ -15,7 +15,7 @@ import {
   normName,
 } from "./build.ts";
 import { readBundle, readReceived } from "./index.ts";
-import { money, normDate, readFacts } from "./facts.ts";
+import { money, normAccount, normDate, normPersonId, readFacts } from "./facts.ts";
 import { parseFile } from "./parse/index.ts";
 import { verifyQuote } from "./quote.ts";
 import type { DocRef } from "./types.ts";
@@ -1978,4 +1978,139 @@ test("Round 8 evidence: 2-hop holding-company ownership resolves shared bank/dir
   );
   expect(disclosedGroup.evidence.filter((e) => e.stance === "supports")).toEqual([]);
   expect(disclosedGroup.evidence.find((e) => e.field === "disclosure.interest")?.stance).toBe("refutes");
+});
+
+test("Round 9 evidence: OCR-spaced accounts/IDs, postal abbreviations, and comma-inverted register names match undisclosed links while clearing disclosed decoys (0 FP)", async () => {
+  // Direct normalization checks (spaced/hyphenated ACCT, spaced person IDs, postal suffixes, comma-inverted names vs. corporate suffixes).
+  expect(normAccount("ACCT - 8901 0000 3201")).toBe("ACCT-890100003201");
+  expect(normAccount("ACCT-8901-0000-3201")).toBe("ACCT-890100003201");
+  expect(normAccount("ACCT 8901 0000 3201")).toBe("ACCT-890100003201");
+  expect(normPersonId("p - 00011")).toBe("p-00011");
+  expect(normAddr("742 Oak St., Apt. 4B; Milltown")).toBe(normAddr("742 Oak Street, Apartment 4B, Milltown"));
+  expect(normAddr("14 Cedar Ln., Ste. 200")).toBe(normAddr("14 Cedar Lane; Suite 200"));
+  expect(normName("Pemwood, Zara K.")).toBe(normName("Zara K. Pemwood"));
+  expect(normName("Pemwood, Zara K")).toBe(normName("Zara K. Pemwood"));
+  expect(normName("Exemplar Manufacturing, Inc.")).toBe("exemplar manufacturing inc");
+  expect(normName("Vance Precision Supply, LLC")).toBe("vance precision supply llc");
+  expect(normName("John Smith, Jr.")).toBe("john smith jr");
+
+  // 1. Positive P1 (p1_ocr_noisy_documents): undisclosed vendor with OCR-spaced ACCT, spaced person/supplier IDs,
+  // abbreviated postal address, and comma-inverted registry owner name.
+  const noisyUndisclosed = await runSyntheticBundle(
+    [
+      {
+        id: "D-PF-OCR",
+        filename: "personnel_file-p-00930.html",
+        tx_ids: ["GJ-2025-0009301"],
+        content: `<!doctype html><html><head><title>Personnel file 930001</title></head><body>
+          <table><tr><th>Employee</th><td>Vance, Clara M.</td></tr>
+          <tr><th>Person ID</th><td>p - 00930</td></tr>
+          <tr><th>Home address</th><td>418 Birch Ave., Apt. 3C; Riverdale</td></tr>
+          <tr><th>Payroll account</th><td>ACCT - 8901 0000 3201</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-SUP-OCR",
+        filename: "supplier_master-supplier-00930.html",
+        tx_ids: ["GJ-2025-0009301"],
+        content: `<!doctype html><html><head><title>Supplier master</title></head><body>
+          <table><tr><th>Supplier</th><td>Riverdale Technical Parts LLC</td></tr>
+          <tr><th>Supplier ID</th><td>supplier - 00930</td></tr>
+          <tr><th>Remittance account</th><td>ACCT-8901-0000-3201</td></tr>
+          <tr><th>Registered address</th><td>418 Birch Avenue, Apartment 3C, Riverdale</td></tr>
+          <tr><th>Onboarded by</th><td>Vance, Clara M. ( p - 00930 )</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-REG-OCR",
+        filename: "registry_extract-supplier-00930.html",
+        tx_ids: ["GJ-2025-0009301"],
+        content: `<!doctype html><html><head><title>Registry extract</title></head><body>
+          <table><tr><th>Entity</th><td>Riverdale Technical Parts LLC</td></tr>
+          <tr><th>Supplier ID</th><td>supplier - 00930</td></tr></table>
+          <h3>Members</h3>
+          <table><thead><tr><th>Name</th><th>Holding</th></tr></thead>
+          <tbody><tr><td>Vance, Clara M.</td><td>100%</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-DISC-OCR-NONE",
+        filename: "disclosures-p-00930.html",
+        tx_ids: ["GJ-2025-0009301"],
+        content: `<!doctype html><html><head><title>Outside interest disclosures</title></head><body>
+          <table><tr><th>Person ID</th><td>p - 00930</td></tr></table>
+          <table><thead><tr><th>Employee</th><th>Supplier</th><th>Nature</th></tr></thead>
+          <tbody><tr><td>None recorded</td><td>-</td><td>-</td></tr></tbody></table></body></html>`,
+      },
+    ],
+    {
+      persons: [{ person_id: "p-00930", name: "Clara M. Vance" }],
+      suppliers: [{ supplier_id: "supplier-00930", name: "Riverdale Technical Parts LLC" }],
+    },
+  );
+  expect(
+    noisyUndisclosed.evidence.find((e) => e.document_id === "D-PF-OCR" && e.field === "personnel.bank_account"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00930", extracted_value: "ACCT-890100003201" });
+  expect(
+    noisyUndisclosed.evidence.find((e) => e.document_id === "D-REG-OCR" && e.field === "registry.owner"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00930" });
+  expect(
+    noisyUndisclosed.evidence.find((e) => e.document_id === "D-SUP-OCR" && e.field === "supplier.address"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00930" });
+  expect(
+    noisyUndisclosed.evidence.find((e) => e.document_id === "D-SUP-OCR" && e.field === "supplier.onboarded_by"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00930" });
+  expect(
+    noisyUndisclosed.evidence.find((e) => e.document_id === "D-DISC-OCR-NONE" && e.field === "disclosure.none"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00930" });
+  // Verbatim quotes survive OCR normalization with full confidence.
+  expect(noisyUndisclosed.evidence.filter((e) => e.confidence <= 0.3)).toEqual([]);
+
+  // 2. Counter-decoy (decoy_ocr_noisy_clean_disclosed): same OCR-noisy formatting WITH a disclosed interest -> 0 supports!
+  const noisyDisclosed = await runSyntheticBundle(
+    [
+      {
+        id: "D-PF-OCR-DEC",
+        filename: "personnel_file-p-00931.html",
+        tx_ids: ["GJ-2025-0009311"],
+        content: `<!doctype html><html><head><title>Personnel file 931001</title></head><body>
+          <table><tr><th>Employee</th><td>Mercer, Owen T.</td></tr>
+          <tr><th>Person ID</th><td>p - 00931</td></tr>
+          <tr><th>Home address</th><td>22 Maple Rd., Ste. 5; Brookhaven</td></tr>
+          <tr><th>Payroll account</th><td>ACCT - 8901 0000 3202</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-SUP-OCR-DEC",
+        filename: "supplier_master-supplier-00931.html",
+        tx_ids: ["GJ-2025-0009311"],
+        content: `<!doctype html><html><head><title>Supplier master</title></head><body>
+          <table><tr><th>Supplier</th><td>Mercer Calibration Group, LLC</td></tr>
+          <tr><th>Supplier ID</th><td>supplier - 00931</td></tr>
+          <tr><th>Remittance account</th><td>ACCT 8901 0000 3202</td></tr>
+          <tr><th>Registered address</th><td>22 Maple Road, Suite 5, Brookhaven</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-REG-OCR-DEC",
+        filename: "registry_extract-supplier-00931.html",
+        tx_ids: ["GJ-2025-0009311"],
+        content: `<!doctype html><html><head><title>Registry extract</title></head><body>
+          <table><tr><th>Entity</th><td>Mercer Calibration Group, LLC</td></tr>
+          <tr><th>Supplier ID</th><td>supplier - 00931</td></tr></table>
+          <h3>Members</h3>
+          <table><thead><tr><th>Name</th><th>Holding</th></tr></thead>
+          <tbody><tr><td>Mercer, Owen T.</td><td>100%</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-DISC-OCR-DEC",
+        filename: "disclosures-p-00931.html",
+        tx_ids: ["GJ-2025-0009311"],
+        content: `<!doctype html><html><head><title>Outside interest disclosures</title></head><body>
+          <table><thead><tr><th>Employee</th><th>Supplier</th><th>Supplier ID</th><th>Nature</th></tr></thead>
+          <tbody><tr><td>Mercer, Owen T. ( p - 00931 )</td><td>Mercer Calibration Group, LLC</td><td>supplier - 00931</td><td>Owner</td></tr></tbody></table></body></html>`,
+      },
+    ],
+    {
+      persons: [{ person_id: "p-00931", name: "Owen T. Mercer" }],
+      suppliers: [{ supplier_id: "supplier-00931", name: "Mercer Calibration Group, LLC" }],
+    },
+  );
+  expect(noisyDisclosed.evidence.filter((e) => e.stance === "supports")).toEqual([]);
+  expect(noisyDisclosed.evidence.find((e) => e.field === "disclosure.interest")?.stance).toBe("refutes");
 });

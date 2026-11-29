@@ -2551,3 +2551,271 @@ test("Round 8 detectors: P13 year-end prepaid expense hiding and P6 external par
     world.oracle.cleanup();
   }
 });
+
+test("Round 9 detectors: P2 invoice_overpayment and P8 deferred_revenue_release (with 0 FP on 50/50 milestone split pay and routine monthly amortization)", () => {
+  const world = generateSyntheticCompany({
+    ...DEFAULT_PROFILES[0]!,
+    seed: 95101,
+    companyName: "Round Nine SplitPay DefRev Corp",
+  });
+  try {
+    const free = structuredClone(world.freeRecords);
+    free.fiscalYearEnd = "2025-12-31";
+    const apClerk = free.staff[1]!;
+    const execAppr = free.staff[0]!;
+    const defRevCulprit = free.staff[4]!;
+    const amortClerk = free.staff[5]!;
+    const overSup = free.suppliers[0]!;
+    const mileSup = free.suppliers[1]!;
+
+    // Isolate target suppliers and deferred revenue accounts cleanly.
+    free.ledger = free.ledger.filter(
+      (l) =>
+        !l.memo.includes(overSup.name) &&
+        !l.memo.includes(mileSup.name) &&
+        !/deferred|unearned|customer\s+deposit/i.test(l.account),
+    );
+
+    const pushPair = (
+      txId: string,
+      date: string,
+      source: string,
+      docNo: string,
+      memo: string,
+      drAcct: string,
+      crAcct: string,
+      amt: number,
+      prep: (typeof free.staff)[number],
+      appr: (typeof free.staff)[number],
+    ) => {
+      free.ledger.push(
+        {
+          entryNumber: txId,
+          line: 1,
+          lineId: `${txId}-1`,
+          parentLineId: `${txId}-1`,
+          postingDate: date,
+          source,
+          documentNumber: docNo,
+          memo,
+          account: drAcct,
+          debit: amt,
+          credit: 0,
+          preparer: prep.name,
+          approver: appr.name,
+          preparerId: prep.personId,
+          approverId: appr.personId,
+        },
+        {
+          entryNumber: txId,
+          line: 2,
+          lineId: `${txId}-2`,
+          parentLineId: `${txId}-1`,
+          postingDate: date,
+          source,
+          documentNumber: docNo,
+          memo,
+          account: crAcct,
+          debit: 0,
+          credit: amt,
+          preparer: prep.name,
+          approver: appr.name,
+          preparerId: prep.personId,
+          approverId: appr.personId,
+        },
+      );
+    };
+
+    // 1. Positive P2 invoice_overpayment: $12,000 invoice paid legitimately at day 30, then overpaid via 2 redirected splits ($5,940 x 2 = 1.99x).
+    pushPair(
+      "GJ-2025-0099701",
+      "2025-03-01",
+      "Accounts Payable",
+      "INV-99701",
+      `${overSup.name} inv INV-99701`,
+      "Source account EXP 010 Services",
+      "Source account AP 001 Accounts payable",
+      12_000,
+      apClerk,
+      execAppr,
+    );
+    pushPair(
+      "GJ-2025-0099702",
+      "2025-03-31",
+      "Cash Disbursements",
+      "PAY-99701A",
+      `AP pymt - ${overSup.name} inv INV-99701`,
+      "Source account AP 001 Accounts payable",
+      "Source account CASH 001 Cash",
+      12_000,
+      apClerk,
+      execAppr,
+    );
+    pushPair(
+      "GJ-2025-0099703",
+      "2025-04-04",
+      "Cash Disbursements",
+      "PAY-99701B",
+      `AP pymt - ${overSup.name} inv INV-99701 split 1`,
+      "Source account AP 001 Accounts payable",
+      "Source account CASH 001 Cash",
+      5_940,
+      apClerk,
+      execAppr,
+    );
+    pushPair(
+      "GJ-2025-0099704",
+      "2025-04-07",
+      "Cash Disbursements",
+      "PAY-99701C",
+      `AP pymt - ${overSup.name} inv INV-99701 split 2`,
+      "Source account AP 001 Accounts payable",
+      "Source account CASH 001 Cash",
+      5_940,
+      apClerk,
+      execAppr,
+    );
+
+    // Counter-decoy P2 (decoy_legit_milestone_split_pay): $20,000 invoice paid in two 50/50 milestone tranches (1.00x).
+    pushPair(
+      "GJ-2025-0099711",
+      "2025-04-01",
+      "Accounts Payable",
+      "INV-99711",
+      `${mileSup.name} inv INV-99711`,
+      "Source account EXP 010 Services",
+      "Source account AP 001 Accounts payable",
+      20_000,
+      apClerk,
+      execAppr,
+    );
+    pushPair(
+      "GJ-2025-0099712",
+      "2025-04-15",
+      "Cash Disbursements",
+      "PAY-99711A",
+      `AP pymt - ${mileSup.name} inv INV-99711 milestone 1`,
+      "Source account AP 001 Accounts payable",
+      "Source account CASH 001 Cash",
+      10_000,
+      apClerk,
+      execAppr,
+    );
+    pushPair(
+      "GJ-2025-0099713",
+      "2025-05-01",
+      "Cash Disbursements",
+      "PAY-99711B",
+      `AP pymt - ${mileSup.name} inv INV-99711 milestone 2`,
+      "Source account AP 001 Accounts payable",
+      "Source account CASH 001 Cash",
+      10_000,
+      apClerk,
+      execAppr,
+    );
+
+    // 2. P8 deferred_revenue_release: Months 1-11 straight-line $8,000/mo amortizations + Month-12 $8,000 decoy
+    // vs. 2 material year-end premature releases ($32,000 & $28,500, >= 3.0x routine) by defRevCulprit.
+    for (let m = 1; m <= 12; m++) {
+      const mm = String(m).padStart(2, "0");
+      pushPair(
+        `GJ-2025-00998${mm}`,
+        `2025-${mm}-28`,
+        "General",
+        `DEF-2025-${mm}`,
+        `Monthly subscription deferred revenue amortization ${mm}`,
+        "2400 Deferred revenue",
+        "4000 Subscription revenue",
+        8_000,
+        amortClerk,
+        execAppr,
+      );
+    }
+    // Customer deposit refund (DR Customer deposits / CR Cash) must stay excluded.
+    pushPair(
+      "GJ-2025-0099890",
+      "2025-12-20",
+      "General",
+      "REF-99890",
+      "Customer deposit refund",
+      "2410 Customer deposits",
+      "1000 Cash",
+      35_000,
+      amortClerk,
+      execAppr,
+    );
+    // Positive P8 cluster: 2 premature year-end releases >= 3x routine ($24k) by defRevCulprit.
+    pushPair(
+      "GJ-2025-0099891",
+      "2025-12-26",
+      "General",
+      "JV-99891",
+      "Release annual maintenance deferral early",
+      "2400 Deferred revenue",
+      "4000 Subscription revenue",
+      28_500,
+      defRevCulprit,
+      execAppr,
+    );
+    pushPair(
+      "GJ-2025-0099892",
+      "2025-12-30",
+      "General",
+      "JV-99892",
+      "Accelerate multi-year unearned contract revenue",
+      "2405 Unearned contract revenue",
+      "4000 Subscription revenue",
+      34_000,
+      defRevCulprit,
+      execAppr,
+    );
+
+    const res = runDetectorsV1OnFree(free, {
+      switches: {
+        ghost_payroll: false,
+        duplicate_ap_altered: false,
+        manual_wires: false,
+        goods_3way_bypass_fast_pay: false,
+        revenue_cutoff_cn: false,
+        price_drift: false,
+        split_po: false,
+        capitalized_opex: false,
+        stock_count_outliers: false,
+        parent_line_splits: false,
+        expense_near_limit: false,
+        payroll_peer_outlier: false,
+        year_end_reclass: false,
+        shell_service_supplier: false,
+        roundtrip_sales_funding: false,
+        duplicate_expense_claim: false,
+        post_termination_payroll: false,
+        year_end_reserve_release: false,
+        split_expense_claim: false,
+        supplier_velocity_shift: false,
+        offcycle_payroll: false,
+        invoice_overpayment: true,
+        deferred_revenue_release: true,
+      },
+    });
+    const byId = new Map(res.map((r) => [r.detectorId, r]));
+
+    // P2 invoice_overpayment: scheme-first on overSup targeting ONLY the overpaying disbursements (NOT legit day-30 CD-1); 0 FP on 50/50 milestone decoy!
+    const overFindings = byId.get("invoice_overpayment")!.findings as SchemeFinding[];
+    expect(overFindings).toHaveLength(1);
+    expect(overFindings[0]!.personId).toBe("");
+    expect(overFindings[0]!.subject).toMatchObject({ kind: "supplier", id: overSup.supplierId });
+    expect([overFindings[0]!.txId, ...(overFindings[0]!.additionalTxIds ?? [])]).toEqual([
+      "GJ-2025-0099704",
+      "GJ-2025-0099703",
+    ]);
+
+    // P8 deferred_revenue_release: catches defRevCulprit (largest first); 0 FP on month-12 straight-line amort & deposit refund!
+    const defFindings = byId.get("deferred_revenue_release")!.findings;
+    expect(defFindings).toHaveLength(1);
+    expect(defFindings[0]!.personId).toBe(defRevCulprit.personId);
+    expect(defFindings[0]!.txId).toBe("GJ-2025-0099892");
+    expect(defFindings[0]!.additionalTxIds).toEqual(["GJ-2025-0099891"]);
+  } finally {
+    world.oracle.cleanup();
+  }
+});

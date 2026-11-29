@@ -9,6 +9,7 @@
  */
 import type { EvidenceItem } from "@audit-clue/contracts";
 import type { BuildResult } from "./build.ts";
+import { normAccount } from "./facts.ts";
 import { verifyQuote } from "./quote.ts";
 
 export type Draft = {
@@ -142,8 +143,11 @@ const CONCEALMENT: { field: RegExp; text?: RegExp; label: string }[] = [
 ];
 
 const acctRefs = (i: EvidenceItem): string[] =>
-  `${i.extracted_value ?? ""} ${i.compared_to?.value ?? ""}`.match(/\b(?:ACCT-\d+|[A-Z]{2}\d{2}[A-Z0-9]{11,30})\b/g) ??
-  [];
+  (
+    `${i.extracted_value ?? ""} ${i.compared_to?.value ?? ""}`.match(
+      /\b(?:[Aa][Cc][Cc][Tt](?:\s*-\s*|\s+)(?:\d[\s-]*){5,}\d|[A-Z]{2}\d{2}(?:[\s-]*[A-Z0-9]{4}){2,7}(?:[\s-]*[A-Z0-9]{1,4})?)\b/g,
+    ) ?? []
+  ).map(normAccount);
 
 function match(rules: typeof BENEFIT, items: EvidenceItem[]): Finding[] {
   // "also used by <the same person>" is their own account in two records, not a link to someone else.

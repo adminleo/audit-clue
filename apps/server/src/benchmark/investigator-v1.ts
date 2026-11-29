@@ -468,6 +468,7 @@ export function pipelineFamilies(
     dressing: [
       ...(byDetector.get("year_end_reclass") ?? []),
       ...(byDetector.get("year_end_reserve_release") ?? []),
+      ...(byDetector.get("deferred_revenue_release") ?? []),
       ...(byDetector.get("capitalized_opex") ?? []),
       ...(byDetector.get("revenue_cutoff_cn") ?? []),
       ...(byDetector.get("roundtrip_sales_funding") ?? []),
@@ -502,6 +503,7 @@ export function familiesFromLeads(leads: Lead[]): { families: CandidateLead[][];
     dressing: [
       "year_end_reclass",
       "year_end_reserve_release",
+      "deferred_revenue_release",
       "capitalized_opex",
       "revenue_cutoff_cn",
       "year_end_credit",
@@ -621,23 +623,29 @@ export function makeInvestigator(
       /**
        * People/subjects the documents prove: their remaining candidates are skipped unless an unsettled lead also
        * wants the entry. Documents that came back with nothing supporting a lead (refuted or a clean look-alike)
-       * settle that person's leads of the same pattern; their leads for other schemes still get asked.
+       * settle ONLY that specific lead (`lead.leadId`); separate leads for the same person/pattern still get asked.
        */
       const proved = new Set<string>();
       const emptyLeads = new Set<string>();
       const docsSeenForLead = new Map<string, number>();
-      const unavailForLead = new Map<string, number>();
       const who = (l: CandidateLead) => l.personId || l.leadId;
       const dressingWho = new Set(dressing.map(who));
       const askedFor = new Map<string, string[]>();
       const wanters = new Map<string, Set<string>>();
-      for (const l of families.flat())
-        for (const tx of l.candidateTxIds) wanters.set(tx, (wanters.get(tx) ?? new Set()).add(who(l)));
+      const leadsByTx = new Map<string, CandidateLead[]>();
+      for (const l of families.flat()) {
+        for (const tx of l.candidateTxIds) {
+          wanters.set(tx, (wanters.get(tx) ?? new Set()).add(who(l)));
+          const arr = leadsByTx.get(tx);
+          if (arr) arr.push(l);
+          else leadsByTx.set(tx, [l]);
+        }
+      }
       for (const { txId, lead } of plan) {
         if (oracle.unitsUsed() >= budget) break;
         // Stop on a settled lead unless one not yet settled is also a candidate on this entry.
         if (planned && proved.has(who(lead)) && ![...(wanters.get(txId) ?? [])].some((p) => !proved.has(p))) continue;
-        const leadKey = `${who(lead)}|${lead.patternId}`;
+        const leadKey = lead.leadId;
         if (planned && emptyLeads.has(leadKey)) continue;
         if (!lead.personId) askedFor.set(lead.leadId, [...(askedFor.get(lead.leadId) ?? []), txId]);
         proposedTxIds.push(txId);
@@ -661,18 +669,22 @@ export function makeInvestigator(
           refutingItems: single.evidence.filter((e) => e.stance === "refutes").length,
           graphEdges: single.edges.length,
         });
-        if (read.length) docsSeenForLead.set(leadKey, (docsSeenForLead.get(leadKey) ?? 0) + 1);
-        else unavailForLead.set(leadKey, (unavailForLead.get(leadKey) ?? 0) + 1);
-        // Only documents that came back and say nothing settle the lead; no documents is no answer.
+        // Only documents that came back and say nothing settle leads citing this txId; empty unavailable[] is no answer.
         // Two-leg schemes (P12 round-tripping, duplicate/split expense claims, external parent_line_splits) need both legs before cross-document facts link.
-        const isPairLead =
-          lead.patternId === "P12" ||
-          lead.leadId.includes("duplicate_expense_claim") ||
-          lead.leadId.includes("split_expense_claim") ||
-          lead.leadId.includes("parent_line_splits");
-        const minDocsToSettle = isPairLead ? 2 + (unavailForLead.get(leadKey) ?? 0) : 1;
-        if (planned && read.length && singleSupports === 0 && (docsSeenForLead.get(leadKey) ?? 0) >= minDocsToSettle) {
-          emptyLeads.add(leadKey);
+        if (read.length) {
+          for (const citing of leadsByTx.get(txId) ?? [lead]) {
+            const k = citing.leadId;
+            const seen = (docsSeenForLead.get(k) ?? 0) + 1;
+            docsSeenForLead.set(k, seen);
+            const isPairLead =
+              citing.patternId === "P12" ||
+              citing.leadId.includes("duplicate_expense_claim") ||
+              citing.leadId.includes("split_expense_claim") ||
+              citing.leadId.includes("parent_line_splits");
+            if (planned && singleSupports === 0 && seen >= (isPairLead ? 2 : 1)) {
+              emptyLeads.add(k);
+            }
+          }
         }
         if (planned && read.length) {
           const sofar = buildEvidence(docs, { dataset: "practice", directory, entryOwners });

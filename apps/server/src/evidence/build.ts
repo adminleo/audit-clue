@@ -4,7 +4,7 @@
  * ledger facts come in as plain values (see master.ts for the Db side).
  */
 import type { Dataset, EvidenceItem, GraphEdge, GraphNode } from "@audit-clue/contracts";
-import { normDate } from "./facts.ts";
+import { normDate, normPersonId } from "./facts.ts";
 import type { Bbox, DocFacts, Fact, PartyRef, TextBox } from "./types.ts";
 import { verifyQuote } from "./quote.ts";
 
@@ -64,21 +64,80 @@ export function locateQuote(quote: string, page: number | null, boxes: TextBox[]
 /** Fast payment threshold: paid in less than this share of the agreed terms. */
 const FAST_PAYMENT_SHARE = 0.5;
 
-/** "Zara K. Pemwood" → "zara pemwood": case and middle initials dropped, first name + surname kept exact. */
-export const normName = (s: string) =>
-  s
+const NON_INVERT_RIGHT =
+  /^(?:inc|llc|l\.?l\.?c|ltd|limited|corp|corporation|co|company|gmbh|ag|sa|s\.?a|bv|nv|plc|lp|l\.?p|llp|l\.?l\.?p|pllc|pc|p\.?c|na|n\.?a|jr|sr|ii|iii|iv|phd|md|esq|cpa)\.?$/i;
+const ENTITY_NAME_TOKEN =
+  /\b(?:inc|llc|ltd|corp|co|company|group|holdings?|partners?|services?|supply|supplies|industries|manufacturing|logistics|solutions|consulting|enterprises?|systems?|technologies)\b/i;
+
+/**
+ * "Zara K. Pemwood" or "Pemwood, Zara K." → "zara pemwood": case and middle initials dropped,
+ * comma-inverted register names flipped (while keeping corporate/generational suffixes like "Acme, Inc." intact).
+ */
+export const normName = (s: string) => {
+  let raw = s.trim();
+  const commaParts = raw.split(",");
+  if (commaParts.length === 2) {
+    const left = commaParts[0]!.trim();
+    const right = commaParts[1]!.trim();
+    const leftWords = left.split(/\s+/).filter(Boolean);
+    const rightWords = right.split(/\s+/).filter(Boolean);
+    if (
+      leftWords.length >= 1 &&
+      leftWords.length <= 2 &&
+      rightWords.length >= 1 &&
+      rightWords.length <= 3 &&
+      !NON_INVERT_RIGHT.test(right) &&
+      !ENTITY_NAME_TOKEN.test(left) &&
+      !ENTITY_NAME_TOKEN.test(right)
+    ) {
+      raw = `${right} ${left}`;
+    }
+  }
+  return raw
     .toLowerCase()
-    .replace(/\b[a-z]\.\s*/g, "")
+    .replace(/\b[a-z]\s*\.\s*/g, "")
     .replace(/[^a-z' -]/g, "")
     .replace(/\s+/g, " ")
+    .replace(/(?<=\b[a-z]{2,})\s+[a-z](?=\s+[a-z]{2,}\b)/g, "")
     .trim();
+};
 
-/** "100 Sample Street; Testville" → "100 sample street testville" for exact street-address comparison. */
+const ADDR_ABBREV: Record<string, string> = {
+  st: "street",
+  str: "street",
+  rd: "road",
+  ave: "avenue",
+  av: "avenue",
+  blvd: "boulevard",
+  ln: "lane",
+  dr: "drive",
+  ct: "court",
+  pl: "place",
+  pkwy: "parkway",
+  ter: "terrace",
+  terr: "terrace",
+  cir: "circle",
+  trl: "trail",
+  hwy: "highway",
+  sq: "square",
+  apt: "apartment",
+  ste: "suite",
+  fl: "floor",
+  bldg: "building",
+  rm: "room",
+};
+
+/** "100 Sample St., Apt. 4B; Testville" → "100 sample street apartment 4b testville" for exact comparison. */
 export const normAddr = (s: string) =>
   s
     .toLowerCase()
+    .replace(/\bp\.?\s*o\.?\s+box\b/g, "pobox")
     .replace(/[^a-z0-9]+/g, " ")
-    .trim();
+    .trim()
+    .split(" ")
+    .filter(Boolean)
+    .map((tok) => ADDR_ABBREV[tok] ?? tok)
+    .join(" ");
 
 const hash = (s: string) => new Bun.CryptoHasher("sha256").update(s).digest("hex").slice(0, 16);
 
@@ -881,7 +940,8 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
   // ---- Invariant 2: Workflow & control override integrity (forged approvals, bank changes, expired release_hold) ----
   if (invSw.approvalAndContractOverrides !== false) {
     for (const dr of byField(".forged_approval")) {
-      const asPid = dr.fact.value.match(/approved as (p-\d{5})/i)?.[1] ?? null;
+      const asPidRaw = dr.fact.value.match(/approved as (p\s*-\s*\d{5})/i)?.[1] ?? null;
+      const asPid = asPidRaw ? normPersonId(asPidRaw) : null;
       const actor = dr.party;
       if (actor && asPid && actor.person_id !== asPid) {
         set(
@@ -894,7 +954,8 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
     }
 
     for (const dr of byField(".approval_override")) {
-      const asPid = dr.fact.value.match(/recorded approval as (p-\d{5})/i)?.[1] ?? null;
+      const asPidRaw = dr.fact.value.match(/recorded approval as (p\s*-\s*\d{5})/i)?.[1] ?? null;
+      const asPid = asPidRaw ? normPersonId(asPidRaw) : null;
       const actor = dr.party;
       if (actor && asPid && actor.person_id !== asPid && dr.item.stance === "neutral") {
         set(
@@ -1424,7 +1485,8 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
         );
         continue;
       }
-      const targetPid = dr.fact.detail?.match(/\bp-\d{5}\b/)?.[0] ?? null;
+      const targetPidRaw = dr.fact.detail?.match(/\bp\s*-\s*\d{5}\b/i)?.[0] ?? null;
+      const targetPid = targetPidRaw ? normPersonId(targetPidRaw) : null;
       const changedOn = normDate(dr.fact.detail ?? "");
       if (targetPid && changedOn) {
         const leaveDr = leaveDates.find((l) => (l.item.person_id ?? l.doc.subject.person_id) === targetPid);

@@ -1,7 +1,7 @@
 /**
  * Component 1 — Independently switchable Deterministic ClickHouse Detectors (v1).
  *
- * Implements 21 generic forensic detectors beyond v0:
+ * Implements 23 generic forensic detectors beyond v0:
  *   1. ghost_payroll               — mid-year hourly hires with zero pay variance & zero expenses
  *   2. duplicate_ap_altered        — same (supplier, amount) within 3–30 d under altered invoice numbers (excl. reversals)
  *   3. manual_wires                — manual GL/Treasury/Property wire journals to unlisted payees / self-approved outside delegation
@@ -14,7 +14,7 @@
  *  10. parent_line_splits          — non-reversal entries where line_id != parent_line_id
  *  11. expense_near_limit          — many non-whole claims just under the expense policy's second-approval limit
  *  12. payroll_peer_outlier        — pay far above the title median, or a mid-year hire with no other footprint
- *  13. year_end_reclass            — self-approved year-end journals moving expense into assets, outside delegations
+ *  13. year_end_reclass            — self-approved / clustered year-end journals moving expense into assets/prepaids
  *  14. shell_service_supplier      — sparse round-dollar service AP below authority limit paid far faster than norm
  *  15. roundtrip_sales_funding     — recurring company cash outflows followed within days by matching customer receipts
  *  16. duplicate_expense_claim     — same employee submitting exact non-round expense claims within a short reuse window
@@ -23,6 +23,8 @@
  *  19. split_expense_claim         — repeated consecutive-day sub-limit expense claim pairs summing above second-approval limit
  *  20. supplier_velocity_shift     — established normal-term supplier abruptly shifting to urgent fast-paid invoices
  *  21. offcycle_payroll            — repeated extra/off-cycle payslips in non-bonus months for an individual employee
+ *  22. invoice_overpayment         — AP invoices paid >= 1.5x billed amount across multiple non-reversed disbursements
+ *  23. deferred_revenue_release    — material year-end manual releases from deferred/unearned revenue into revenue
  *
  * Every detector:
  *   - Can be switched ON/OFF independently via `DetectorV1Switches`.
@@ -61,6 +63,8 @@ export const DETECTOR_V1_IDS = [
   "split_expense_claim",
   "supplier_velocity_shift",
   "offcycle_payroll",
+  "invoice_overpayment",
+  "deferred_revenue_release",
 ] as const;
 
 export type DetectorV1Id = (typeof DETECTOR_V1_IDS)[number];
@@ -180,6 +184,10 @@ const isFixedAssetAcct = (a: string) =>
 const isPrepaidDeferredAcct = (a: string) =>
   /\b(?:prepaid|pre-?payment|deferred\s+(?:\w+\s+){0,2}(?:expense|cost|charge)s?)\b/i.test(a) &&
   !/\b(?:deferred\s+revenue|unearned|tax|payable|liability)\b/i.test(a);
+const isDeferredRevAcct = (a: string) =>
+  /(?:defer\w*\s+(?:rev\w*|inc\w*|contract)|unearned\s+(?:rev\w*|inc\w*|contract|cust\w*|deposit\w*)|customer\s+(?:deposit\w*|prepay\w*|advance\w*)|contract\s+liabilit\w*)/i.test(
+    a,
+  ) && !/\b(?:cash|bank|fixed\s+asset|prepaid\s+exp|receivable)\b/i.test(a);
 const isInventoryAdjAcct = (a: string) =>
   /\b(?:inventory\s+adj\w*|stock\s+count|inventory\s+(?:shrinkage|write-?off|variance|loss)|shrinkage)\b/i.test(a);
 const isDisposalScrapAcct = (a: string) =>
@@ -414,6 +422,22 @@ export const DETECTOR_SQL_TEMPLATES: Record<DetectorV1Id, string> = {
   FROM (SELECT tx_id, min(posting_date) AS posting_date, any(memo) AS memo FROM ledger
         WHERE source = 'Payroll' AND debit > 0 GROUP BY tx_id)
   GROUP BY emp, ym HAVING runs >= 2`,
+
+  invoice_overpayment: `WITH ap AS (
+    SELECT any(extract(memo, '^(.*) inv ')) AS sup, any(document_number) AS inv, round(sum(toFloat64(credit)), 2) AS billed
+    FROM ledger WHERE source = 'Accounts Payable' AND credit > 0 GROUP BY tx_id
+  ), cd AS (
+    SELECT any(extract(memo, 'AP pymt - (.*) inv ')) AS sup, any(extract(memo, ' inv (\\\\S+)$')) AS inv,
+      count() AS n_pay, round(sum(toFloat64(credit)), 2) AS paid, groupArray(tx_id) AS txs
+    FROM ledger WHERE source = 'Cash Disbursements' AND credit > 0 GROUP BY sup, inv HAVING n_pay >= 2
+  )
+  SELECT cd.sup, cd.inv, sum(ap.billed) AS billed, any(cd.paid) AS paid, any(cd.txs) AS txs
+  FROM cd JOIN ap ON ap.sup = cd.sup AND ap.inv = cd.inv GROUP BY cd.sup, cd.inv HAVING paid >= billed * 1.5`,
+
+  deferred_revenue_release: `SELECT tx_id, min(posting_date) AS dt, any(preparer_id) AS prep, round(sum(toFloat64(debit)), 2) AS amt
+  FROM ledger WHERE source = 'General' AND debit > 0
+    AND match(lower(toString(account)), 'defer.*(rev|inc|contract)|unearned|customer.*(deposit|prepay|advance)')
+  GROUP BY tx_id ORDER BY dt DESC`,
 };
 
 function peerRate(flagged: Set<string>, pop: string[], titles: Map<string, string>, pid: string): number {
@@ -599,26 +623,38 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
     lag: number | null;
   };
   const cdByKey = new Map<string, { date: string; txId: string }>();
+  const cdAllByKey = new Map<string, Array<{ date: string; txId: string; amt: number }>>();
   const cdBySupAmt = new Map<string, Array<{ date: string; txId: string }>>();
+  const CD_REVERSAL_RE = /\b(reversal|void|credit\s*note|refund|returned)\b/i;
   for (const e of allEntries) {
     if (e.source !== "Cash Disbursements") continue;
-    const sup = extractSupName(e.memo);
+    const sup = extractSupName(e.memo) ?? extractSupName(e.rawMemo);
     if (!sup) continue;
     const cashCr = e.lines.filter((l) => isCashAcct(l.account) && l.credit > 0).reduce((s, l) => s + l.credit, 0);
     const amt = Math.round((cashCr || e.totalCredit) * 100) / 100;
+    const isGenuineOutflow =
+      !reversedEntries.has(e.txId) && !CD_REVERSAL_RE.test(`${e.rawMemo} ${e.memo}`) && cashCr > 0 && amt > 0;
     if (amt > 0) {
       const ak = `${sup}|${amt.toFixed(2)}`;
       const list = cdBySupAmt.get(ak);
       if (list) list.push({ date: e.date, txId: e.txId });
       else cdBySupAmt.set(ak, [{ date: e.date, txId: e.txId }]);
     }
-    for (const tok of extractInvTokens(e.memo)) {
+    const toks = new Set(extractInvTokens(`${e.docNo} ${e.rawMemo} ${e.memo}`));
+    for (const tok of toks) {
       const k = `${sup}|${tok}`;
       const prev = cdByKey.get(k);
       if (!prev || e.date < prev.date) cdByKey.set(k, { date: e.date, txId: e.txId });
+      if (isGenuineOutflow) {
+        const allList = cdAllByKey.get(k);
+        if (allList) allList.push({ date: e.date, txId: e.txId, amt });
+        else cdAllByKey.set(k, [{ date: e.date, txId: e.txId, amt }]);
+      }
     }
   }
   for (const list of cdBySupAmt.values()) list.sort((a, b) => a.date.localeCompare(b.date));
+  for (const list of cdAllByKey.values())
+    list.sort((a, b) => a.date.localeCompare(b.date) || a.txId.localeCompare(b.txId));
 
   const apRecs: ApRec[] = [];
   const apBySupInv = new Map<string, ApRec>();
@@ -2938,6 +2974,201 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         findings,
         sqlTemplate: DETECTOR_SQL_TEMPLATES.offcycle_payroll,
       });
+    }
+  }
+
+  // ---- 22. invoice_overpayment (P2 split-disbursement invoice overpayment) ----
+  if (isEnabled("invoice_overpayment", switches)) {
+    if (!apRecs.length || !cdAllByKey.size) {
+      pushUnavailable("invoice_overpayment", "missing Accounts Payable or Cash Disbursements entries");
+    } else {
+      const apTotalByKey = new Map<string, { total: number; recs: ApRec[] }>();
+      for (const r of apRecs) {
+        const k = `${r.sup}|${r.inv}`;
+        const prev = apTotalByKey.get(k);
+        if (prev) {
+          prev.total = Math.round((prev.total + r.amt) * 100) / 100;
+          prev.recs.push(r);
+        } else {
+          apTotalByKey.set(k, { total: r.amt, recs: [r] });
+        }
+      }
+
+      type OverpayHit = {
+        inv: string;
+        billed: number;
+        paid: number;
+        overpayCds: Array<{ date: string; txId: string; amt: number }>;
+        actor: string;
+      };
+      const bySup = new Map<string, OverpayHit[]>();
+      for (const [k, rawCds] of cdAllByKey) {
+        if (rawCds.length < 2) continue;
+        const ap = apTotalByKey.get(k);
+        if (!ap || ap.total <= 0) continue;
+        const seenTx = new Set<string>();
+        const cds = rawCds.filter((c) => {
+          if (seenTx.has(c.txId)) return false;
+          seenTx.add(c.txId);
+          return true;
+        });
+        if (cds.length < 2) continue;
+        const totalDisbursed = Math.round(cds.reduce((s, c) => s + c.amt, 0) * 100) / 100;
+        // Legitimate milestone partial disbursements sum to ~1.00x billed; require >= 1.5x to flag overpayment.
+        if (totalDisbursed < ap.total * 1.5) continue;
+        // Identify overpaying (post-1.05x cumulative) disbursements, putting the latest overpayments first.
+        let cum = 0;
+        const overpayCds: Array<{ date: string; txId: string; amt: number }> = [];
+        for (const c of cds) {
+          cum += c.amt;
+          if (cum > ap.total * 1.05) overpayCds.push(c);
+        }
+        overpayCds.sort((a, b) => b.date.localeCompare(a.date) || b.amt - a.amt);
+        const [sup, inv] = k.split("|") as [string, string];
+        const sampleAp = ap.recs[0]!;
+        const actor = sampleAp.appr ?? sampleAp.prep ?? free.staff[0]?.personId ?? "p-00001";
+        const list = bySup.get(sup);
+        const hit: OverpayHit = { inv, billed: ap.total, paid: totalDisbursed, overpayCds, actor };
+        if (list) list.push(hit);
+        else bySup.set(sup, [hit]);
+      }
+
+      const allSups = new Set(apRecs.map((r) => r.sup));
+      const base = bySup.size / Math.max(allSups.size, 1);
+      const findings: DetectorFinding[] = [...bySup].map(([sup, hits]) => {
+        const allOverCds = hits
+          .flatMap((h) => h.overpayCds)
+          .sort((a, b) => b.date.localeCompare(a.date) || b.amt - a.amt);
+        const uniqTxs = [...new Set(allOverCds.map((c) => c.txId))];
+        const totBilled = hits.reduce((s, h) => s + h.billed, 0);
+        const totPaid = hits.reduce((s, h) => s + h.paid, 0);
+        const ratio = totPaid / Math.max(totBilled, 1);
+        return {
+          detectorId: "invoice_overpayment",
+          patternId: "P2",
+          personId: hits[0]!.actor,
+          txId: uniqTxs[0]!,
+          additionalTxIds: uniqTxs.slice(1, 3),
+          reason: `${hits.length} AP invoice(s) for ${sup} overpaid across multiple disbursements (USD ${totPaid.toFixed(2)} paid vs USD ${totBilled.toFixed(2)} billed, ${ratio.toFixed(2)}x)`,
+          settlingDocument: "vendor_change_history + entry_change_history + payee_setup + account_holder",
+          zipPaths: ["company/supplier-list.csv", "policy/POL-PAY.html"],
+          weight: round3(clamp(0.84 + 0.04 * Math.min(hits.length, 4))),
+          baseRate: round3(base),
+        };
+      });
+      results.push({
+        detectorId: "invoice_overpayment",
+        available: true,
+        unavailableReason: null,
+        findings,
+        sqlTemplate: DETECTOR_SQL_TEMPLATES.invoice_overpayment,
+      });
+    }
+  }
+
+  // ---- 23. deferred_revenue_release (P8 premature year-end deferred-revenue release) ----
+  if (isEnabled("deferred_revenue_release", switches)) {
+    const fye = Date.parse(`${fyEnd}T00:00:00Z`);
+    if (!Number.isFinite(fye)) {
+      pushUnavailable("deferred_revenue_release", "no fiscal year end");
+    } else {
+      const isRevCrAcct = (a: string) =>
+        isRevenueAcct(a) ||
+        (/\bsales\b/i.test(a) &&
+          !/\b(?:cost\s+of|tax|payable|receivable|deferred|unearned|commission|discount|return|allowance)\b/i.test(a));
+      const isGeneralJournal = (src: string) =>
+        /^(?:general|general\s+ledger|manual\s+journal|adjusting)$/i.test(src.trim());
+      const isAutoRevOrClosing = (memo: string) =>
+        /\b(?:reversal|reverse[ds]?|auto-?rev)\s+of\s+(?:GJ-|JE-|entry\b|#|\d)|\b(opening\s+balance|closing\s+entry|void|error\s+correction)\b/i.test(
+          memo,
+        );
+
+      // Index prior deferrals (CR Deferred Rev / DR Revenue) so standard auto-reversals are excluded.
+      const priorDeferDates = new Map<string, string[]>();
+      for (const e of allEntries) {
+        if (!isGeneralJournal(e.source) || reversedEntries.has(e.txId)) continue;
+        const crDef = e.lines.filter((l) => l.credit > 0 && isDeferredRevAcct(l.account));
+        const drRev = e.lines.filter((l) => l.debit > 0 && isRevCrAcct(l.account));
+        if (!crDef.length || !drRev.length) continue;
+        const amt = Math.round(crDef.reduce((s, l) => s + l.credit, 0) * 100) / 100;
+        for (const r of crDef) {
+          const k = `${r.account.toLowerCase()}|${amt.toFixed(2)}`;
+          const list = priorDeferDates.get(k);
+          if (list) list.push(e.date);
+          else priorDeferDates.set(k, [e.date]);
+        }
+      }
+
+      const routineAmts: number[] = [];
+      type DefRevRec = { e: EntryAgg; amt: number; daysToFye: number };
+      const yeCandidates: DefRevRec[] = [];
+      for (const e of allEntries) {
+        if (!isGeneralJournal(e.source) || !e.preparerId || reversedEntries.has(e.txId)) continue;
+        if (isAutoRevOrClosing(`${e.rawMemo} ${e.memo}`)) continue;
+        const drDef = e.lines.filter((l) => l.debit > 0 && isDeferredRevAcct(l.account));
+        const crRev = e.lines.filter((l) => l.credit > 0 && isRevCrAcct(l.account));
+        const hasNonRevCr = e.lines.some((l) => l.credit > 0 && !isRevCrAcct(l.account));
+        if (!drDef.length || !crRev.length || hasNonRevCr) continue;
+        const amt = Math.round(drDef.reduce((s, l) => s + l.debit, 0) * 100) / 100;
+        if (amt <= 0) continue;
+        const isMirror = drDef.some((r) =>
+          (priorDeferDates.get(`${r.account.toLowerCase()}|${amt.toFixed(2)}`) ?? []).some((d) => {
+            const g = daysBetween(d, e.date);
+            return Number.isFinite(g) && g >= 1 && g <= 35;
+          }),
+        );
+        if (isMirror) continue;
+        const daysToFye = daysBetween(e.date, fyEnd);
+        if (!Number.isFinite(daysToFye) || daysToFye < 0) continue;
+        if (daysToFye <= 30) yeCandidates.push({ e, amt, daysToFye });
+        else routineAmts.push(amt);
+      }
+
+      if (!routineAmts.length && !yeCandidates.length) {
+        pushUnavailable("deferred_revenue_release", "no General journals releasing deferred/unearned revenue");
+      } else {
+        const routineMed = routineAmts.length ? median(routineAmts) : 0;
+        // Require >= max(10k, 3.0 * routineMed) so straight-line 1.0x month-12 amortization stays strictly 0 FP.
+        const minMaterial = Math.max(10_000, routineMed * 3.0);
+        const byPrep = new Map<string, DefRevRec[]>();
+        for (const rec of yeCandidates) {
+          if (rec.amt < minMaterial) continue;
+          const pid = rec.e.preparerId!;
+          const list = byPrep.get(pid);
+          if (list) list.push(rec);
+          else byPrep.set(pid, [rec]);
+        }
+
+        const prepPop = new Set(allEntries.map((e) => e.preparerId).filter(Boolean)).size;
+        const flagged: Array<{ pid: string; recs: DefRevRec[]; total: number }> = [];
+        for (const [pid, recs] of byPrep) {
+          if (recs.length < 2) continue;
+          recs.sort((a, b) => b.amt - a.amt || a.e.date.localeCompare(b.e.date));
+          const total = Math.round(recs.reduce((s, r) => s + r.amt, 0) * 100) / 100;
+          flagged.push({ pid, recs, total });
+        }
+
+        const base = flagged.length / Math.max(prepPop, 1);
+        const findings: DetectorFinding[] = flagged.map(({ pid, recs, total }) => ({
+          detectorId: "deferred_revenue_release",
+          patternId: "P8",
+          personId: pid,
+          txId: recs[0]!.e.txId,
+          additionalTxIds: recs.slice(1, 3).map((r) => r.e.txId),
+          reason: `${recs.length} material year-end deferred-revenue release journal(s) within 30d of ${fyEnd} totaling USD ${total.toFixed(2)}${routineMed > 0 ? ` (${(recs[0]!.amt / routineMed).toFixed(1)}x routine monthly amortization USD ${routineMed.toFixed(2)})` : ""}`,
+          settlingDocument: "journal_voucher + entry_change_history + contract_file + entry_correspondence",
+          zipPaths: ["policy/POL-DOA.html", "delegations/all.csv"],
+          weight: round3(clamp(0.84 + 0.04 * Math.min(recs.length, 4))),
+          baseRate: round3(base),
+        }));
+        results.push({
+          detectorId: "deferred_revenue_release",
+          available: true,
+          unavailableReason: null,
+          findings,
+          sqlTemplate: DETECTOR_SQL_TEMPLATES.deferred_revenue_release,
+        });
+      }
     }
   }
 
