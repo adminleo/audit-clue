@@ -331,7 +331,14 @@ export const WbCaseCard = z.object({
 });
 
 /** One criterion a person trips (its short tag) and the red flags behind it (test titles). */
-export type PersonFlag = { criterion: string; tag: string; counts: boolean; titles: string[] };
+export type PersonFlag = {
+  criterion: string;
+  tag: string;
+  counts: boolean;
+  /** Specific fraud-pattern signal: lists the person on the Analyst page without needing a second sign. */
+  standalone?: boolean;
+  titles: string[];
+};
 
 /**
  * Open red flags per person, one per criterion: tests with unexplained lines the auditor has not dismissed, on the
@@ -346,8 +353,12 @@ export function flagsByPerson(tests: readonly WbTest[]): Map<string, PersonFlag[
       if (p.role === "keyed") continue;
       const flags = m.get(p.person_id) ?? [];
       const same = flags.find((f) => f.criterion === c.id);
-      if (!same) flags.push({ criterion: c.id, tag: c.tag, counts: c.counts, titles: [t.title] });
-      else if (!same.titles.includes(t.title)) same.titles.push(t.title);
+      if (!same)
+        flags.push({ criterion: c.id, tag: c.tag, counts: c.counts, standalone: c.standalone, titles: [t.title] });
+      else {
+        if (c.standalone) same.standalone = true;
+        if (!same.titles.includes(t.title)) same.titles.push(t.title);
+      }
       m.set(p.person_id, flags);
     }
   }
@@ -358,13 +369,19 @@ export function flagsByPerson(tests: readonly WbTest[]): Map<string, PersonFlag[
 export const countedFlags = (flags: readonly PersonFlag[] | undefined): number =>
   (flags ?? []).filter((f) => f.counts).length;
 
+/** Whether any open flag is a specific fraud-pattern hit that lists on its own without a second sign. */
+export const hasStandaloneFlag = (flags: readonly PersonFlag[] | undefined): boolean =>
+  (flags ?? []).some((f) => f.counts && f.standalone === true);
+
 /**
- * A person counts as detected when the evidence points at them, not just one rule: two or more independent red
- * flags, proof from documents, or the auditor's own call (supported, or concluded as fraud).
+ * A person counts as detected when free data shows a specific fraud pattern or two or more independent red flags,
+ * when documents prove the case, or by the auditor's own call (supported, or concluded as fraud).
  */
-export function isDetected(c: WbCaseCard, flagCount: number): boolean {
+export function isDetected(c: WbCaseCard, flags: number | readonly PersonFlag[] | undefined): boolean {
   if (c.state === "cleared" || (c.state === "concluded" && c.conclusion !== "fraud")) return false;
-  return flagCount >= 2 || c.strength === "proven" || c.state === "supported" || c.state === "concluded";
+  const flagCount = typeof flags === "number" ? flags : countedFlags(flags);
+  const standalone = typeof flags === "number" ? false : hasStandaloneFlag(flags);
+  return flagCount >= 2 || standalone || c.strength === "proven" || c.state === "supported" || c.state === "concluded";
 }
 
 const STATE_ORDER: Record<WbCaseCard["state"], number> = {
@@ -380,12 +397,24 @@ export function orderedCases(cards: readonly WbCaseCard[]): WbCaseCard[] {
   return [...cards].sort((a, b) => STATE_ORDER[a.state] - STATE_ORDER[b.state] || Number(b.amount) - Number(a.amount));
 }
 
-/** The Detected page in its order: most independent warning signs first, then money at stake. */
+/**
+ * The Detected page in its order: most independent warning signs first, then documentary proof / auditor decision,
+ * then specific fraud-pattern hits ahead of bare single flags, then money at stake.
+ */
 export function detectedCases(cards: readonly WbCaseCard[], flags: Map<string, PersonFlag[]>): WbCaseCard[] {
-  const count = (c: WbCaseCard) => countedFlags(flags.get(c.person_id));
+  const list = (c: WbCaseCard) => flags.get(c.person_id);
+  const count = (c: WbCaseCard) => countedFlags(list(c));
+  const standalone = (c: WbCaseCard) => Number(hasStandaloneFlag(list(c)));
   return orderedCases(cards)
-    .filter((c) => isDetected(c, count(c)))
-    .sort((a, b) => count(b) - count(a) || Number(b.amount) - Number(a.amount));
+    .filter((c) => isDetected(c, list(c)))
+    .sort(
+      (a, b) =>
+        count(b) - count(a) ||
+        Number(b.strength === "proven") - Number(a.strength === "proven") ||
+        STATE_ORDER[a.state] - STATE_ORDER[b.state] ||
+        standalone(b) - standalone(a) ||
+        Number(b.amount) - Number(a.amount),
+    );
 }
 
 export const WbQuestion = z.object({

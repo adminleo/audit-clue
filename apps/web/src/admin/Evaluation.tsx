@@ -26,7 +26,7 @@ const pct = (x: number | null) => (x === null ? "—" : `${Math.round(x * 100)} 
 
 const STATUS: Record<EvalStatus, (c: EvalCulprit) => string> = {
   detected: (c) => `#${c.rank} on the Analyst page`,
-  single_flag: () => "A case with one warning sign: not on the Analyst page",
+  single_flag: () => "Single control exception: kept secondary on the Analyst page",
   cleared: () => "A case the auditor cleared",
   scheme_found: () => "Their scheme is on the request plan; no document names them yet",
   keyed_only: () => "Only keyed flagged entries: never a case",
@@ -106,8 +106,8 @@ function DetectedStrip({ e }: { e: EvaluationData }) {
         )}
         {e.detected.length > top && <span>The line marks the first {n(top)} rows, one per culprit.</span>}
         <span>
-          {n(e.other_cases)} more {e.other_cases === 1 ? "case sits" : "cases sit"} below the page (one warning sign or
-          cleared).
+          {n(e.other_cases)} more {e.other_cases === 1 ? "case sits" : "cases sit"} below the page (single control
+          exception or cleared).
         </span>
       </figcaption>
     </figure>
@@ -117,10 +117,12 @@ function DetectedStrip({ e }: { e: EvaluationData }) {
 /** Where the current code puts them from free data alone: the same on every machine. */
 function FreeDataCell({ r }: { r?: EvalFreeRank }) {
   if (!r) return <span className="text-[13px] text-faint">—</span>;
+  const listed = r.listed ?? r.signs >= 2;
   if (r.rank !== null)
     return (
-      <span className={`flex items-center gap-2 ${r.signs >= 2 ? "text-ink" : "text-open"}`}>
-        {r.signs >= 2 && <Tick />}#{r.rank} · {n(r.signs)} warning {r.signs === 1 ? "sign: not listed" : "signs"}
+      <span className={`flex items-center gap-2 ${listed ? "text-ink" : "text-open"}`}>
+        {listed && <Tick />}#{r.rank} · {n(r.signs)} warning{" "}
+        {r.signs === 1 ? (listed ? "sign" : "sign: not listed") : "signs"}
       </span>
     );
   if (r.scheme) return <span className="text-open">Scheme found ({r.scheme}); who acted needs a document</span>;
@@ -217,14 +219,17 @@ export function FreeDataScores({ f, total }: { f: EvalFreeData; total: number })
       </h2>
       <p className="mt-1 max-w-[70ch] text-sm text-muted">
         From free data alone, against the {n(total)} {total === 1 ? "person" : "people"} the checker confirmed. No
-        received document and no auditor decision counts, so every machine shows the same figures. Listed means two or
-        more independent warning signs, the Analyst page's rule before any document.
+        received document and no auditor decision counts, so every machine shows the same figures. Listed means a
+        specific fraud pattern or two or more independent warning signs, the Analyst page's rule before any document.
       </p>
       <ScoreTable
         label="Current code on free data"
         total={total}
         stages={[
-          { stage: "Listed: two or more warning signs", counts: { matched: f.listed_culprits, reported: f.listed } },
+          {
+            stage: "Listed: pattern match or 2+ warning signs",
+            counts: { matched: f.listed_culprits, reported: f.listed },
+          },
           { stage: "Flagged: one warning sign or more", counts: { matched: f.flagged_culprits, reported: f.flagged } },
         ]}
       />

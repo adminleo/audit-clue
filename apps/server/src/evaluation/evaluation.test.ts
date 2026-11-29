@@ -275,11 +275,33 @@ test("the free-data ranking ignores auditor dismissals and documents, and ranks 
       { name: "Fay Rossi", person_id: "p-6", what: "Paid Vexwood Ltd invoices twice." },
     ],
   );
-  expect(f.culprits.map((c) => [c.name, c.rank, c.signs, c.scheme])).toEqual([
+  expect(f.culprits.map((c) => [c.name, c.rank, c.signs, c.listed, c.scheme])).toEqual([
     // Level with the innocent p-2: placed second, not first.
-    ["Ada Fenwick", 2, 2, null],
-    ["Dee Okafor", 3, 1, null],
-    ["Fay Rossi", null, 0, "Vexwood Ltd"],
+    ["Ada Fenwick", 2, 2, true, null],
+    ["Dee Okafor", 3, 1, false, null],
+    ["Fay Rossi", null, 0, false, "Vexwood Ltd"],
   ]);
   expect(f).toMatchObject({ flagged: 3, flagged_culprits: 2, listed: 2, listed_culprits: 1, top_hits: 2 });
+});
+
+test("freeDataRanking lists single specific fraud-pattern hits ahead of single broad control exceptions", () => {
+  const tests = [
+    flagTest("expense_near_limit", ["p-1"], { title: "Claims under limit" }),
+    flagTest("over_limit", ["p-2", "p-4"], { title: "Over own limit" }),
+    flagTest("self_approval", ["p-4"], { title: "Self-approved" }),
+  ];
+  const f = freeDataRanking(
+    tests,
+    [],
+    [
+      { name: "Ada Fenwick", person_id: "p-1", what: null },
+      { name: "Bo Lindqvist", person_id: "p-2", what: null },
+    ],
+  );
+  // p-4 has 2 broad signs (#1), p-1 has 1 specific pattern hit (#2, listed!), p-2 has 1 broad sign (#3, not listed).
+  expect(f.culprits.map((c) => [c.name, c.rank, c.signs, c.listed])).toEqual([
+    ["Ada Fenwick", 2, 1, true],
+    ["Bo Lindqvist", 3, 1, false],
+  ]);
+  expect(f).toMatchObject({ flagged: 3, flagged_culprits: 2, listed: 2, listed_culprits: 1, top_hits: 1 });
 });

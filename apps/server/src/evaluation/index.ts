@@ -19,6 +19,7 @@ import {
   type EvalStatus,
   type Evaluation,
   flagsByPerson,
+  hasStandaloneFlag,
   type Lead,
   type WbCaseCard,
   type WbTest,
@@ -274,12 +275,21 @@ export function freeDataRanking(
   const people = [...flags].map(([id, f]) => ({
     id,
     signs: countedFlags(f),
+    standalone: hasStandaloneFlag(f),
     all: f.length,
     tags: f.map((x) => x.tag),
   }));
   const flagged = people.filter((p) => p.signs > 0);
+  const isListed = (p: (typeof people)[number]) => p.signs >= 2 || p.standalone;
   const placeOf = (p: (typeof people)[number]) =>
-    p.signs > 0 ? flagged.filter((o) => o.signs > p.signs || (o.signs === p.signs && o.all >= p.all)).length : null;
+    p.signs > 0
+      ? flagged.filter(
+          (o) =>
+            o.signs > p.signs ||
+            (o.signs === p.signs && Number(o.standalone) > Number(p.standalone)) ||
+            (o.signs === p.signs && o.standalone === p.standalone && o.all >= p.all),
+        ).length
+      : null;
   const byId = new Map(people.map((p) => [p.id, p]));
   const ids = new Set(culprits.flatMap((c) => (c.person_id ? [c.person_id] : [])));
   // Scheme leads come from free data; a document may have named someone on them since, which is ignored here.
@@ -292,11 +302,12 @@ export function freeDataRanking(
       person_id: c.person_id,
       rank: p ? placeOf(p) : null,
       signs: p?.signs ?? 0,
+      listed: p ? isListed(p) : false,
       flags: p?.tags ?? [],
       scheme: (what && schemes.find((s) => what.includes(s.toLowerCase()))) || null,
     };
   });
-  const listed = flagged.filter((p) => p.signs >= 2);
+  const listed = flagged.filter(isListed);
   return {
     flagged: flagged.length,
     flagged_culprits: flagged.filter((p) => ids.has(p.id)).length,

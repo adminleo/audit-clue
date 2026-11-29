@@ -548,3 +548,39 @@ test("Round 11 delegationCovers enforces domain scope and amount ceiling while r
   });
   expect(inScopeVerdict.checks.find((c) => c.id === "concealment")?.ok).toBe(false);
 });
+
+test("falsified off-registry payee setup + forged approval proves wire diversion, while payee setup mismatch alone stays strong", () => {
+  const setupItem = item(
+    "d-setup",
+    "payee_setup.entered_by",
+    "p-00010",
+    "supports",
+    "entered payee setup with address contradicting registered address (p-00010 Ada Q. Testwell)",
+  );
+  const forgedItem = item(
+    "d-ch",
+    "change_history.forged_approval",
+    "approved as p-00020",
+    "supports",
+    "p-00010 Ada Q. Testwell entered approval under p-00020 without authorization",
+  );
+
+  // Paired across two independent documents: proven!
+  const proven = checkProof(
+    draft(["d-setup", "d-ch"]),
+    built(setupItem, forgedItem),
+    ctx(["d-setup", "d-ch"], { "GJ-2025-0000500": "2025-02-03" }),
+  );
+  expect(proven.verdict).toBe("proven");
+  expect(isProvenByEvidence(P, [setupItem, forgedItem])).toBe(true);
+
+  // Without concealment (innocent clerk keying a branch address): NOT proven!
+  const clerkOnly = checkProof(
+    draft(["d-setup"]),
+    built(setupItem),
+    ctx(["d-setup"], { "GJ-2025-0000500": "2025-02-03" }),
+  );
+  expect(clerkOnly.verdict).toBe("strong");
+  expect(clerkOnly.checks.find((c) => c.id === "concealment")?.ok).toBe(false);
+  expect(isProvenByEvidence(P, [setupItem])).toBe(false);
+});
