@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { parseHtml } from "../evidence/parse/html.ts";
 import { parsePdf } from "../evidence/parse/pdf.ts";
+import { delegationCovers } from "../evidence/proof.ts";
 
 export type Delegation = { valid_from: string; valid_to: string; scope: string; approval_limit?: string };
 export type EntryControl = { day: string; source: string; memo: string; amt: number };
@@ -66,18 +67,23 @@ export async function readControls(recordsDir: string) {
   return { expense: new Set(expensePolicies.map((p) => p.amount)).size === 1 ? expensePolicies[0]! : null, closes };
 }
 
-/** Check the granted action as well as the dates. Unknown scopes require auditor review. */
+/** Check the granted action, amount ceiling, and dates. Unknown scopes require auditor review. */
 export function coversEntry(d: Delegation, entry: EntryControl): boolean {
-  if (!d.scope || entry.day < d.valid_from || entry.day > d.valid_to) return false;
-  const scope = d.scope.toLowerCase().trim();
-  const cap = d.approval_limit || scope.match(/\b(?:up to|limit(?: of)?)\s+(?:[a-z]{3}\s+|[$€£])?([\d,.]+)/)?.[1];
-  if (cap && !/unlimited/i.test(cap) && !(entry.amt <= Number(cap.replaceAll(",", "")))) return false;
-  const action = scope.replace(/\s+(?:up to|limit(?: of)?)\s+.*$/, "");
-  if (/^(all|all transactions|unrestricted)$/.test(action)) return true;
-  const journal = /^(general|general journal|manual journal)$/i.test(entry.source);
-  if (action === "standing journal approval" || action === "journal approval") return journal;
-  if (/^period[- ]end close$/.test(action)) {
-    return journal && /\b(close|accrual|reclass|reversal|amorti[sz]ation|depreciation)\b/i.test(entry.memo);
+  if (!d.scope) return false;
+  if (
+    !delegationCovers(
+      { validFrom: d.valid_from, validTo: d.valid_to, scope: d.scope, approvalLimit: d.approval_limit },
+      entry.day,
+      entry.source,
+      entry.amt,
+    )
+  ) {
+    return false;
   }
-  return action === entry.source.toLowerCase() || action === entry.source.toLowerCase() + " approval";
+  const scope = d.scope.toLowerCase().trim();
+  const action = scope.replace(/\s+(?:up to|max(?:imum)?|limit(?: of)?|capped at|under|below|<=|≤)\s+.*$/, "").trim();
+  if (/^period[- ]end close$/.test(action)) {
+    return /\b(close|accrual|reclass|reversal|amorti[sz]ation|depreciation)\b/i.test(entry.memo);
+  }
+  return true;
 }

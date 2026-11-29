@@ -5,7 +5,7 @@
 import { expect, test } from "bun:test";
 import { EvidenceItem } from "@audit-clue/contracts";
 import type { BuildResult } from "./build.ts";
-import { checkProof, isProvenByEvidence, type ProofContext, quotesIn } from "./proof.ts";
+import { checkProof, delegationCovers, isProvenByEvidence, type ProofContext, quotesIn } from "./proof.ts";
 
 const P = "p-00010";
 let n = 0;
@@ -516,4 +516,35 @@ test("OCR-spaced and hyphenated ACCT values corroborate across two independent d
     ).verdict,
   ).toBe("proven");
   expect(isProvenByEvidence("p-00010", ocrItems)).toBe(true);
+});
+
+test("Round 11 delegationCovers enforces domain scope and amount ceiling while respecting inclusive boundary dates", () => {
+  const narrow = { validFrom: "2025-12-01", validTo: "2025-12-31", scope: "Expense Claims up to USD 1,500" };
+  expect(delegationCovers(narrow, "2025-12-15", "Expense Claims", 1_500)).toBe(true);
+  expect(delegationCovers(narrow, "2025-12-15", "Expense Claims", 1_500.01)).toBe(false);
+  expect(delegationCovers(narrow, "2025-12-15", "General", 1_000)).toBe(false);
+  expect(delegationCovers(narrow, "2025-12-28", "General", 46_800)).toBe(false);
+
+  // Counter-decoy: in-scope General delegation on exact inclusive boundary dates validFrom and validTo.
+  const validGen = { validFrom: "2025-12-20", validTo: "2025-12-31", scope: "General journals up to EUR 50,000" };
+  expect(delegationCovers(validGen, "2025-12-20", "General", 46_800)).toBe(true);
+  expect(delegationCovers(validGen, "2025-12-31", "General", 50_000)).toBe(true);
+  expect(delegationCovers(validGen, "2025-12-19", "General", 10_000)).toBe(false);
+  expect(delegationCovers(validGen, "2025-12-31", "General", 50_001)).toBe(false);
+
+  // checkProof: out-of-scope narrow delegation does NOT excuse self-approved General reclass, whereas valid boundary delegation does.
+  const selfItem = item("d-ch-self", "change_history.self_approval", "p-00010 approved own entry", "supports");
+  const outOfScopeVerdict = checkProof(draft(["d-ch-self"]), built(selfItem), {
+    ...ctx(["d-ch-self"], { "GJ-2025-0000500": "2025-12-28" }),
+    entryMeta: new Map([["GJ-2025-0000500", { source: "General", amount: 46_800 }]]),
+    delegations: new Map([["p-00010", [narrow]]]),
+  });
+  expect(outOfScopeVerdict.checks.find((c) => c.id === "concealment")?.ok).toBe(true);
+
+  const inScopeVerdict = checkProof(draft(["d-ch-self"]), built(selfItem), {
+    ...ctx(["d-ch-self"], { "GJ-2025-0000500": "2025-12-20" }),
+    entryMeta: new Map([["GJ-2025-0000500", { source: "General", amount: 46_800 }]]),
+    delegations: new Map([["p-00010", [validGen]]]),
+  });
+  expect(inScopeVerdict.checks.find((c) => c.id === "concealment")?.ok).toBe(false);
 });

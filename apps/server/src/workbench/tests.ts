@@ -154,7 +154,7 @@ const paySpike: TestDef = {
 
 // ---- approvals: own entries, and above the role's limit ---------------------------------------
 
-const SELF_SQL = `SELECT tx_id AS tx, toString(min(posting_date)) AS day, any(preparer_id) AS p, toUInt32(count()) AS lines,
+const SELF_SQL = `SELECT tx_id AS tx, toString(min(posting_date)) AS day, toString(any(source)) AS src, any(preparer_id) AS p, toUInt32(count()) AS lines,
   sum(toFloat64(ifNull(debit, 0))) AS amt, any(memo) AS memo
 FROM ledger WHERE preparer_id IS NOT NULL AND preparer_id = approver_id GROUP BY tx_id`;
 
@@ -163,9 +163,15 @@ const selfApproval: TestDef = {
   rule_id: "doa-journals",
   title: "Entries approved by the person who prepared them",
   async run(f) {
-    const rows = await f.db.rows<{ tx: string; day: string; p: string; lines: number; amt: number; memo: string }>(
-      SELF_SQL,
-    );
+    const rows = await f.db.rows<{
+      tx: string;
+      day: string;
+      src: string;
+      p: string;
+      lines: number;
+      amt: number;
+      memo: string;
+    }>(SELF_SQL);
     return run(
       {
         test_id: this.test_id,
@@ -173,11 +179,11 @@ const selfApproval: TestDef = {
         title: this.title,
         population: await count(f, "approver_id IS NOT NULL"),
         unit: "approved lines",
-        rule: "Preparer and approver are the same person; a written delegation covering that day explains it.",
+        rule: "Preparer and approver are the same person; a written delegation covering that day, scope, and amount explains it.",
         query: SELF_SQL,
       },
       rows.map((r) => {
-        const d = delegationOn(f, r.p, r.day);
+        const d = delegationOn(f, r.p, r.day, r.src, r.amt);
         return {
           key: r.tx,
           tx_ids: [r.tx],
@@ -218,7 +224,7 @@ const overLimit: TestDef = {
       const title = f.people.get(r.a)?.title;
       const limit = title === undefined ? undefined : f.limits.get(title);
       if (limit === undefined || r.amt <= limit) continue;
-      const d = delegationOn(f, r.a, r.day);
+      const d = delegationOn(f, r.a, r.day, r.source, r.amt);
       hits.push({
         key: r.tx,
         tx_ids: [r.tx],
@@ -379,7 +385,7 @@ const journalPayments: TestDef = {
     const pays = rows.flatMap((r) => {
       const payee = payeeOf(r.memo);
       if (!payee || suppliers.some((s) => r.memo.toLowerCase().includes(s))) return [];
-      const alone = !!r.p && r.p === r.a && !delegationOn(f, r.p, r.day);
+      const alone = !!r.p && r.p === r.a && !delegationOn(f, r.p, r.day, r.src, r.amt);
       const isTax = TAX_PAYEE.test(payee) || r.dr_accts.some((a) => /\bproperty\s+tax\b/i.test(a));
       const isTreasuryDebt =
         r.src === "Treasury" &&

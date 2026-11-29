@@ -19,6 +19,82 @@ export type Draft = {
   reasoning: string;
 };
 
+export type DelegationWindow =
+  | readonly [string, string]
+  | readonly [string, string, string]
+  | { validFrom: string; validTo: string; scope?: string | null; approvalLimit?: string | number | null };
+
+const DELEGATION_CAP_RE =
+  /(?:\b(?:up\s+to|max(?:imum)?|limit(?:\s+of)?|capped\s+at|under|below|not\s+to\s+exceed|nte)\b|<=|≤)\s*(?:(?:USD|EUR|GBP|CHF|CAD|AUD|JPY|SEK|NOK|DKK)\s*|[$€£]\s*)?([\d,]+(?:\.\d+)?)/i;
+
+const BROAD_DELEGATION_SCOPE_RE =
+  /^(?:all(?:\s+(?:transactions?|entries?|approvals?|domains?|sources?))?|unrestricted|full(?:\s+(?:authority|delegation|approvals?))?|general\s+approvals?|acting\s+\w+(?:\s+\w+)?|cover(?:age)?|delegation(?:\s+of\s+authority)?|company[- ]wide|own\s+function)$/i;
+
+const DELEGATION_DOMAINS: Array<{ scope: RegExp; source: RegExp }> = [
+  { scope: /\b(expense|travel|reimbursement|claims?|t&e)\b/i, source: /expense|travel|claim/i },
+  {
+    scope: /\b(purchase|po\b|procurement|payables?|ap\b|supplier|vendor|invoices?|disbursements?|payment\s+runs?)\b/i,
+    source: /payable|purchase|procure|disburse/i,
+  },
+  {
+    scope:
+      /\b(general(?:\s+ledger|\s+journal)?|journals?|gl\b|manual\s+journals?|adjusting|reclass\w*|accruals?|period[- ]end|month[- ]end|year[- ]end|close)\b/i,
+    source: /^general|journal/i,
+  },
+  { scope: /\b(payroll|salar\w*|wages?|hr|compensation)\b/i, source: /payroll/i },
+  {
+    scope: /\b(sales|revenue|receivables?|ar\b|billing|customers?|credit\s+notes?|cash\s+receipts?)\b/i,
+    source: /sales|receivable|receipt|billing/i,
+  },
+  { scope: /\b(treasury|cash\s+management|financing)\b/i, source: /treasury/i },
+  { scope: /\b(wires?|bank\s+transfers?)\b/i, source: /treasury|general|property/i },
+  { scope: /\b(property|lease|rent|facilities|real\s+estate)\b/i, source: /property/i },
+  { scope: /\b(inventory|stock|warehouse|goods\s+receipt|stores)\b/i, source: /inventory/i },
+];
+
+/**
+ * Checks whether a delegation covers an entry on `day` (inclusive of both boundary dates), respecting
+ * any domain restriction and currency-agnostic amount ceiling stated in `scope` or `approvalLimit`.
+ */
+export function delegationCovers(d: DelegationWindow, day: string, source?: string, amount?: number): boolean {
+  const from = "validFrom" in d ? d.validFrom : d[0];
+  const to = "validFrom" in d ? d.validTo : d[1];
+  const rawScope = ("validFrom" in d ? (d.scope ?? "") : (d[2] ?? "")).trim();
+  const rawLimit = "validFrom" in d ? (d.approvalLimit ?? null) : null;
+
+  if (!day || !from || !to || day < from || day > to) return false;
+
+  // Amount ceiling check (currency-agnostic, inclusive: amount <= cap).
+  if (amount !== undefined && Number.isFinite(amount)) {
+    let cap: number | null = null;
+    if (typeof rawLimit === "number" && Number.isFinite(rawLimit) && rawLimit > 0) {
+      cap = rawLimit;
+    } else if (typeof rawLimit === "string" && rawLimit.trim() && !/unlimited/i.test(rawLimit)) {
+      const n = Number(rawLimit.replaceAll(",", "").replace(/[^\d.]/g, ""));
+      if (Number.isFinite(n) && n > 0) cap = n;
+    }
+    const scopeCapMatch = !/unlimited/i.test(rawScope) ? rawScope.match(DELEGATION_CAP_RE) : null;
+    if (scopeCapMatch) {
+      const n = Number(scopeCapMatch[1]!.replaceAll(",", ""));
+      if (Number.isFinite(n) && n > 0) cap = cap === null ? n : Math.min(cap, n);
+    }
+    if (cap !== null && amount > cap + 1e-6) return false;
+  }
+
+  // Domain check when entry source is supplied and the scope names specific ledger domain(s).
+  if (source && rawScope) {
+    const domainText = rawScope.replace(DELEGATION_CAP_RE, "").trim();
+    if (domainText && !BROAD_DELEGATION_SCOPE_RE.test(domainText)) {
+      const matchedDomains = DELEGATION_DOMAINS.filter((dom) => dom.scope.test(domainText));
+      if (matchedDomains.length > 0) {
+        if (!matchedDomains.some((dom) => dom.source.test(source))) return false;
+      }
+    }
+  }
+
+  return true;
+}
+
 export type ProofContext = {
   /** Document IDs our team received (only those can be cited, API rule). */
   received: Set<string>;
@@ -26,8 +102,10 @@ export type ProofContext = {
   docText: Map<string, string>;
   /** Posting date per ledger entry; an entry missing here does not exist. */
   entryDate: Map<string, string>;
-  /** Delegation windows [from, to] (ISO dates) per person (delegations/all.csv). */
-  delegations: Map<string, [string, string][]>;
+  /** Optional entry source & amount metadata for scope- and ceiling-aware delegation checks. */
+  entryMeta?: Map<string, { source?: string; amount?: number }>;
+  /** Delegation windows per person (delegations/all.csv). */
+  delegations: Map<string, DelegationWindow[]>;
 };
 
 /** `document_ids`: the cited documents the check rests on, so each check can open its document. */
@@ -137,7 +215,7 @@ const CONCEALMENT: { field: RegExp; text?: RegExp; label: string }[] = [
     text: /^(?:employee |household member|owns or controls undisclosed counterparty)/i,
     label: "undeclared interest in the counterparty (direct or via household member)",
   },
-  { field: /\.accepted_by$/, label: "accepted their own order" },
+  { field: /\.accepted_by$/, label: "accepted own order or unlogged goods receipt" },
   { field: /\.onboarded_by$/, label: "onboarded their own company" },
   { field: /\.self_handling$/, label: "says they handled it themselves" },
 ];
@@ -298,7 +376,8 @@ export function checkProof(draft: Draft, built: BuildResult, ctx: ProofContext):
   );
   const uncovered = draft.transaction_ids.filter((t) => {
     const day = ctx.entryDate.get(t);
-    return !!day && !windows.some(([f, to]) => f <= day && day <= to);
+    const meta = ctx.entryMeta?.get(t);
+    return !!day && !windows.some((w) => delegationCovers(w, day, meta?.source, meta?.amount));
   });
   if (self.length && uncovered.length)
     conceal.push({
