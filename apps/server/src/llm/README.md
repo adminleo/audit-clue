@@ -22,6 +22,7 @@ curl -b cookies.txt -X POST localhost:8787/api/llm/ask -d '{"question":"Who appr
 - Policy-to-SQL (`policy_sql.ts`): opt-in in `detectors/run.ts` (`policySql: "live" | "fixture"` or `AUDIT_CLUE_POLICY_SQL=1`); every SQL proposal passes read-only, attribution and ≤10% peer-prevalence gates before becoming a `policy_sql` lead.
 - Every call → chDB `llm_calls` (`purpose: "reasoning"`, tokens, latency, ok/error). Never prompts, never the key (scrubbed from error text too).
 - Env: `GEMINI_API_KEY`, `GEMINI_MODEL_REASON` (default `gemini-flash-latest`, an alias that follows Google's current Flash), `GEMINI_TIMEOUT_MS` (default 30000). Plain `fetch` on `generativelanguage.googleapis.com/v1beta`, no SDK dependency.
+- Open-weights model instead (Ollama, LM Studio, llama.cpp, vLLM): `LLM_PROVIDER=openai-compatible`, `LLM_BASE_URL` (e.g. `http://127.0.0.1:11434/v1`), `LLM_MODEL`, optional `LLM_API_KEY`, `LLM_TIMEOUT_MS` (default 120000). Same requests over `/chat/completions` with tools and a JSON schema; the model needs tool calling for Ask.
 
 ## Second opinion (`second_opinion.ts`, served at `/api/wb/cases/:case_id/second-opinion`)
 

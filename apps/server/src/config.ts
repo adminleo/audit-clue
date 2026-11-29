@@ -4,6 +4,11 @@ import { Dataset } from "@audit-clue/contracts";
 
 export const ROOT = resolve(import.meta.dir, "../../..");
 
+/** Where data/, cache/, state/ and logs/ live: the repo root, or AUDIT_CLUE_HOME (the desktop app's own folder). */
+export function homeDir(env: Record<string, string | undefined> = Bun.env): string {
+  return env.AUDIT_CLUE_HOME ? resolve(env.AUDIT_CLUE_HOME) : ROOT;
+}
+
 export type Config = {
   dataset: Dataset;
   /** A `local-<name>` dataset: files come from `data/<dataset>/`, nothing is sent to the Audit Clue API. */
@@ -21,7 +26,11 @@ export type Config = {
   clickhouse: { url: string; user: string; password: string } | null;
 };
 
-export function loadConfig(dataset?: string, env: Record<string, string | undefined> = Bun.env, root = ROOT): Config {
+export function loadConfig(
+  dataset?: string,
+  env: Record<string, string | undefined> = Bun.env,
+  root = homeDir(env),
+): Config {
   const ds = Dataset.parse(dataset ?? env.AUDIT_CLUE_DATASET ?? "practice");
   return {
     dataset: ds,

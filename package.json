@@ -23,7 +23,8 @@
     "eval:llm": "bun --env-file=.env apps/server/src/eval/llm-cli.ts",
     "replay:build": "bun apps/server/src/evidence/replay-dataset.ts",
     "replay:seed": "bun apps/server/src/evidence/replay-dataset.ts --into-cache",
-    "preview:watch": "bun --no-env-file deploy/local-preview/start.ts"
+    "preview:watch": "bun --no-env-file deploy/local-preview/start.ts",
+    "desktop:build": "bun --no-env-file desktop/scripts/build.ts"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",

@@ -11,7 +11,7 @@ import { nextRequest, settledTargetsFromStore } from "../planner/index.ts";
 import type { Store } from "../store.ts";
 import { ask, AskBody, explainNextStep } from "./guide.ts";
 import { chdbLog, type LlmLog, loggedModel } from "./log.ts";
-import { geminiModel, type LlmConfig, LlmError, loadLlmConfig, type Model } from "./model.ts";
+import { llmModel, type LlmConfig, LlmError, loadLlmConfig, type Model } from "./model.ts";
 import { buildTools, type ToolDeps } from "./tools.ts";
 
 export type LlmCtx = {
@@ -80,13 +80,13 @@ const fail = (status: number, error: string) => Response.json({ error }, { statu
 
 export function llmRoutes(resolve: (req: Request) => Promise<LlmCtx>, opts: LlmRouteOptions = {}) {
   const llm = opts.llm ?? loadLlmConfig();
-  const enabled = Boolean(opts.model ?? llm.apiKey);
-  const base = enabled ? (opts.model ?? geminiModel(llm)) : null;
+  const enabled = Boolean(opts.model) || llm.enabled;
+  const base = enabled ? (opts.model ?? llmModel(llm)) : null;
   const logFor = opts.log ?? ((ctx: LlmCtx) => chdbLog(ctx.db));
 
   /** Runs `fn` with a logged model; maps model failures to a clear 502. */
   async function withModel(req: Request, leadId: string | null, fn: (model: Model, ctx: LlmCtx) => Promise<unknown>) {
-    if (!base) return fail(503, "Gemini is not configured (GEMINI_API_KEY is empty)");
+    if (!base) return fail(503, "No AI model is configured (GEMINI_API_KEY, or LLM_PROVIDER=openai-compatible)");
     const ctx = await resolve(req);
     const model = loggedModel(
       base,

@@ -8,6 +8,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { Link, NavLink, useLocation } from "react-router";
 import { ConfigResponse } from "@audit-clue/contracts";
 import { useApi } from "../api.ts";
+import { useDesktop } from "../desktop.ts";
 import { MOVE, popIn, TabIndicator } from "../motion.tsx";
 import { useSession } from "../session.tsx";
 import { Avatar } from "./Avatar.tsx";
@@ -17,6 +18,8 @@ import { PreviewRevision } from "./PreviewRevision.tsx";
 /** The profile button: who you are, your account, and log out. */
 function UserMenu() {
   const { user, logout } = useSession();
+  // The desktop app has one local user: Settings (keys, data) instead of logging out.
+  const desktop = Boolean(useDesktop().data);
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -60,10 +63,18 @@ function UserMenu() {
             <Link role="menuitem" to="/app/account" onClick={() => setOpen(false)} className={item}>
               Account
             </Link>
-            <div className="my-1 border-t border-line" />
-            <button role="menuitem" onClick={() => void logout()} className={`${item} text-muted hover:text-ink`}>
-              Log out
-            </button>
+            {desktop ? (
+              <Link role="menuitem" to="/app/settings" onClick={() => setOpen(false)} className={item}>
+                Settings
+              </Link>
+            ) : (
+              <>
+                <div className="my-1 border-t border-line" />
+                <button role="menuitem" onClick={() => void logout()} className={`${item} text-muted hover:text-ink`}>
+                  Log out
+                </button>
+              </>
+            )}
           </motion.div>
         )}
       </AnimatePresence>
@@ -128,7 +139,7 @@ export function NavPill({ flat = false, engagement }: { flat?: boolean; engageme
             synthetic ? "Simulated ledger and documents" : config.data.dry_run ? "Dry run: nothing is sent" : undefined
           }
         >
-          {synthetic ? "SYNTHETIC" : final ? "FINAL" : "PRACTICE"}
+          {synthetic ? "SYNTHETIC" : final ? "FINAL" : config.data.dataset.startsWith("local-") ? "LOCAL" : "PRACTICE"}
         </span>
       )}
       <PreviewRevision />
