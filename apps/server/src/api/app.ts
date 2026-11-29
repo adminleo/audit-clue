@@ -3,6 +3,7 @@ import { existsSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { z } from "zod";
 import {
+  type AccuseStatus,
   type Document,
   type EspressoStatus,
   type FigurePreset,
@@ -25,6 +26,7 @@ import { ensureGraph, entries, personCase } from "../graph/index.ts";
 import { graphRoutes } from "../graph/routes.ts";
 import { readReceived } from "../evidence/index.ts";
 import { ingest } from "../ingest/index.ts";
+import { AccuseClient, AccuseRefused, accuseGates, accusePayload, gateStatus, type StaffEntry } from "../pbc/accuse.ts";
 import { PbcClient, type PbcDocument, RequestReviewChanged } from "../pbc/client.ts";
 import { nextRequest, settledTargetsFromStore } from "../planner/index.ts";
 import { Store } from "../store.ts";
@@ -139,6 +141,13 @@ export function adminOnly(path: string, method: string): boolean {
   return path.startsWith("/api/admin/") || (path.startsWith("/api/benchmarks/") && method !== "GET");
 }
 
+/** Sending accusations: admins and auditors only (viewers read, they never release). */
+export function requireApprover<U extends { role: string }>(user: U): U {
+  if (user.role !== "admin" && user.role !== "auditor")
+    throw new HttpError(403, "only admins and auditors send accusations");
+  return user;
+}
+
 /**
  * Wraps every route so it needs a logged-in user (the `/api/*` 404 fallback included); admin routes
  * (see `adminOnly`) need the admin role as well, whatever the handler checks itself.
@@ -204,6 +213,41 @@ export function createServer(
   const teams = authStore
     ? teamRoutes(authStore, baseCfg.clickhouse ? new Cloud(baseCfg.clickhouse) : null, auth.requireUser)
     : {};
+  /** The draft, its gates and the preview for one accusation (pbc/accuse.ts). */
+  async function accuseCheck(req: Request, user: { role: string; user_id: string }) {
+    const ctx = await context(req);
+    const draftId = param(req as Request & { params: Record<string, string> }, "draft_id");
+    const draft = ctx.store.drafts().find((d) => d.draft_id === draftId && d.dataset === ctx.cfg.dataset);
+    if (!draft) throw new HttpError(404, "Draft not found");
+    const [staff] = draft.person_id
+      ? await ctx.db.rows<StaffEntry>(
+          "SELECT person_id, name, employee_no FROM persons WHERE person_id = {p:String} LIMIT 1",
+          { p: draft.person_id },
+        )
+      : [];
+    const gates = accuseGates({
+      cfg: ctx.cfg,
+      draft,
+      verdict: latestVerdicts(ctx.cfg).get(draft.draft_id)?.verdict ?? null,
+      stepUp: { role: user.role, fresh: Boolean(authStore?.freshStepUp(user.user_id, draft.draft_id)) },
+      received: ctx.pbc.receivedDocumentIds(),
+      staff: staff ?? null,
+    });
+    return { ctx, draft, gates, status: gateStatus(gates) };
+  }
+
+  async function accuseStatus(req: Request, user: { role: string; user_id: string }): Promise<AccuseStatus> {
+    const { ctx, draft, gates, status } = await accuseCheck(req, user);
+    return {
+      draft_id: draft.draft_id,
+      can_send: status === null,
+      preview_only: ctx.cfg.env !== "production",
+      gates,
+      payload: accusePayload(draft),
+      needs: draft.needs,
+    };
+  }
+
   const workbench: Record<string, RouteValue> = {
     ...syntheticBenchmarkRoutes,
     "/api/config": async (req) => {
@@ -356,6 +400,47 @@ export function createServer(
           store.reviews().find((r) => r.draft.draft_id === draftId && r.draft.dataset === cfg.dataset)?.draft;
         if (!draft) throw new HttpError(404, "Draft not found");
         return Response.json(await proveDraft(cfg, db, pbc, draft, await req.json()));
+      },
+    },
+
+    // Accusation sender (pbc/accuse.ts, ACCUSE.md): GET shows every gate and the exact JSON; POST sends only when all
+    // pass. Admins and auditors only; on a laptop (AUDIT_CLUE_ENV=local) it is always a preview. Never requests documents.
+    "/api/wb/drafts/:draft_id/accuse": {
+      GET: async (req) => {
+        const user = requireApprover(auth.requireUser(req));
+        return Response.json(await accuseStatus(req, user));
+      },
+      POST: async (req) => {
+        const user = requireApprover(auth.requireUser(req));
+        const ctx = await context(req);
+        const { draft, gates } = await accuseCheck(req, user);
+        const client = new AccuseClient(ctx.cfg);
+        const refuse = gateStatus(gates);
+        if (refuse) {
+          client.refused(draft.draft_id, user.email, gates);
+          throw new HttpError(refuse, new AccuseRefused(refuse, gates).message);
+        }
+        // One Freigeben releases one accusation: used up right before the call, never before the gates pass.
+        if (!authStore?.consumeStepUp(user.user_id, draft.draft_id))
+          throw new HttpError(409, "Freigeben for this draft was just used or expired: confirm again");
+        const res = await client.post(draft, user.email);
+        const sent = res.status >= 200 && res.status < 300;
+        if (sent)
+          ctx.store.updateDraft({
+            ...draft,
+            status: "sent",
+            response: {
+              accusation_id: res.accusation_id,
+              correct: null,
+              raw: (res.body ?? {}) as Record<string, unknown>,
+            },
+          });
+        return Response.json({
+          draft_id: draft.draft_id,
+          http_status: res.status,
+          accusation_id: res.accusation_id,
+          sent,
+        });
       },
     },
 
