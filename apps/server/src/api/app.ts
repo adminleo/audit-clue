@@ -40,6 +40,7 @@ import { AuthStore } from "../auth/store.ts";
 import { type DesktopOptions, desktopRoutes } from "../desktop/runtime.ts";
 import { llmRoutes } from "../llm/routes.ts";
 import { SharedRequests } from "../pbc/shared.ts";
+import { setWithdrawal, SharedWithdrawals, syncWithdrawals, withWithdrawals } from "../review/withdraw.ts";
 import { narrativeRunner } from "../llm/narrative.ts";
 import { loadLlmConfig } from "../llm/model.ts";
 import { opinionRunner } from "../llm/second_opinion.ts";
@@ -48,7 +49,15 @@ import { teamDatasetGate, teamDatasetId } from "../teams/open.ts";
 import { teamRoutes } from "../teams/routes.ts";
 import { WbError, workbenchFor, workbenchRoutes } from "../workbench/routes.ts";
 
-type Ctx = { cfg: Config; db: Db; pbc: PbcClient; store: Store; figures: FigureStore };
+type Ctx = {
+  cfg: Config;
+  db: Db;
+  pbc: PbcClient;
+  store: Store;
+  figures: FigureStore;
+  /** Withdrawn accusations shared with the team (review/withdraw.ts); null without ClickHouse Cloud. */
+  withdrawals: SharedWithdrawals | null;
+};
 
 class HttpError extends Error {
   constructor(
@@ -66,6 +75,20 @@ const FIGURE_HEADERS = {
   "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:",
   "X-Content-Type-Options": "nosniff",
 };
+
+const WithdrawBody = z.object({ withdrawn: z.boolean(), reason: z.string().trim().min(5).max(500) });
+
+/** The team's withdrawals are read at most every 30 s, in the background (a page never waits for the cloud). */
+const withdrawalSyncAt = new Map<string, number>();
+function syncWithdrawalsSoon(ctx: Ctx) {
+  if (!ctx.withdrawals) return;
+  const last = withdrawalSyncAt.get(ctx.cfg.dataset) ?? 0;
+  if (Date.now() - last < 30_000) return;
+  withdrawalSyncAt.set(ctx.cfg.dataset, Date.now());
+  void syncWithdrawals(ctx.cfg, ctx.withdrawals).catch((err: Error) =>
+    console.warn(`[drafts] team withdrawals not read: ${err.message}`),
+  );
+}
 
 /** The team dataset the browser has open (web `dataset.ts`); admin data and the benchmarks never follow it. */
 export const DATASET_COOKIE = "audit_clue_dataset";
@@ -120,7 +143,11 @@ function makeContext(
               ? new SharedRequests(new Cloud(cfg.clickhouse), cfg.dataset)
               : null;
           const pbc = new PbcClient(cfg, fetch, shared);
-          return { cfg, db, pbc, store: new Store(cfg), figures: new FigureStore(cfg, espresso) };
+          const withdrawals =
+            !preview && !cfg.local && cfg.clickhouse
+              ? new SharedWithdrawals(new Cloud(cfg.clickhouse), cfg.dataset)
+              : null;
+          return { cfg, db, pbc, store: new Store(cfg), figures: new FigureStore(cfg, espresso), withdrawals };
         } catch (error) {
           if (!preview) db.close();
           throw error;
@@ -245,7 +272,11 @@ export function createServer(
   const auth =
     preview?.auth ??
     createAuth(authStore!, Bun.env, {
-      draftExists: async (req, draftId) => (await context(req)).store.drafts().some((d) => d.draft_id === draftId),
+      // A withdrawn draft cannot be sent in, so it gets no phone confirmation either.
+      draftExists: async (req, draftId) => {
+        const { cfg, store } = await context(req);
+        return withWithdrawals(cfg, store.drafts()).some((d) => d.draft_id === draftId && d.status !== "withdrawn");
+      },
       draftProven: async (req, draftId) => latestVerdicts((await context(req)).cfg).get(draftId)?.verdict === "proven",
     });
   // Teams and their datasets (teams/): the datasets live in ClickHouse Cloud when it is configured.
@@ -415,7 +446,43 @@ export function createServer(
       },
     },
 
-    "/api/drafts": async (req) => Response.json((await context(req)).store.drafts()),
+    "/api/drafts": async (req) => {
+      const ctx = await context(req);
+      syncWithdrawalsSoon(ctx);
+      return Response.json(withWithdrawals(ctx.cfg, ctx.store.drafts()));
+    },
+
+    // Withdraw an accusation (other leads look more suspicious, the proof no longer holds) or restore it. Auditors
+    // and admins only; the call is shared with the team and lands in the audit trail.
+    "/api/drafts/:draft_id/withdraw": {
+      POST: async (req) => {
+        const ctx = await context(req);
+        const user = auth.requireUser(req);
+        if (user.role !== "admin" && user.role !== "auditor")
+          throw new HttpError(403, "Only admins and auditors withdraw accusations");
+        const body = WithdrawBody.parse(await req.json());
+        const draftId = param(req, "draft_id");
+        if (!ctx.store.drafts().some((d) => d.draft_id === draftId)) throw new HttpError(404, "Draft not found");
+        // Already sent to the challenge: withdrawing it there is AccuseClient.withdraw (pbc/ACCUSE.md, step 6), an
+        // outward call this button does not make.
+        const sent = new AccuseClient(ctx.cfg)
+          .log()
+          .filter((e) => e.draft_id === draftId && e.accusation_id)
+          .at(-1);
+        if (body.withdrawn && sent?.action === "post" && sent.http_status && sent.http_status < 300)
+          throw new HttpError(
+            409,
+            `This accusation was already sent (ID ${sent.accusation_id}). Withdrawing a sent accusation is done at the challenge (pbc/ACCUSE.md, step 6).`,
+          );
+        return Response.json(
+          await setWithdrawal(ctx.cfg, ctx.withdrawals, draftId, {
+            withdrawn: body.withdrawn,
+            reason: body.reason,
+            by: user.name,
+          }),
+        );
+      },
+    },
 
     "/api/drafts/:draft_id/validate": {
       POST: async (req) => {
