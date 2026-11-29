@@ -1,4 +1,5 @@
 /** /api/wb/*: the auditor workbench (PAGES.md). Registered in api/app.ts behind the session guard. */
+import { join } from "node:path";
 import { z } from "zod";
 import { WbDecisionBody, WbSendBody, WbUndoBody } from "@audit-clue/contracts";
 import type { Config } from "../config.ts";
@@ -13,6 +14,7 @@ import { readPracticeResults } from "./practice-results.ts";
 import { LlmError } from "../llm/model.ts";
 import type { OpinionRunner } from "../llm/second_opinion.ts";
 import type { NarrativeRunner } from "../llm/narrative.ts";
+import { documentsByPerson, Suspicion, type SuspicionRunner, suspectFacts } from "../llm/suspicion.ts";
 
 type WbCtx = { cfg: Config; db: Db; pbc: PbcClient; store: Store };
 type Req = Request & { params: Record<string, string> };
@@ -37,6 +39,7 @@ export function workbenchRoutes(
   requireUser: (req: Request, role?: "admin") => Actor,
   opinion: OpinionRunner | null = null,
   narrative: NarrativeRunner | null = null,
+  suspicionRun: SuspicionRunner | null = null,
   bench = workbenchFor(context),
 ) {
   const actor = (req: Request): Actor => {
@@ -50,6 +53,8 @@ export function workbenchRoutes(
     return v;
   };
   const json = (body: unknown) => Response.json(body);
+  // One rating state per dataset, cached in the dataset's cache folder.
+  const suspicions = new Map<string, Suspicion>();
 
   const practiceResults = async (req: Req, rescan: boolean) => {
     if (rescan) actor(req);
@@ -114,6 +119,30 @@ export function workbenchRoutes(
         const id = req.params.case_id ?? "";
         return json(narrative ? await wb.wordNarrative(id, narrative) : await wb.narrative(id, false));
       },
+    },
+    // Gemini's 1–100 suspicion rating of every suspect (llm/suspicion.ts): answers at once; while it streams, the
+    // ratings so far ("working"), then all of them ("ready", cached per facts hash). "off" without a model.
+    "/api/wb/suspicion": async (req: Req) => {
+      const { cfg, db } = await context(req);
+      const wb = await bench(req);
+      let s = suspicions.get(cfg.dataset);
+      if (!s) {
+        const rater = suspicionRun && {
+          model: suspicionRun.model,
+          rate: (facts: Parameters<SuspicionRunner["rate"]>[0], onScore: Parameters<SuspicionRunner["rate"]>[2]) =>
+            suspicionRun.rate(facts, { db, dataset: cfg.dataset }, onScore),
+        };
+        suspicions.set(cfg.dataset, (s = new Suspicion(join(cfg.cacheDir, "suspicion.json"), rater)));
+      }
+      return json(
+        await s.get(async () =>
+          suspectFacts({
+            cards: await wb.cases(),
+            tests: await wb.tests(),
+            documents: documentsByPerson((await wb.analysis()).byActor, wb.evidenceItems()),
+          }),
+        ),
+      );
     },
     // Second opinion (advisory): GET the last one, POST asks Gemini again. 503 without GEMINI_API_KEY.
     "/api/wb/cases/:case_id/second-opinion": {

@@ -47,6 +47,10 @@ The question an auditor has to answer about every case: knowing involvement, or 
 
 The opinion is stored with the packet's hash (`state/{dataset}/second_opinions.json`) and marked stale when the packet changes. It never changes a case; a request it suggests goes through the same confirm dialog and PBC client.
 
+## Suspicion rating (`suspicion.ts`, served at `GET /api/wb/suspicion`)
+
+Gemini rates every suspect on the Analyst page 1–100 and the page sorts by it (a departure from AGENTS.md rule 6 the team accepted; it orders the list only and changes no case). `suspectFacts` builds each person's facts in code from what the deterministic audit found (warning signs with their red flags, strength, state, the auditor's decision, money at stake, documents received); no raw ledger lines or documents go out. One structured call per person on `GEMINI_MODEL_REASON` (Flash), six at a time, likeliest suspects first, on a fixed banded scale so separately rated people stay comparable; a failed call is tried once more. The route answers at once: `working` with the ratings so far and `total` (the page polls every second and shows each person as their rating lands), `ready` once all are in (cached in `cache/{dataset}/suspicion.json` per facts hash, model and prompt), `failed` with what was rated, or `off` without a model. Tests: `bun test apps/server/src/llm/suspicion.test.ts`.
+
 ## UI components (mounting is the UI workstream's call)
 
 - `apps/web/src/components/NextStepCard.tsx` — `<NextStepCard leadId?: string onRequested?: (r: PbcLogEntry) => void />`. One primary button; the auditor's click sends the planner's request via `POST /api/pbc` (PbcClient: cache, budget, dry-run). Renders nothing when Gemini is off. Fits the lead board or the top of the case file.

@@ -44,6 +44,7 @@ import { llmRoutes } from "../llm/routes.ts";
 import { SharedRequests } from "../pbc/shared.ts";
 import { setWithdrawal, SharedWithdrawals, syncWithdrawals, withWithdrawals } from "../review/withdraw.ts";
 import { narrativeRunner } from "../llm/narrative.ts";
+import { suspicionRunner } from "../llm/suspicion.ts";
 import { loadLlmConfig } from "../llm/model.ts";
 import { opinionRunner } from "../llm/second_opinion.ts";
 import type { PreviewRuntime } from "../preview/runtime.ts";
@@ -832,6 +833,7 @@ export function createServer(
       auth.requireUser,
       opinionRunner(loadLlmConfig(preview ? {} : Bun.env)),
       narrativeRunner(loadLlmConfig(preview ? {} : Bun.env)),
+      suspicionRunner(loadLlmConfig(preview ? {} : Bun.env)),
       bench,
     ),
 
