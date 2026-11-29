@@ -183,4 +183,25 @@ test("empty unavailable[] bundle never settles a target; pair-required leads wai
     { _requested_ids: ["GJ-2025-0000005"], documents: [{ document_id: "D-CLM-2" }] },
   ]);
   expect(settledTwoLegs.has("p-00012")).toBe(true);
+
+  // External parent_line_splits also waits for both child split + parent master bundles (>= 2 parsed bundles).
+  const splitLead = lead("lead-parent-split", [fourth, "GJ-2025-0000005"], 0.85, "Check external split", {
+    detector: "parent_line_splits",
+    personId: "p-00013",
+  });
+  const splitOne = settledTargetsFromStore(
+    [splitLead],
+    [pbcEvidence("E-SP-1", "p-00013", "D-SP-1", "refutes")],
+    [{ _requested_ids: [fourth], documents: [{ document_id: "D-SP-1" }] }],
+  );
+  expect(splitOne.has("p-00013")).toBe(false);
+  const splitTwo = settledTargetsFromStore(
+    [splitLead],
+    [pbcEvidence("E-SP-1", "p-00013", "D-SP-1", "refutes"), pbcEvidence("E-SP-2", "p-00013", "D-SP-2", "refutes")],
+    [
+      { _requested_ids: [fourth], documents: [{ document_id: "D-SP-1" }] },
+      { _requested_ids: ["GJ-2025-0000005"], documents: [{ document_id: "D-SP-2" }] },
+    ],
+  );
+  expect(splitTwo.has("p-00013")).toBe(true);
 });

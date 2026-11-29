@@ -201,36 +201,130 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
   const acctId = (d: Draft) => d.fact.target?.id ?? d.fact.value;
   const isUnresolvedPlaceholder = (id: string) => /^supplier:(?:name\s+as\s+keyed|none\b|n\/a\b)/i.test(id);
   const acctToSubjects = new Map<string, Set<string>>();
+  const subjectToAccts = new Map<string, Set<string>>();
   for (const a of accounts) {
     const id = acctId(a);
     if (id && a.subject && !isUnresolvedPlaceholder(a.subject)) {
       const setS = acctToSubjects.get(id) ?? new Set<string>();
       setS.add(a.subject);
       acctToSubjects.set(id, setS);
+      const setA = subjectToAccts.get(a.subject) ?? new Set<string>();
+      setA.add(id);
+      subjectToAccts.set(a.subject, setA);
     }
   }
-  const declared = (pid: string, sid: string | null, acct?: string | null) => {
-    const direct = interests.find(
+
+  // 2-hop corporate ownership map: non-staff holding/parent entity name -> owned trade supplier subjects.
+  const holdingChildren = new Map<string, Set<string>>();
+  const holdingOwnerDrafts = new Map<string, Draft[]>();
+  const holdingNormOfSubject = (sid: string | null): string | null => {
+    if (!sid || !sid.startsWith("supplier:")) return null;
+    return normName(sid.slice("supplier:".length)) || null;
+  };
+  for (const dr of [...owners, ...officers]) {
+    if (dr.party?.person_id || !dr.subject) continue;
+    const rawName = (dr.party?.label ?? dr.fact.value).trim();
+    if (!rawName || isUnresolvedPlaceholder(`supplier:${rawName}`)) continue;
+    const hn = normName(rawName);
+    if (!hn) continue;
+    const kids = holdingChildren.get(hn) ?? new Set<string>();
+    kids.add(dr.subject);
+    holdingChildren.set(hn, kids);
+    holdingOwnerDrafts.set(hn, [...(holdingOwnerDrafts.get(hn) ?? []), dr]);
+  }
+  const childSubjectsOf = (sid: string | null): string[] => {
+    const hn = holdingNormOfSubject(sid);
+    if (!hn) return [];
+    const out = new Set<string>();
+    const queue = [...(holdingChildren.get(hn) ?? [])];
+    const seen = new Set<string>([hn]);
+    while (queue.length) {
+      const cur = queue.shift()!;
+      out.add(cur);
+      const nextHn = holdingNormOfSubject(cur);
+      if (nextHn && !seen.has(nextHn)) {
+        seen.add(nextHn);
+        for (const k of holdingChildren.get(nextHn) ?? []) queue.push(k);
+      }
+    }
+    return [...out];
+  };
+  const acctLinkedCanonicals = (sid: string | null): string[] => {
+    if (!sid || !sid.startsWith("supplier:")) return [];
+    const out = new Set<string>();
+    for (const acct of subjectToAccts.get(sid) ?? []) {
+      for (const peer of acctToSubjects.get(acct) ?? []) {
+        if (/^(?:supplier|customer)-\d+$/i.test(peer)) out.add(peer);
+      }
+    }
+    return [...out];
+  };
+  const resolvedChildrenOf = (sid: string | null): string[] => {
+    const owned = childSubjectsOf(sid);
+    const canonicalOwned = owned.filter((c) => /^(?:supplier|customer)-\d+$/i.test(c));
+    if (canonicalOwned.length) return canonicalOwned;
+    const viaAcct = acctLinkedCanonicals(sid);
+    return viaAcct.length ? viaAcct : owned;
+  };
+
+  const declaredDirect = (pid: string, sid: string | null) =>
+    interests.find(
       (i) =>
         i.party!.person_id === pid &&
         (!sid || supplierNode(i.fact.target?.id ?? null, i.fact.target?.label ?? null)?.id === sid),
     );
+  const declared = (pid: string, sid: string | null, acct?: string | null) => {
+    const direct = declaredDirect(pid, sid);
     if (direct) return direct;
+    // 2-hop disclosure propagation: if sid is an unlisted holding entity owning (or sharing an account with) a
+    // disclosed trade supplier, treat the holding entity as disclosed so disclosed multi-entity groups stay 0 FP.
+    if (sid?.startsWith("supplier:")) {
+      for (const childSid of childSubjectsOf(sid)) {
+        const hit = declaredDirect(pid, childSid);
+        if (hit) return hit;
+      }
+      for (const peerSid of acctLinkedCanonicals(sid)) {
+        const hit = declaredDirect(pid, peerSid);
+        if (hit) return hit;
+      }
+    } else if (sid) {
+      // Reverse 2-hop: if pid disclosed the corporate parent holding entity directly, cover its owned subsidiary.
+      for (const [hn, kids] of holdingChildren) {
+        if (!kids.has(sid)) continue;
+        const parentHit = interests.find(
+          (i) => i.party!.person_id === pid && normName(i.fact.target?.label ?? i.fact.value) === hn,
+        );
+        if (parentHit) return parentHit;
+      }
+    }
     if (acct) {
       const linked = acctToSubjects.get(acct);
       if (linked) {
         for (const s of linked) {
-          const hit = interests.find(
-            (i) =>
-              i.party!.person_id === pid &&
-              supplierNode(i.fact.target?.id ?? null, i.fact.target?.label ?? null)?.id === s,
-          );
+          const hit = declaredDirect(pid, s);
           if (hit) return hit;
+          for (const childSid of childSubjectsOf(s)) {
+            const childHit = declaredDirect(pid, childSid);
+            if (childHit) return childHit;
+          }
         }
       }
     }
     return undefined;
   };
+
+  const linkHoldingChildrenToPerson = (holdingSid: string | null, pid: string, sourceDoc: DocFacts, detail: string) => {
+    const hn = holdingNormOfSubject(holdingSid);
+    if (!hn) return;
+    for (const ownerDr of holdingOwnerDrafts.get(hn) ?? []) {
+      if (!ownerDr.subject || declared(pid, ownerDr.subject)) continue;
+      if (ownerDr.item.stance === "neutral") {
+        ownerDr.item.person_id = pid;
+        set(ownerDr, "supports", docLabel(sourceDoc), detail);
+      }
+    }
+  };
+
   for (const dr of [...owners, ...officers]) {
     const p = dr.party!;
     if (!p.person_id) continue; // not on the staff list: an outsider owning a supplier is no lead by itself
@@ -242,7 +336,18 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
         docLabel(disclosure.doc),
         `interest declared: ${disclosure.fact.detail ?? disclosure.fact.value}`,
       );
-    else set(dr, "supports", p.source ?? "company/staff-directory.csv", `employee ${who(p)}`);
+    else {
+      set(dr, "supports", p.source ?? "company/staff-directory.csv", `employee ${who(p)}`);
+      if (dr.subject?.startsWith("supplier:")) {
+        const hName = nodes.get(dr.subject)?.label ?? dr.subject.slice("supplier:".length);
+        linkHoldingChildrenToPerson(
+          dr.subject,
+          p.person_id,
+          dr.doc,
+          `employee ${who(p)} controls parent holding entity ${hName}`,
+        );
+      }
+    }
   }
 
   // Co-resident / household members (e.g. spouse with different surname) listed in personnel_file.
@@ -324,6 +429,20 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
         );
       }
       householdLinks.push({ pid: m.pid, subject: dr.subject, doc: dr.doc, memberName: m.name, rel: m.rel });
+      if (dr.subject?.startsWith("supplier:")) {
+        const hName = nodes.get(dr.subject)?.label ?? dr.subject.slice("supplier:".length);
+        linkHoldingChildrenToPerson(
+          dr.subject,
+          m.pid,
+          dr.doc,
+          `household member (${m.rel || "co-resident"}) of employee ${empLabel} controls parent holding entity ${hName}`,
+        );
+        for (const childSid of resolvedChildrenOf(dr.subject)) {
+          if (!declared(m.pid, childSid)) {
+            householdLinks.push({ pid: m.pid, subject: childSid, doc: dr.doc, memberName: m.name, rel: m.rel });
+          }
+        }
+      }
     }
   }
 
@@ -331,16 +450,19 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
 
   for (const dr of byField(".none")) {
     const pid = dr.party?.person_id;
-    const link = [...owners, ...officers].find((o) => o.party?.person_id === pid && o.item.stance === "supports");
+    const link = [...owners, ...officers].find(
+      (o) => (o.party?.person_id === pid || o.item.person_id === pid) && o.item.stance === "supports",
+    );
     const hhLink = householdLinks.find((l) => l.pid === pid);
-    if (pid && link)
+    if (pid && link) {
+      const empName = `${pid} ${personName.get(pid) ?? pid}`;
       set(
         dr,
         "supports",
         docLabel(link.doc),
-        `${who(link.party!)} is ${link.fact.field.endsWith("owner") ? "a member" : "an officer"} of ${nodes.get(link.subject ?? "")?.label ?? link.subject}`,
+        `${link.party?.person_id ? who(link.party) : empName} is ${link.fact.field.endsWith("owner") ? "a member" : "an officer"} of ${nodes.get(link.subject ?? "")?.label ?? link.subject}`,
       );
-    else if (pid && hhLink)
+    } else if (pid && hhLink)
       set(
         dr,
         "supports",
@@ -376,12 +498,22 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
 
   // Shared bank account: the same ACCT linked to two distinct, resolved parties (two suppliers, supplier + employee).
   const sharedAcctLinks: Array<{ pid: string; subject: string; doc: DocFacts; acct: string }> = [];
+  const sharesDeclaredCorporateGroup = (a: string, b: string, acct: string): boolean => {
+    const related =
+      childSubjectsOf(a).includes(b) ||
+      childSubjectsOf(b).includes(a) ||
+      [...holdingChildren.values()].some((kids) => kids.has(a) && kids.has(b));
+    if (!related) return false;
+    return interests.some(
+      (i) => i.party?.person_id && (declared(i.party.person_id, a, acct) || declared(i.party.person_id, b, acct)),
+    );
+  };
   for (const dr of accounts) {
     const holder = dr.subject ?? dr.item.person_id;
     const acct = acctId(dr);
     if (!holder || !acct || isUnresolvedPlaceholder(holder)) continue;
     const holderNorm = dr.item.person_id ? normName(personName.get(dr.item.person_id) ?? "") : "";
-    const other = accounts.find((o) => {
+    const isPeerMatch = (o: Draft) => {
       if (acctId(o) !== acct) return false;
       const otherHolder = o.subject ?? o.item.person_id;
       if (!otherHolder || otherHolder === holder || isUnresolvedPlaceholder(otherHolder)) return false;
@@ -396,15 +528,57 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
       if (otherNorm && holder.startsWith("supplier:") && normName(holder.slice("supplier:".length)) === otherNorm) {
         return false;
       }
-      // Respect declared outside interests between an employee and a supplier.
-      if (!dr.subject && dr.item.person_id && o.subject && declared(dr.item.person_id, o.subject)) return false;
-      if (dr.subject && !o.subject && o.item.person_id && declared(o.item.person_id, dr.subject)) return false;
+      // Respect declared outside interests between an employee and a supplier (including 2-hop parent/subsidiary groups).
+      if (!dr.subject && dr.item.person_id && o.subject && declared(dr.item.person_id, o.subject, acct)) return false;
+      if (dr.subject && !o.subject && o.item.person_id && declared(o.item.person_id, dr.subject, acct)) return false;
+      if (dr.subject && o.subject && sharesDeclaredCorporateGroup(dr.subject, o.subject, acct)) return false;
       return true;
-    });
+    };
+    const matchingPeers = accounts.filter(isPeerMatch);
+    // Prefer a canonical supplier/customer ID match first, else any matched holding/employee account.
+    const other = matchingPeers.find((o) => /^(?:supplier|customer)-\d+$/i.test(o.subject ?? "")) ?? matchingPeers[0];
     if (other) {
-      set(dr, "supports", docLabel(other.doc), `${acct} also used by ${other.subject ?? other.item.person_id}`);
+      const otherKids = other.subject?.startsWith("supplier:") ? resolvedChildrenOf(other.subject) : [];
+      const hName = other.subject?.startsWith("supplier:")
+        ? (nodes.get(other.subject)?.label ?? other.subject.slice("supplier:".length))
+        : null;
+      const otherDisplay =
+        otherKids.length && hName ? `${otherKids.join(", ")} (via ${hName})` : (other.subject ?? other.item.person_id);
+      set(dr, "supports", docLabel(other.doc), `${acct} also used by ${otherDisplay}`);
       if (!dr.subject && dr.item.person_id && other.subject) {
-        sharedAcctLinks.push({ pid: dr.item.person_id, subject: other.subject, doc: dr.doc, acct });
+        const pid = dr.item.person_id;
+        const empLabel = `${pid} ${personName.get(pid) ?? pid}`;
+        sharedAcctLinks.push({ pid, subject: other.subject, doc: dr.doc, acct });
+        for (const childSid of otherKids) {
+          if (!declared(pid, childSid, acct)) {
+            sharedAcctLinks.push({ pid, subject: childSid, doc: dr.doc, acct });
+          }
+        }
+        if (other.subject.startsWith("supplier:") && hName) {
+          linkHoldingChildrenToPerson(
+            other.subject,
+            pid,
+            dr.doc,
+            `employee ${empLabel} shares ${acct} with parent holding entity ${hName}`,
+          );
+        }
+        // Also propagate if other matching peers on the same account are undisclosed holding entities owning subsidiaries.
+        for (const extra of matchingPeers) {
+          if (extra === other || !extra.subject?.startsWith("supplier:")) continue;
+          if (declared(pid, extra.subject, acct)) continue;
+          const extraName = nodes.get(extra.subject)?.label ?? extra.subject.slice("supplier:".length);
+          for (const childSid of resolvedChildrenOf(extra.subject)) {
+            if (!declared(pid, childSid, acct)) {
+              sharedAcctLinks.push({ pid, subject: childSid, doc: dr.doc, acct });
+            }
+          }
+          linkHoldingChildrenToPerson(
+            extra.subject,
+            pid,
+            dr.doc,
+            `employee ${empLabel} shares ${acct} with parent holding entity ${extraName}`,
+          );
+        }
       }
     }
   }
@@ -463,7 +637,23 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
         const empLabel = `${matchedPid} ${personName.get(matchedPid) ?? matchedPid}`;
         dr.item.person_id = matchedPid;
         set(dr, "supports", docLabel(matchedDoc), `matches home address of employee ${empLabel}`);
-        if (dr.subject) sharedAddrLinks.push({ pid: matchedPid, subject: dr.subject, doc: dr.doc });
+        if (dr.subject) {
+          sharedAddrLinks.push({ pid: matchedPid, subject: dr.subject, doc: dr.doc });
+          if (dr.subject.startsWith("supplier:")) {
+            const hName = nodes.get(dr.subject)?.label ?? dr.subject.slice("supplier:".length);
+            for (const childSid of resolvedChildrenOf(dr.subject)) {
+              if (!declared(matchedPid, childSid, dr.doc.subject.account)) {
+                sharedAddrLinks.push({ pid: matchedPid, subject: childSid, doc: dr.doc });
+              }
+            }
+            linkHoldingChildrenToPerson(
+              dr.subject,
+              matchedPid,
+              matchedDoc,
+              `employee ${empLabel} shares home address with parent holding entity ${hName}`,
+            );
+          }
+        }
         continue;
       }
       const regMatch = regAddrs.find((r) => r.subject === dr.subject);
@@ -492,6 +682,20 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
         dr.item.person_id = matchedPid;
         set(dr, "supports", docLabel(matchedDoc), `matches home address of employee ${empLabel}`);
         sharedAddrLinks.push({ pid: matchedPid, subject: dr.subject, doc: dr.doc });
+        if (dr.subject.startsWith("supplier:")) {
+          const hName = nodes.get(dr.subject)?.label ?? dr.subject.slice("supplier:".length);
+          for (const childSid of resolvedChildrenOf(dr.subject)) {
+            if (!declared(matchedPid, childSid)) {
+              sharedAddrLinks.push({ pid: matchedPid, subject: childSid, doc: dr.doc });
+            }
+          }
+          linkHoldingChildrenToPerson(
+            dr.subject,
+            matchedPid,
+            matchedDoc,
+            `employee ${empLabel} shares home address with parent holding entity ${hName}`,
+          );
+        }
       }
     }
   }
@@ -570,7 +774,23 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
           `shares personal ${kind} with undisclosed counterparty ${subjLabel}`,
         );
       }
-      if (dr.subject) sharedContactLinks.push({ pid, subject: dr.subject, doc: dr.doc, kind });
+      if (dr.subject) {
+        sharedContactLinks.push({ pid, subject: dr.subject, doc: dr.doc, kind });
+        if (dr.subject.startsWith("supplier:")) {
+          const hName = nodes.get(dr.subject)?.label ?? dr.subject.slice("supplier:".length);
+          for (const childSid of resolvedChildrenOf(dr.subject)) {
+            if (!declared(pid, childSid, dr.doc.subject.account)) {
+              sharedContactLinks.push({ pid, subject: childSid, doc: dr.doc, kind });
+            }
+          }
+          linkHoldingChildrenToPerson(
+            dr.subject,
+            pid,
+            empMatch.doc,
+            `employee ${empLabel} shares personal ${kind} with parent holding entity ${hName}`,
+          );
+        }
+      }
     }
   }
 
@@ -579,12 +799,21 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
     const pid = dr.party!.person_id!;
     const subj = dr.fact.target?.id ?? dr.subject;
     if (!subj || declared(pid, subj)) continue;
-    const own = owners.find((o) => o.party?.person_id === pid && o.subject === subj && o.item.stance === "supports");
+    const own = owners.find(
+      (o) =>
+        (o.party?.person_id === pid || o.item.person_id === pid) && o.subject === subj && o.item.stance === "supports",
+    );
     const hhLink = householdLinks.find((l) => l.pid === pid && (!l.subject || l.subject === subj));
     const bankLink = sharedAcctLinks.find((l) => l.pid === pid && l.subject === subj);
     const addrLink = sharedAddrLinks.find((l) => l.pid === pid && l.subject === subj);
     const contactLink = sharedContactLinks.find((l) => l.pid === pid && l.subject === subj);
-    if (own) set(dr, "supports", `${docLabel(own.doc)} member`, who(own.party!));
+    if (own)
+      set(
+        dr,
+        "supports",
+        `${docLabel(own.doc)} member`,
+        own.party?.person_id ? who(own.party) : `${pid} ${personName.get(pid) ?? pid}`,
+      );
     else if (hhLink)
       set(
         dr,
@@ -604,10 +833,20 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
   }
   for (const dr of byField(".none").filter((d) => d.party?.person_id && d.item.stance === "neutral")) {
     const pid = dr.party!.person_id!;
+    const ownLink = [...owners, ...officers].find(
+      (o) => (o.party?.person_id === pid || o.item.person_id === pid) && o.item.stance === "supports",
+    );
     const bankLink = sharedAcctLinks.find((l) => l.pid === pid);
     const addrLink = sharedAddrLinks.find((l) => l.pid === pid);
     const contactLink = sharedContactLinks.find((l) => l.pid === pid);
-    if (bankLink)
+    if (ownLink)
+      set(
+        dr,
+        "supports",
+        docLabel(ownLink.doc),
+        `no interest declared despite controlling ${nodes.get(ownLink.subject ?? "")?.label ?? ownLink.subject}`,
+      );
+    else if (bankLink)
       set(
         dr,
         "supports",

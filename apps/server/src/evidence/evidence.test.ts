@@ -1783,3 +1783,199 @@ test("Round 7 evidence: shared personal phone/email links undisclosed vendor acr
   expect(decoys.evidence.filter((e) => e.stance === "supports")).toEqual([]);
   expect(decoys.evidence.find((e) => e.field === "disclosure.interest")?.stance).toBe("refutes");
 });
+
+test("Round 8 evidence: 2-hop holding-company ownership resolves shared bank/direct owner through to trade supplier while propagating subsidiary disclosures (0 FP on disclosed multi-entity group)", async () => {
+  // 1. Positive P1 (undisclosed 2-hop shared-bank shell):
+  // Trade supplier-00950 owned by unlisted holding "Meridian Holding Group LLC", whose bank account ACCT-950011223344
+  // matches employee p-00950's payroll account!
+  const undisclosed = await runSyntheticBundle(
+    [
+      {
+        id: "D-REG-SUB",
+        filename: "registry_extract-supplier-00950.html",
+        tx_ids: ["GJ-2025-0009501"],
+        content: `<!doctype html><html><head><title>Registry extract</title></head><body>
+          <table><tr><th>Entity</th><td>Delta Parts Ltd</td></tr>
+          <tr><th>Supplier ID</th><td>supplier-00950</td></tr></table>
+          <h3>Members</h3>
+          <table><thead><tr><th>Name</th><th>Holding</th></tr></thead>
+          <tbody><tr><td>Meridian Holding Group LLC</td><td>100%</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-VM-SUB",
+        filename: "vendor_master-supplier-00950.csv",
+        tx_ids: ["GJ-2025-0009501"],
+        content: [
+          "Record,Supplier master data",
+          'Source,"Example Corp"',
+          "Number,supplier-00950",
+          "",
+          "Supplier ID,Name,Remittance account,Category,Registry no,Registered address,Onboarded on,Onboarded by,Terms (days)",
+          'supplier-00950,"Delta Parts Ltd",ACCT-950011223344,goods,REG-95001122,"100 Commerce Blvd",2025-02-01,"Rachel V. Pike (p-00950)",30',
+        ].join("\n"),
+      },
+      {
+        id: "D-AH-HOLD",
+        filename: "account_holder-ACCT-950011223344.html",
+        tx_ids: ["GJ-2025-0009501"],
+        content: `<!doctype html><html><head><title>Account holder ACCT-950011223344</title></head><body>
+          <table><tr><th>Account holder</th><td>Meridian Holding Group LLC</td></tr>
+          <tr><th>Holder address</th><td>500 Corporate Park</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-PF-950",
+        filename: "personnel_file-p-00950.html",
+        tx_ids: ["GJ-2025-0009501"],
+        content: `<!doctype html><html><head><title>Personnel file 950001</title></head><body>
+          <table><tr><th>Employee</th><td>Rachel V. Pike</td></tr>
+          <tr><th>Person ID</th><td>p-00950</td></tr>
+          <tr><th>Payroll account</th><td>ACCT-950011223344</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-DISC-950",
+        filename: "disclosures-p-00950.html",
+        tx_ids: ["GJ-2025-0009501"],
+        content: `<!doctype html><html><head><title>Outside interest disclosures</title></head><body>
+          <table><tr><th>Person ID</th><td>p-00950</td></tr></table>
+          <table><thead><tr><th>Employee</th><th>Supplier</th><th>Nature</th></tr></thead>
+          <tbody><tr><td>None recorded</td><td>-</td><td>-</td></tr></tbody></table></body></html>`,
+      },
+    ],
+    {
+      persons: [{ person_id: "p-00950", name: "Rachel V. Pike" }],
+      suppliers: [{ supplier_id: "supplier-00950", name: "Delta Parts Ltd" }],
+    },
+  );
+  // Also test when supplier_master is absent (ONLY account_holder of holding entity + registry of subsidiary + personnel_file):
+  const holdingOnly = await runSyntheticBundle(
+    [
+      {
+        id: "D-REG-SUB2",
+        filename: "registry_extract-supplier-00951.html",
+        tx_ids: ["GJ-2025-0009511"],
+        content: `<!doctype html><html><head><title>Registry extract</title></head><body>
+          <table><tr><th>Entity</th><td>Gamma Components Ltd</td></tr>
+          <tr><th>Supplier ID</th><td>supplier-00951</td></tr></table>
+          <h3>Members</h3>
+          <table><thead><tr><th>Name</th><th>Holding</th></tr></thead>
+          <tbody><tr><td>Summit Parent Holdings LLC</td><td>100%</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-AH-HOLD2",
+        filename: "account_holder-ACCT-951011223344.html",
+        tx_ids: ["GJ-2025-0009511"],
+        content: `<!doctype html><html><head><title>Account holder ACCT-951011223344</title></head><body>
+          <table><tr><th>Account holder</th><td>Summit Parent Holdings LLC</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-PF-951",
+        filename: "personnel_file-p-00951.html",
+        tx_ids: ["GJ-2025-0009511"],
+        content: `<!doctype html><html><head><title>Personnel file 951001</title></head><body>
+          <table><tr><th>Employee</th><td>Grant L. Frost</td></tr>
+          <tr><th>Person ID</th><td>p-00951</td></tr>
+          <tr><th>Payroll account</th><td>ACCT-951011223344</td></tr></table></body></html>`,
+      },
+    ],
+    {
+      persons: [{ person_id: "p-00951", name: "Grant L. Frost" }],
+      suppliers: [{ supplier_id: "supplier-00951", name: "Gamma Components Ltd" }],
+    },
+  );
+  expect(
+    undisclosed.evidence.find((e) => e.document_id === "D-PF-950" && e.field === "personnel.bank_account"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00950" });
+  expect(undisclosed.evidence.find((e) => e.document_id === "D-REG-SUB" && e.field === "registry.owner")).toMatchObject(
+    { stance: "supports", person_id: "p-00950" },
+  );
+  expect(
+    undisclosed.evidence.find((e) => e.document_id === "D-VM-SUB" && e.field === "supplier.onboarded_by"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00950" });
+  expect(
+    undisclosed.evidence.find((e) => e.document_id === "D-DISC-950" && e.field === "disclosure.none"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00950" });
+
+  // Holding-only path resolves ACCT -> supplier-00951 (via Summit Parent Holdings LLC) and propagates to registry.owner!
+  const pf951 = holdingOnly.evidence.find((e) => e.document_id === "D-PF-951" && e.field === "personnel.bank_account")!;
+  expect(pf951.stance).toBe("supports");
+  expect(pf951.compared_to?.value).toContain("supplier-00951 (via Summit Parent Holdings LLC)");
+  expect(
+    holdingOnly.evidence.find((e) => e.document_id === "D-REG-SUB2" && e.field === "registry.owner"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00951" });
+
+  // 2. Counter-decoy (decoy_disclosed_multi_entity_group): employee disclosed trade subsidiary supplier-00952;
+  // parent holding "Harbor Group Holdings LLC" shares bank, home address, phone, and direct ownership -> MUST stay 0 supports!
+  const disclosedGroup = await runSyntheticBundle(
+    [
+      {
+        id: "D-REG-SUB-DEC",
+        filename: "registry_extract-supplier-00952.html",
+        tx_ids: ["GJ-2025-0009521"],
+        content: `<!doctype html><html><head><title>Registry extract</title></head><body>
+          <table><tr><th>Entity</th><td>Harbor Industrial Supply Ltd</td></tr>
+          <tr><th>Supplier ID</th><td>supplier-00952</td></tr></table>
+          <h3>Members</h3>
+          <table><thead><tr><th>Name</th><th>Holding</th></tr></thead>
+          <tbody><tr><td>Harbor Group Holdings LLC</td><td>100%</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-VM-SUB-DEC",
+        filename: "vendor_master-supplier-00952.csv",
+        tx_ids: ["GJ-2025-0009521"],
+        content: [
+          "Record,Supplier master data",
+          'Source,"Example Corp"',
+          "Number,supplier-00952",
+          "",
+          "Supplier ID,Name,Remittance account,Category,Registry no,Registered address,Onboarded on,Onboarded by,Terms (days)",
+          'supplier-00952,"Harbor Industrial Supply Ltd",ACCT-952011223344,goods,REG-95201122,"22 Elm Terrace",2024-05-01,"Hannah S. Cole (p-00952)",30',
+        ].join("\n"),
+      },
+      {
+        id: "D-REG-HOLD-DEC",
+        filename: "registry_extract-harbor-group.html",
+        tx_ids: ["GJ-2025-0009521"],
+        content: `<!doctype html><html><head><title>Registry extract</title></head><body>
+          <table><tr><th>Entity</th><td>Harbor Group Holdings LLC</td></tr>
+          <tr><th>Registered address</th><td>22 Elm Terrace</td></tr>
+          <tr><th>Contact phone</th><td>555-310-9520</td></tr></table>
+          <h3>Members</h3>
+          <table><thead><tr><th>Name</th><th>Holding</th></tr></thead>
+          <tbody><tr><td>Hannah S. Cole (p-00952)</td><td>100%</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-AH-HOLD-DEC",
+        filename: "account_holder-ACCT-952011223344.html",
+        tx_ids: ["GJ-2025-0009521"],
+        content: `<!doctype html><html><head><title>Account holder ACCT-952011223344</title></head><body>
+          <table><tr><th>Account holder</th><td>Harbor Group Holdings LLC</td></tr>
+          <tr><th>Holder address</th><td>22 Elm Terrace</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-PF-DEC-952",
+        filename: "personnel_file-p-00952.html",
+        tx_ids: ["GJ-2025-0009521"],
+        content: `<!doctype html><html><head><title>Personnel file 952001</title></head><body>
+          <table><tr><th>Employee</th><td>Hannah S. Cole</td></tr>
+          <tr><th>Person ID</th><td>p-00952</td></tr>
+          <tr><th>Home address</th><td>22 Elm Terrace</td></tr>
+          <tr><th>Mobile phone</th><td>+1 555-310-9520</td></tr>
+          <tr><th>Payroll account</th><td>ACCT-952011223344</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-DISC-DEC-952",
+        filename: "disclosures-p-00952.html",
+        tx_ids: ["GJ-2025-0009521"],
+        content: `<!doctype html><html><head><title>Outside interest disclosures</title></head><body>
+          <table><thead><tr><th>Employee</th><th>Supplier</th><th>Supplier ID</th><th>Nature</th></tr></thead>
+          <tbody><tr><td>Hannah S. Cole (p-00952)</td><td>Harbor Industrial Supply Ltd</td><td>supplier-00952</td><td>Family holding group</td></tr></tbody></table></body></html>`,
+      },
+    ],
+    {
+      persons: [{ person_id: "p-00952", name: "Hannah S. Cole" }],
+      suppliers: [{ supplier_id: "supplier-00952", name: "Harbor Industrial Supply Ltd" }],
+    },
+  );
+  expect(disclosedGroup.evidence.filter((e) => e.stance === "supports")).toEqual([]);
+  expect(disclosedGroup.evidence.find((e) => e.field === "disclosure.interest")?.stance).toBe("refutes");
+});
