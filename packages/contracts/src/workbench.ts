@@ -111,6 +111,33 @@ export const WbAround = z.object({
   ),
 });
 
+/**
+ * The case in brief: a short narrative a reader takes in at a glance. Every sentence rests on facts the workbench
+ * decided in code and carries their sources; Gemini only words them (`worded_by`), never decides, and without it the
+ * facts read as they are.
+ */
+export const WbNarrativeSection = z.enum(["happened", "not_mistake", "proof", "others"]);
+export const WbNarrative = z.object({
+  case_id: z.string(),
+  /** Of the facts the narrative rests on: a narrative on another hash is stale. */
+  hash: z.string(),
+  /** The Gemini model that worded it; null when the facts are shown as they are. */
+  worded_by: z.string().nullable(),
+  at: z.string().nullable(),
+  sections: z.array(
+    z.object({
+      id: WbNarrativeSection,
+      title: z.string(),
+      sentences: z.array(z.object({ text: z.string(), sources: z.array(WbSourceRef) })),
+    }),
+  ),
+  gemini: z.object({
+    enabled: z.boolean(),
+    /** Why the facts show unworded (no key, daily cap reached, Gemini failed); null otherwise. */
+    note: z.string().nullable(),
+  }),
+});
+
 export const WbSourceView = z.object({
   source_id: z.string(),
   /** "Source · Payroll" */
@@ -430,6 +457,7 @@ export const WbSent = z.object({
 });
 
 export const WbRequests = z.object({
+  dataset: z.string().optional(),
   used: z.int(),
   budget: z.int(),
   dry_run: z.boolean(),
@@ -437,7 +465,15 @@ export const WbRequests = z.object({
   sent: z.array(WbSent),
 });
 
-export const WbSendBody = z.object({ confirm: z.literal(true) });
+/** Scope displayed to the auditor before approving a document request. */
+export const WbSendBody = z.object({
+  confirm: z.literal(true),
+  dataset: z.string().min(1),
+  tx_ids: z.array(z.string().min(1)).min(1),
+  dry_run: z.boolean(),
+  max_units: z.int().nonnegative(),
+});
+export type WbSendBody = z.infer<typeof WbSendBody>;
 
 export const WbReturned = z.object({
   request: WbSent,
@@ -484,6 +520,7 @@ export type WbChart = z.infer<typeof WbChart>;
 export type WbPassage = z.infer<typeof WbPassage>;
 export type WbSourceView = z.infer<typeof WbSourceView>;
 export type WbAround = z.infer<typeof WbAround>;
+export type WbNarrative = z.infer<typeof WbNarrative>;
 export type WbOriginal = z.infer<typeof WbOriginal>;
 export type WbStep = z.infer<typeof WbStep>;
 export type WbProgress = z.infer<typeof WbProgress>;

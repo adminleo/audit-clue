@@ -13,7 +13,7 @@
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { z } from "zod";
-import { PbcLogEntry, PLANNER_BATCH_LIMIT, TxId, type Unavailable } from "@audit-clue/contracts";
+import { PbcLogEntry, PLANNER_BATCH_LIMIT, TxId, type Unavailable, type WbSendBody } from "@audit-clue/contracts";
 import { appendTrail, trailPath } from "../audit/trail.ts";
 import type { Config } from "../config.ts";
 import { assertSafeId, inside, safeFileName } from "../safe-path.ts";
@@ -37,6 +37,10 @@ export type PbcResponse = {
   metered?: { transaction_units?: number };
   _requested_ids?: string[];
 };
+
+export class RequestReviewChanged extends Error {
+  readonly status = 409;
+}
 
 export class PbcClient {
   readonly pbcDir: string;
@@ -115,7 +119,7 @@ export class PbcClient {
 
   // ---- request -------------------------------------------------------------
   /** Request documents for txIds. Cached IDs are served from disk and cost nothing. */
-  request(txIds: string[], reason: string, leadId: string | null = null): Promise<PbcLogEntry> {
+  request(txIds: string[], reason: string, leadId: string | null = null, approval?: WbSendBody): Promise<PbcLogEntry> {
     if (!reason || reason.trim().length < 10) {
       return Promise.reject(new Error("every request needs a written reason (>= 10 chars)"));
     }
@@ -123,12 +127,17 @@ export class PbcClient {
     if (ids.length > MAX_IDS_PER_REQUEST) {
       return Promise.reject(new Error(`at most ${MAX_IDS_PER_REQUEST} IDs per request`));
     }
-    const run = this.queue.then(() => this.send(ids, reason, leadId));
+    const run = this.queue.then(() => this.send(ids, reason, leadId, approval));
     this.queue = run.catch(() => undefined);
     return run;
   }
 
-  private async send(ids: string[], reason: string, leadId: string | null): Promise<PbcLogEntry> {
+  private async send(
+    ids: string[],
+    reason: string,
+    leadId: string | null,
+    approval?: WbSendBody,
+  ): Promise<PbcLogEntry> {
     let used = this.unitsUsed();
     const key = `ac-${new Bun.CryptoHasher("sha256")
       .update(`${this.cfg.dataset}|${[...ids].sort().join(",")}`)
@@ -139,6 +148,19 @@ export class PbcClient {
 
     const requested = this.requestedIds();
     const cached = ids.filter((t) => this.cached(t) !== null);
+    if (approval) {
+      const approvedIds = new Set(approval.tx_ids);
+      const charge = this.cfg.dryRun || this.cfg.local ? 0 : ids.length - cached.length;
+      if (
+        this.cfg.dataset !== approval.dataset ||
+        this.cfg.dryRun !== approval.dry_run ||
+        approvedIds.size !== ids.length ||
+        ids.some((id) => !approvedIds.has(id)) ||
+        charge > approval.max_units
+      ) {
+        throw new RequestReviewChanged("The request has changed. Review the entries, dataset and cost again.");
+      }
+    }
     const repeat = ids.filter((t) => requested.has(t) && !cached.includes(t));
     if (cached.length && cached.length === ids.length) {
       const docs = cached.flatMap((t) => (this.cached(t)?.documents ?? []).map((d) => d.document_id));

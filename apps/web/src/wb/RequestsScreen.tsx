@@ -5,10 +5,11 @@
  */
 import { type CSSProperties, useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { WbRequests, WbReturned, WbSent, type WbSuggestion } from "@audit-clue/contracts";
 import { api } from "../api.ts";
 import { useLlmEnabled, useLlmNextStep } from "../components/llm.ts";
+import { RequestedRecords, RequestReason } from "../components/RequestReason.tsx";
 import { useDecide, useWb, useWbCtx } from "./data.tsx";
 import { PdfViewer } from "../pdf/PdfViewer.tsx";
 import { RowsTable } from "./drawer.tsx";
@@ -120,8 +121,6 @@ function Entries({ s }: { s: WbSuggestion }) {
         </span>
       )}
       <SourceChip source={s.source} />
-      <span className="text-muted">·</span>
-      <span className="num">{units(s.units)}</span>
     </p>
   );
 }
@@ -172,12 +171,7 @@ function SuggestionCard({
           <Entries s={s} />
         </div>
         <div className="flex shrink-0 flex-col items-end gap-1.5">
-          <Btn
-            kind="primary"
-            onClick={() => onRequest(s)}
-            disabled={!affordable}
-            title={affordable ? undefined : "This would go over the request budget"}
-          >
+          <Btn kind="primary" onClick={() => onRequest(s)}>
             {s.label}
           </Btn>
           {!affordable && <span className="text-[12px] text-muted">Over the budget</span>}
@@ -280,20 +274,51 @@ function RequestsList() {
   const [llmTick, setLlmTick] = useState(0);
   const llmNext = useLlmNextStep(llmEnabled, llmTick);
   const state = useWb(REQUESTS, WbRequests);
-  const [confirming, setConfirming] = useState<WbSuggestion | null>(null);
+  const [review, setReview] = useState<{ suggestion: WbSuggestion; plan: WbRequests } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const [showAll, setShowAll] = useState(false);
+  const [params, setParams] = useSearchParams();
   const d = state.data;
 
-  async function send(s: WbSuggestion) {
+  useEffect(() => {
+    const id = params.get("review");
+    if (!id || !d) return;
+    const suggestion = d.suggestions.find((s) => s.suggestion_id === id && s.status === "suggested");
+    if (suggestion) {
+      setError(undefined);
+      setReview({ suggestion, plan: d });
+    } else {
+      setError("This request is no longer available. Choose an open suggestion to review.");
+    }
+    const rest = new URLSearchParams(params);
+    rest.delete("review");
+    setParams(rest, { replace: true });
+  }, [d, params, setParams]);
+
+  function reviewRequest(suggestion: WbSuggestion) {
+    if (!d) return;
+    setError(undefined);
+    setReview({ suggestion, plan: d });
+  }
+
+  async function send() {
+    if (!review || busy) return;
+    const { suggestion: s, plan } = review;
+    if (!plan.dataset || plan.used + s.units > plan.budget) return;
     setBusy(true);
     setError(undefined);
     try {
       const sent = await api(`${REQUESTS}/${encodeURIComponent(s.suggestion_id)}/send`, WbSent, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ confirm: true }),
+        body: JSON.stringify({
+          confirm: true,
+          dataset: plan.dataset,
+          tx_ids: s.tx_ids,
+          max_units: plan.dry_run ? 0 : s.units,
+          dry_run: plan.dry_run,
+        }),
       });
       showToast(
         sent.mode === "dry_run"
@@ -304,7 +329,7 @@ function RequestsList() {
       );
       setLlmTick((t) => t + 1);
       refresh();
-      setConfirming(null);
+      setReview(null);
     } catch (err) {
       setError((err as Error).message);
     }
@@ -319,19 +344,16 @@ function RequestsList() {
   const card = (s: WbSuggestion) => (
     <motion.li key={s.suggestion_id} layout="position" transition={MOVE} exit={rowExit}>
       <div className="pt-3">
-        <SuggestionCard
-          s={s}
-          affordable={d !== undefined && d.used + s.units <= d.budget}
-          onRequest={(x) => {
-            setError(undefined);
-            setConfirming(x);
-          }}
-        />
+        <SuggestionCard s={s} affordable={d !== undefined && d.used + s.units <= d.budget} onRequest={reviewRequest} />
       </div>
     </motion.li>
   );
   const matchedSuggestion = llmNext
-    ? open.find((s) => llmNext.primary_action.tx_ids.some((tx) => s.tx_ids.includes(tx)))
+    ? open.find(
+        (s) =>
+          s.tx_ids.length === llmNext.primary_action.tx_ids.length &&
+          llmNext.primary_action.tx_ids.every((tx) => s.tx_ids.includes(tx)),
+      )
     : undefined;
 
   return (
@@ -361,6 +383,7 @@ function RequestsList() {
 
       <div className="mt-8">
         {state.error && !d && <ErrorLine error={state.error} />}
+        {!review && error && <ErrorLine error={error} />}
         {!d && !state.error && <Working>Reading the requests and what came back…</Working>}
 
         {d && llmNext && (
@@ -368,7 +391,7 @@ function RequestsList() {
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="min-w-0 flex-1 space-y-1">
                 <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-accent">
-                  Next planner step · {units(llmNext.cost_units)} · worded by Gemini
+                  Next planner step · worded by Gemini
                 </p>
                 <p className="text-[15px] font-medium leading-snug">{llmNext.title}</p>
                 <p className="text-[13px] text-ink-2">{llmNext.why}</p>
@@ -384,15 +407,7 @@ function RequestsList() {
               </div>
               <div className="shrink-0">
                 {matchedSuggestion ? (
-                  <Btn
-                    kind="primary"
-                    size="sm"
-                    disabled={d.used + matchedSuggestion.units > d.budget}
-                    onClick={() => {
-                      setError(undefined);
-                      setConfirming(matchedSuggestion);
-                    }}
-                  >
+                  <Btn kind="primary" size="sm" onClick={() => reviewRequest(matchedSuggestion)}>
                     {matchedSuggestion.label}
                   </Btn>
                 ) : (
@@ -487,35 +502,44 @@ function RequestsList() {
       </div>
 
       <AnimatePresence>
-        {confirming && d && (
+        {review && (
           <ConfirmDialog
-            title={confirming.label}
-            confirm={busy ? "Sending…" : d.dry_run ? "Run dry run" : "Send request"}
+            title="Review document request"
+            confirm={busy ? "Sending…" : review.plan.dry_run ? "Run dry run" : "Approve & request"}
             busy={busy}
-            onCancel={() => setConfirming(null)}
-            onConfirm={() => void send(confirming)}
+            confirmDisabled={!review.plan.dataset || review.plan.used + review.suggestion.units > review.plan.budget}
+            onCancel={() => {
+              if (!busy) setReview(null);
+            }}
+            onConfirm={() => void send()}
           >
-            <ExpectedValue s={confirming} />
-            <p className="mt-3">{confirming.purpose}</p>
-            {confirming.settles.length > 0 && (
+            <div className="space-y-4">
+              <RequestedRecords label={review.suggestion.label} entries={review.suggestion.tx_ids} />
+              <RequestReason
+                request={{ suggestion_id: review.suggestion.suggestion_id, tx_ids: review.suggestion.tx_ids }}
+                fallback={review.suggestion.purpose}
+                enabled={llmEnabled}
+              />
+            </div>
+            {review.suggestion.settles.length > 0 && (
               <p className="mt-2 text-ink-2">
-                Can settle: <CaseNames settles={confirming.settles} />
+                Related cases: <CaseNames settles={review.suggestion.settles} />
               </p>
             )}
-            <p className="mt-3 max-h-24 overflow-auto">
-              {confirming.tx_ids.length === 1 ? "Entry" : "Entries"}:{" "}
-              <span className="num">{confirming.tx_ids.join(", ")}</span>
-            </p>
             <p className="mt-3 font-medium">
-              Requests used: <span className="num">{n(d.used)}</span> →{" "}
-              <span className="num">{n(d.dry_run ? d.used : d.used + confirming.units)}</span> of{" "}
-              <span className="num">{n(d.budget)}</span>
+              Estimated cost: {units(review.plan.dry_run ? 0 : review.suggestion.units)}. Budget remaining:{" "}
+              {units(Math.max(0, review.plan.budget - review.plan.used))}.
             </p>
-            {d.dry_run && (
+            {review.plan.dry_run && (
               <p className="mt-2 text-muted">
-                Dry run: it is logged, nothing is sent and no units are spent. Sent for real it would use{" "}
-                <span className="num">{units(confirming.units)}</span>.
+                A dry run logs the request locally. A live request would use {units(review.suggestion.units)}.
               </p>
+            )}
+            {!review.plan.dataset && (
+              <p className="mt-2 text-muted">Reload the request plan to confirm the dataset before sending.</p>
+            )}
+            {review.plan.used + review.suggestion.units > review.plan.budget && (
+              <p className="mt-2 text-muted">This request exceeds the available budget.</p>
             )}
             <div className="mt-2">
               <ErrorLine error={error} />

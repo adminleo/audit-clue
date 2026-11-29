@@ -77,7 +77,14 @@ if (import.meta.main) {
         docIdsMap.set(tx, cur);
       }
     }
-    const baseDeps = toolDeps({ cfg, db, store, pbc, docIds: (tx) => docIdsMap.get(tx) ?? [] });
+    const baseDeps = toolDeps({
+      cfg,
+      db,
+      store,
+      pbc,
+      docIds: (tx) => docIdsMap.get(tx) ?? [],
+      suggestions: async () => [],
+    });
     const refineDeps = buildLiveRefineDeps(cfg, db, store, pbc, baseDeps);
 
     const baseModel = values.fake ? fakeRefineModel : geminiModel(llm);

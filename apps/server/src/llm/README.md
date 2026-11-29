@@ -27,6 +27,7 @@ bun run refine --dataset practice --fake   # offline dry-run, 0 API calls, 0 uni
 ```
 
 - No key → 503; Gemini error/timeout → 502 with the reason. All routes sit behind the session guard.
+- `POST /api/llm/request-reason` accepts a suggestion ID and its reviewed entries, or manual entry IDs, reason and lead ID. It returns `{why}` with one or two sentences. The model uses the selected request facts and cannot order documents. Reopening the same request can reuse its explanation.
 - `next-step`: `tx_ids`, `cost_units`, `reason` come unchanged from `planner/nextRequest` (family round-robin + multi-lead value + settled-target stopping); Gemini only writes `title` and `why`, shown on `/app/requests` and `/app/planner` when Gemini is enabled. No candidate → no model call.
 - `ask`: tool loop (≤ 6 rounds) over read-only tools, then one structured-output call. A source counts only if it appeared in a tool result of that question (tx_id seen, zip_path seen, quote verbatim in an object carrying that document_id).
 - Tools (`tools.ts`): `list_leads, get_person, get_entry, get_evidence, planner_next, get_graph_path, get_shared_nodes` (wired in `routes.ts` to `graph/queries.ts`). `buildTools` refuses any name outside `READ_ONLY_TOOLS`; no dependency can reach `/pbc` or `/accuse`.

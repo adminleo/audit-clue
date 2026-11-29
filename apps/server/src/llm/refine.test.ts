@@ -261,6 +261,7 @@ test("HTTP /api/llm/refine returns 503 without GEMINI_API_KEY and persists repor
         docDir: cfg.cacheDir,
       },
       docIds: () => [],
+      suggestions: async () => [],
     };
     const disabled = llmRoutes(async () => ctx, {
       llm: { apiKey: null, modelReason: "m", modelExtract: "m", modelTrail: "m", timeoutMs: 5000, baseUrl: "" },

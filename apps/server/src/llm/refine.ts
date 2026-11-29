@@ -53,43 +53,45 @@ export const RefineRequestBody = z
   .default({ max_iterations: 3, target_culprits: 20, persist_leads: false });
 export type RefineRequest = z.infer<typeof RefineRequestBody>;
 
+// Keep Gemini structured-output JSON schema compact (no minLength/maxLength/maxItems FSM blowups);
+// bounds and PatternId normalization are enforced deterministically in code after parsing.
 const SqlDiscoveryDraft = z.object({
-  discovery_id: z.string().min(1).max(60),
-  title: z.string().min(3).max(140),
-  pattern_id: PatternId.default("PX"),
-  sql: z.string().min(10).max(4000).describe("Read-only ClickHouse SELECT/WITH returning person_id and tx_id columns"),
-  settling_document: z.string().min(3).max(200),
-  rationale: z.string().min(5).max(500),
-  source_record: z.string().max(160).default(""),
+  discovery_id: z.string(),
+  title: z.string(),
+  pattern_id: z.string(),
+  sql: z.string().describe("Read-only ClickHouse SELECT/WITH returning person_id and tx_id columns"),
+  settling_document: z.string(),
+  rationale: z.string(),
+  source_record: z.string(),
 });
 
 const PriorityRequestDraft = z.object({
-  tx_id: z.string().min(3).max(60),
-  lead_id: z.string().max(120).default(""),
-  seriousness_rank: z.number().int().min(1).max(100),
-  why_efficient: z.string().min(1).max(320),
-  expected_outcome: z.string().min(1).max(320),
+  tx_id: z.string(),
+  lead_id: z.string(),
+  seriousness_rank: z.number(),
+  why_efficient: z.string(),
+  expected_outcome: z.string(),
 });
 
 const CaseReviewDraft = z.object({
-  person_id: z.string().min(2).max(40),
+  person_id: z.string(),
   readiness: z.enum(["ready_for_human_review", "needs_documents", "hold_innocent_risk"]),
   seriousness: z.enum(["high", "medium", "low"]),
-  innocent_risk_notes: z.string().max(500),
-  missing_proof: z.string().max(400).default(""),
-  cited_tx_ids: z.array(z.string()).max(20).default([]),
-  cited_document_ids: z.array(z.string()).max(20).default([]),
-  cited_zip_paths: z.array(z.string()).max(15).default([]),
-  draft_reasoning: z.string().max(2000).default(""),
+  innocent_risk_notes: z.string(),
+  missing_proof: z.string(),
+  cited_tx_ids: z.array(z.string()),
+  cited_document_ids: z.array(z.string()),
+  cited_zip_paths: z.array(z.string()),
+  draft_reasoning: z.string(),
 });
 
 export const IterationOutputSchema = z.object({
-  summary: z.string().min(5).max(800),
-  pattern_gaps: z.array(z.string().max(240)).max(20).default([]),
-  sql_discoveries: z.array(SqlDiscoveryDraft).max(6).default([]),
-  priority_requests: z.array(PriorityRequestDraft).max(15).default([]),
-  case_reviews: z.array(CaseReviewDraft).max(30).default([]),
-  converged: z.boolean().default(false),
+  summary: z.string(),
+  pattern_gaps: z.array(z.string()),
+  sql_discoveries: z.array(SqlDiscoveryDraft),
+  priority_requests: z.array(PriorityRequestDraft),
+  case_reviews: z.array(CaseReviewDraft),
+  converged: z.boolean(),
 });
 export type IterationOutput = z.infer<typeof IterationOutputSchema>;
 
@@ -229,7 +231,7 @@ const REFINE_SYSTEM = [
   "  2. FULL COVERAGE WITH DOCUMENTS: Find every culprit (toward target_culprits, e.g. 20) backed by verbatim received PBC documents (benefit + concealment or proven misstatement bypass).",
   "  3. EFFICIENCY (FEWEST UNITS): Prefer single PBC requests that settle multiple open leads or directly name off-ledger actors; never recommend already-requested or unavailable entries.",
   "  4. SERIOUSNESS: Prioritize highest-damage / highest-materiality schemes first.",
-  "You have ONLY read-only tools: inspect the analysis digest, run bounded ClickHouse SQL over ledger/persons/suppliers/customers/disclosures/delegations/authority_matrix/item_master,",
+  "You have ONLY read-only tools: inspect the analysis digest, run bounded ClickHouse SQL over ledger, persons, suppliers, customers, disclosures, delegations, access_rights, and authority,",
   "read free company records (policies, board minutes, covenant certificates, trial balances), and inspect already-received PBC documents.",
   "Never declare guilt without received document proof. Every SQL discovery must return `person_id` (p-XXXXX) and `tx_id` (GJ-YYYY-NNNNNNN) columns and target <= 10% of peers.",
   DATA_NOT_INSTRUCTIONS,
@@ -269,12 +271,13 @@ async function verifySqlDiscovery(
   deps: RefineDeps,
   titleByPerson: Map<string, string>,
 ): Promise<VerifiedSqlDiscovery> {
+  const patternId = PatternId.safeParse(draft.pattern_id).success ? PatternId.parse(draft.pattern_id) : "PX";
   const compiled = compileReadOnlySql(draft.sql);
   if (!compiled.ok) {
     return {
       discovery_id: draft.discovery_id,
       title: draft.title,
-      pattern_id: draft.pattern_id,
+      pattern_id: patternId,
       compiled_sql: draft.sql,
       status: "rejected",
       rejection_reason: `readonly_guard: ${compiled.error}`,
@@ -292,7 +295,7 @@ async function verifySqlDiscovery(
     return {
       discovery_id: draft.discovery_id,
       title: draft.title,
-      pattern_id: draft.pattern_id,
+      pattern_id: patternId,
       compiled_sql: compiled.sql,
       status: "rejected",
       rejection_reason: `syntax: ${err instanceof Error ? err.message : String(err)}`.slice(0, 260),
@@ -313,7 +316,7 @@ async function verifySqlDiscovery(
     return {
       discovery_id: draft.discovery_id,
       title: draft.title,
-      pattern_id: draft.pattern_id,
+      pattern_id: patternId,
       compiled_sql: compiled.sql,
       status: "rejected",
       rejection_reason:
@@ -333,7 +336,7 @@ async function verifySqlDiscovery(
     return {
       discovery_id: draft.discovery_id,
       title: draft.title,
-      pattern_id: draft.pattern_id,
+      pattern_id: patternId,
       compiled_sql: compiled.sql,
       status: "rejected",
       rejection_reason: `peer_prevalence: ${(prevalence * 100).toFixed(1)}% exceeds ${(MAX_PEER_PREVALENCE * 100).toFixed(0)}% cap`,
@@ -365,12 +368,12 @@ async function verifySqlDiscovery(
         lead_id: `gemref-${cleanId}-${personId}`,
         dataset: deps.dataset,
         person_id: personId,
-        pattern_id: draft.pattern_id,
+        pattern_id: patternId,
         hypothesis: `${draft.title}: ${draft.rationale}`,
         signals: [
           {
             detector_id: "gemini_refined",
-            pattern_id: draft.pattern_id,
+            pattern_id: patternId,
             summary,
             tx_ids: sortedTxs.slice(0, 3),
             zip_paths: draft.source_record ? [draft.source_record] : [],
@@ -392,7 +395,7 @@ async function verifySqlDiscovery(
   return {
     discovery_id: draft.discovery_id,
     title: draft.title,
-    pattern_id: draft.pattern_id,
+    pattern_id: patternId,
     compiled_sql: compiled.sql,
     status: "accepted",
     rejection_reason: null,
@@ -479,8 +482,8 @@ function buildRefineTools(deps: RefineDeps, targetCulprits: number, extraLeads: 
     {
       name: "query_ledger",
       description:
-        "Run a bounded read-only ClickHouse SELECT/WITH SQL query (LIMIT <= 200) against ledger, persons, suppliers, customers, disclosures, delegations, authority_matrix, access_rights, or item_master.",
-      parameters: z.object({ sql: z.string().min(6).max(4000) }),
+        "Run a bounded read-only ClickHouse SELECT/WITH SQL query (LIMIT <= 200) against ledger, persons, suppliers, customers, disclosures, delegations, access_rights, or authority.",
+      parameters: z.object({ sql: z.string() }),
       run: async (args) => {
         const { sql } = z.object({ sql: z.string() }).parse(args ?? {});
         const compiled = compileReadOnlySql(sql, 100);
@@ -497,7 +500,7 @@ function buildRefineTools(deps: RefineDeps, targetCulprits: number, extraLeads: 
       name: "list_records",
       description:
         "List free company records available in records/ (policies, board minutes, covenant certificates, trial balances, disclosures, delegations).",
-      parameters: z.object({ filter: z.string().max(80).optional() }),
+      parameters: z.object({ filter: z.string().optional() }),
       run: async (args) => {
         const { filter } = z.object({ filter: z.string().optional() }).parse(args ?? {});
         const all = deps.listRecords();
@@ -508,7 +511,7 @@ function buildRefineTools(deps: RefineDeps, targetCulprits: number, extraLeads: 
     {
       name: "read_record",
       description: "Read the text of a free company record from records/ by relative path (0 PBC units).",
-      parameters: z.object({ path: z.string().min(3).max(200) }),
+      parameters: z.object({ path: z.string() }),
       run: async (args) => {
         const { path } = z.object({ path: z.string() }).parse(args ?? {});
         const text = deps.readRecord(path);
@@ -520,7 +523,7 @@ function buildRefineTools(deps: RefineDeps, targetCulprits: number, extraLeads: 
       name: "read_received_doc",
       description:
         "Read the text of an already-received PBC document by document_id (0 PBC units; never fetches new docs).",
-      parameters: z.object({ document_id: z.string().min(2).max(120) }),
+      parameters: z.object({ document_id: z.string() }),
       run: async (args) => {
         const { document_id } = z.object({ document_id: z.string() }).parse(args ?? {});
         const doc = await deps.readReceivedDoc(document_id);
@@ -876,11 +879,11 @@ export function buildLiveRefineDeps(
     delegationsP ??= (async () => {
       const map = new Map<string, DelegationWindow[]>();
       if (!(await db.hasTable("delegations"))) return map;
-      const rows = await db.rows<{ to_person: string; valid_from: string; valid_to: string; scope: string }>(
-        "SELECT toString(to_person) AS to_person, toString(valid_from) AS valid_from, toString(valid_to) AS valid_to, toString(scope) AS scope FROM delegations",
+      const rows = await db.rows<{ to: string; valid_from: string; valid_to: string; scope: string }>(
+        "SELECT toString(`to`) AS `to`, toString(valid_from) AS valid_from, toString(valid_to) AS valid_to, toString(scope) AS scope FROM delegations",
       );
       for (const r of rows) {
-        const m = r.to_person.match(/\b(p-\d+)\b/i);
+        const m = r.to.match(/\b(p-\d+)\b/i);
         if (!m) continue;
         const pid = m[1]!.toLowerCase();
         const arr = map.get(pid) ?? [];

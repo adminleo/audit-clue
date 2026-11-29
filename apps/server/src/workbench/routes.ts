@@ -11,6 +11,7 @@ import { Workbench, WbError } from "./engine.ts";
 import { readPracticeResults } from "./practice-results.ts";
 import { LlmError } from "../llm/model.ts";
 import type { OpinionRunner } from "../llm/second_opinion.ts";
+import type { NarrativeRunner } from "../llm/narrative.ts";
 
 type WbCtx = { cfg: Config; db: Db; pbc: PbcClient; store: Store };
 type Req = Request & { params: Record<string, string> };
@@ -20,18 +21,23 @@ export { WbError };
 
 const ProposedFlagBody = z.object({ title: z.string(), description: z.string() });
 
-export function workbenchRoutes(
-  context: (req: Request) => Promise<WbCtx>,
-  requireUser: (req: Request, role?: "admin") => Actor,
-  opinion: OpinionRunner | null = null,
-) {
+export function workbenchFor(context: (req: Request) => Promise<WbCtx>) {
   const benches = new Map<string, Workbench>();
-  const bench = async (req: Request) => {
+  return async (req: Request) => {
     const ctx = await context(req);
     let wb = benches.get(ctx.cfg.dataset);
     if (!wb) benches.set(ctx.cfg.dataset, (wb = new Workbench(ctx.cfg, ctx.db, ctx.pbc, ctx.store)));
     return wb;
   };
+}
+
+export function workbenchRoutes(
+  context: (req: Request) => Promise<WbCtx>,
+  requireUser: (req: Request, role?: "admin") => Actor,
+  opinion: OpinionRunner | null = null,
+  narrative: NarrativeRunner | null = null,
+  bench = workbenchFor(context),
+) {
   const actor = (req: Request): Actor => {
     const u = requireUser(req);
     return { user_id: u.user_id, name: u.name };
@@ -98,6 +104,16 @@ export function workbenchRoutes(
       POST: (req: Req) => practiceResults(req, true),
     },
     "/api/wb/cases/:case_id": async (req: Req) => json(await (await bench(req)).caseFile(req.params.case_id ?? "")),
+    // The case in brief: GET is the saved wording or the facts as they are (fast, no model call); POST asks Gemini to
+    // word the facts (cached per facts hash, daily cap). Without GEMINI_API_KEY, POST also returns the facts.
+    "/api/wb/cases/:case_id/narrative": {
+      GET: async (req: Req) => json(await (await bench(req)).narrative(req.params.case_id ?? "", Boolean(narrative))),
+      POST: async (req: Req) => {
+        const wb = await bench(req);
+        const id = req.params.case_id ?? "";
+        return json(narrative ? await wb.wordNarrative(id, narrative) : await wb.narrative(id, false));
+      },
+    },
     // Second opinion (advisory): GET the last one, POST asks Gemini again. 503 without GEMINI_API_KEY.
     "/api/wb/cases/:case_id/second-opinion": {
       GET: async (req: Req) =>
@@ -118,8 +134,8 @@ export function workbenchRoutes(
     "/api/wb/requests/:suggestion_id/send": {
       // Sending spends units: the body must carry the explicit confirmation the dialog collects.
       POST: async (req: Req) => {
-        WbSendBody.parse(await req.json());
-        return json(await (await bench(req)).send(req.params.suggestion_id ?? "", actor(req)));
+        const approval = WbSendBody.parse(await req.json());
+        return json(await (await bench(req)).send(req.params.suggestion_id ?? "", actor(req), approval));
       },
     },
     "/api/wb/requests/returned/:key": async (req: Req) => json(await (await bench(req)).returned(req.params.key ?? "")),

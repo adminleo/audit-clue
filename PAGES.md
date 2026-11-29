@@ -84,7 +84,7 @@ Demo path (target < 60 s): **Cases → a case (breadcrumbs) → its evidence bes
 ## (5) Requests — `/app/requests`, `/app/requests/sent/{key}`
 
 - **Shows:** ranked suggestions, each with its expected value "1 request · settles 2 cases" (highlighted, "several people at once", when it can settle two or more; the same badge is in both request dialogs) (purpose, the cases each settles, what each possible answer would mean); sent requests. A scheme found on a supplier or employee record with nobody named yet gets **Find who acted** ("1 request · names who acted"): the entry whose documents name who acted; once they are read, that person becomes a case. Returned documents open side by side with their checks and ledger lines; checks tick in one by one, contradictions flagged; hovering a check marks its quote on the page.
-- **Actions:** Request (confirmation dialog with the count after this request), Skip (with reason). **Reads:** `GET /api/wb/requests`, `POST /api/wb/requests/{id}/send`, `GET /api/wb/requests/returned/{key}`.
+- **Actions:** Review the requested records and ledger entries, read the short explanation, then approve or cancel. The dialog lists the budget separately. Skip records a reason. **Reads:** `GET /api/wb/requests`, `POST /api/wb/requests/{id}/send`, `GET /api/wb/requests/returned/{key}`.
 
 ## (6) Report — `/app/report` — removed, see the current state at the top
 
