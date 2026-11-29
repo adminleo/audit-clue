@@ -1980,3 +1980,284 @@ test("Round 6 subtle evasions: split_expense_claim (P3), supplier_velocity_shift
     world.oracle.cleanup();
   }
 });
+
+test("Round 7 detectors: P9 asset/scrap disposal write-offs and P5 off-cycle payroll manipulation (with 0 FP on approved retirements and company-wide bonus months)", () => {
+  const world = generateSyntheticCompany({
+    ...DEFAULT_PROFILES[0]!,
+    seed: 94901,
+    companyName: "Round Seven Scrap Payroll Corp",
+  });
+  try {
+    const free = structuredClone(world.freeRecords);
+    const scrapCulprit = free.staff[4]!;
+    const retireClerk = free.staff[5]!;
+    const execAppr = free.staff[0]!;
+    const offCycleTarget = free.staff[6]!;
+    const exitEmp = free.staff[7]!;
+    const payrollClerk = free.staff[1]!;
+
+    // Strip pre-existing disposal/stock-count rows to isolate P9 signal cleanly.
+    free.ledger = free.ledger.filter((l) => !/disposal|scrap|inventory\s+adj|stock\s+count/i.test(l.account));
+
+    const pushDisposal = (
+      txId: string,
+      date: string,
+      docNo: string,
+      memo: string,
+      lossAcct: string,
+      lossAmt: number,
+      accumDepr: number,
+      prep: (typeof free.staff)[number],
+      appr: (typeof free.staff)[number],
+    ) => {
+      const grossAsset = lossAmt + accumDepr;
+      free.ledger.push(
+        {
+          entryNumber: txId,
+          line: 1,
+          lineId: `${txId}-1`,
+          parentLineId: `${txId}-1`,
+          postingDate: date,
+          source: "Fixed Assets",
+          documentNumber: docNo,
+          memo,
+          account: lossAcct,
+          debit: lossAmt,
+          credit: 0,
+          preparer: prep.name,
+          approver: appr.name,
+          preparerId: prep.personId,
+          approverId: appr.personId,
+        },
+        ...(accumDepr > 0
+          ? [
+              {
+                entryNumber: txId,
+                line: 2,
+                lineId: `${txId}-2`,
+                parentLineId: `${txId}-1`,
+                postingDate: date,
+                source: "Fixed Assets",
+                documentNumber: docNo,
+                memo,
+                account: "1590 Accumulated Depreciation",
+                debit: accumDepr,
+                credit: 0,
+                preparer: prep.name,
+                approver: appr.name,
+                preparerId: prep.personId,
+                approverId: appr.personId,
+              },
+            ]
+          : []),
+        {
+          entryNumber: txId,
+          line: accumDepr > 0 ? 3 : 2,
+          lineId: `${txId}-3`,
+          parentLineId: `${txId}-1`,
+          postingDate: date,
+          source: "Fixed Assets",
+          documentNumber: docNo,
+          memo,
+          account: "1500 Machinery and Equipment",
+          debit: 0,
+          credit: grossAsset,
+          preparer: prep.name,
+          approver: appr.name,
+          preparerId: prep.personId,
+          approverId: appr.personId,
+        },
+      );
+    };
+
+    // 1. Positive P9: 3 repeated large unauthorized equipment scrap disposals (forged executive approval -> emits preparer only).
+    pushDisposal(
+      "GJ-2025-0099001",
+      "2025-03-19",
+      "DISP-9901",
+      "Equipment scrap write-off unit A-101",
+      "6420 Loss on asset disposal",
+      18_500,
+      2_000,
+      scrapCulprit,
+      execAppr,
+    );
+    pushDisposal(
+      "GJ-2025-0099002",
+      "2025-06-22",
+      "DISP-9902",
+      "Equipment scrap write-off unit A-204",
+      "6420 Scrap and asset disposal",
+      22_400,
+      1_600,
+      scrapCulprit,
+      execAppr,
+    );
+    pushDisposal(
+      "GJ-2025-0099003",
+      "2025-09-25",
+      "DISP-9903",
+      "Equipment scrap write-off unit A-309",
+      "6420 Loss on asset disposal",
+      19_800,
+      1_200,
+      scrapCulprit,
+      execAppr,
+    );
+
+    // Counter-decoy P9 (decoy_approved_asset_retirement): 4 routine quarterly retirements of nearly depreciated gear
+    // (small loss ~1.2k despite large 35k Accumulated Depreciation debit -> must measure loss debit, NOT totalDebit!).
+    for (const [idx, [dt, loss]] of (
+      [
+        ["2025-03-28", 1_250],
+        ["2025-06-29", 1_410],
+        ["2025-09-29", 1_190],
+        ["2025-12-20", 1_320],
+      ] as const
+    ).entries()) {
+      pushDisposal(
+        `GJ-2025-009901${idx}`,
+        dt,
+        `RET-990${idx}`,
+        `Quarterly scheduled asset retirement Q${idx + 1}`,
+        "6420 Loss on asset disposal",
+        loss,
+        35_000,
+        retireClerk,
+        execAppr,
+      );
+    }
+
+    // 2. P5 offcycle_payroll: inject 3 off-cycle supplemental runs across non-bonus months for offCycleTarget,
+    // plus a company-wide annual bonus run in December for 40% of staff, plus 1 termination final pay for exitEmp.
+    const pushPay = (txId: string, date: string, docNo: string, memo: string, amt: number) => {
+      free.ledger.push(
+        {
+          entryNumber: txId,
+          line: 1,
+          lineId: `${txId}-1`,
+          parentLineId: `${txId}-1`,
+          postingDate: date,
+          source: "Payroll",
+          documentNumber: docNo,
+          memo,
+          account: "Source account WAGES 001 Salaries and wages",
+          debit: amt,
+          credit: 0,
+          preparer: payrollClerk.name,
+          approver: execAppr.name,
+          preparerId: payrollClerk.personId,
+          approverId: execAppr.personId,
+        },
+        {
+          entryNumber: txId,
+          line: 2,
+          lineId: `${txId}-2`,
+          parentLineId: `${txId}-1`,
+          postingDate: date,
+          source: "Payroll",
+          documentNumber: docNo,
+          memo,
+          account: "Source account CASH 001 Cash",
+          debit: 0,
+          credit: amt,
+          preparer: payrollClerk.name,
+          approver: execAppr.name,
+          preparerId: payrollClerk.personId,
+          approverId: execAppr.personId,
+        },
+      );
+    };
+
+    const ocTxs = ["GJ-2025-0099101", "GJ-2025-0099102", "GJ-2025-0099103"];
+    pushPay(
+      ocTxs[0]!,
+      "2025-03-14",
+      "OC-2025-03",
+      `Payroll off-cycle adjustment employee ${offCycleTarget.employeeNo}`,
+      4_200,
+    );
+    pushPay(
+      ocTxs[1]!,
+      "2025-07-15",
+      "OC-2025-07",
+      `Payroll off-cycle adjustment employee ${offCycleTarget.employeeNo}`,
+      4_800,
+    );
+    pushPay(
+      ocTxs[2]!,
+      "2025-10-16",
+      "OC-2025-10",
+      `Payroll off-cycle adjustment employee ${offCycleTarget.employeeNo}`,
+      4_500,
+    );
+
+    // Counter-decoy P5 #1: company-wide December annual bonus run paid to half the workforce.
+    for (let i = 0; i < Math.ceil(free.staff.length / 2); i++) {
+      const s = free.staff[i]!;
+      pushPay(
+        `GJ-2025-00992${String(i).padStart(2, "0")}`,
+        "2025-12-18",
+        `BON-2025-${i}`,
+        `Payroll annual bonus employee ${s.employeeNo}`,
+        3_000,
+      );
+    }
+    // Counter-decoy P5 #2: single final termination pay for a departing employee.
+    pushPay(
+      "GJ-2025-0099301",
+      "2025-05-19",
+      "FIN-2025-05",
+      `Payroll final termination settlement employee ${exitEmp.employeeNo}`,
+      3_500,
+    );
+
+    const res = runDetectorsV1OnFree(free, {
+      switches: {
+        ghost_payroll: false,
+        duplicate_ap_altered: false,
+        manual_wires: false,
+        goods_3way_bypass_fast_pay: false,
+        revenue_cutoff_cn: false,
+        price_drift: false,
+        split_po: false,
+        capitalized_opex: false,
+        stock_count_outliers: true,
+        parent_line_splits: false,
+        expense_near_limit: false,
+        payroll_peer_outlier: false,
+        year_end_reclass: false,
+        shell_service_supplier: false,
+        roundtrip_sales_funding: false,
+        duplicate_expense_claim: false,
+        post_termination_payroll: false,
+        year_end_reserve_release: false,
+        split_expense_claim: false,
+        supplier_velocity_shift: false,
+        offcycle_payroll: true,
+      },
+    });
+    const byId = new Map(res.map((r) => [r.detectorId, r]));
+
+    // P9 asset/scrap disposal: catches scrapCulprit ONLY (not execAppr, not retireClerk decoy), targeting largest disposal first.
+    const dispFindings = byId.get("stock_count_outliers")!.findings;
+    expect(dispFindings).toHaveLength(1);
+    expect(dispFindings[0]!.patternId).toBe("P9");
+    expect(dispFindings[0]!.personId).toBe(scrapCulprit.personId);
+    expect(dispFindings[0]!.txId).toBe("GJ-2025-0099002");
+    expect(dispFindings[0]!.additionalTxIds).toEqual(["GJ-2025-0099003", "GJ-2025-0099001"]);
+
+    // P5 offcycle_payroll: scheme-first on offCycleTarget's employee_record, targeting strictly the 3 off-cycle txIds; 0 FP on bonus month & exit pay!
+    const ocFindings = byId.get("offcycle_payroll")!.findings as SchemeFinding[];
+    expect(ocFindings).toHaveLength(1);
+    expect(ocFindings[0]!.personId).toBe("");
+    expect(ocFindings[0]!.subject).toMatchObject({ kind: "employee_record", id: offCycleTarget.personId });
+    expect([ocFindings[0]!.txId, ...(ocFindings[0]!.additionalTxIds ?? [])]).toEqual([
+      "GJ-2025-0099102",
+      "GJ-2025-0099103",
+      "GJ-2025-0099101",
+    ]);
+  } finally {
+    world.oracle.cleanup();
+  }
+});

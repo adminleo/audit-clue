@@ -402,3 +402,55 @@ test("split-receipt expense claims prove across two claim forms; IBAN accounts c
   ).toBe("proven");
   expect(isProvenByEvidence("p-00010", ibanItems)).toBe(true);
 });
+
+test("shared personal phone or email proves undeclared counterparty link across two independent documents", () => {
+  const phoneItems = [
+    item(
+      "d-pf-phone",
+      "personnel.phone",
+      "+1 (555) 839-4412",
+      "supports",
+      "shares personal phone with undisclosed counterparty Northstar Industrial Services LLC",
+    ),
+    item(
+      "d-sup-phone",
+      "supplier.phone",
+      "555-839-4412",
+      "supports",
+      "matches personal phone of employee p-00010 Nadia R. Quinn",
+    ),
+  ];
+  expect(
+    checkProof(
+      draft(["d-pf-phone", "d-sup-phone"]),
+      built(...phoneItems),
+      ctx(["d-pf-phone", "d-sup-phone"], { "GJ-2025-0000500": "2025-03-14" }),
+    ).verdict,
+  ).toBe("proven");
+  expect(isProvenByEvidence("p-00010", phoneItems)).toBe(true);
+
+  const emailItems = [
+    item(
+      "d-pf-email",
+      "personnel.email",
+      "nadia.quinn.home@mailbridge.net",
+      "supports",
+      "shares personal email with undisclosed counterparty Northstar Industrial Services LLC",
+    ),
+    item(
+      "d-sup-email",
+      "supplier.email",
+      "nadia.quinn.home@mailbridge.net",
+      "supports",
+      "matches personal email of employee p-00010 Nadia R. Quinn",
+    ),
+  ];
+  expect(
+    checkProof(
+      draft(["d-pf-email", "d-sup-email"]),
+      built(...emailItems),
+      ctx(["d-pf-email", "d-sup-email"], { "GJ-2025-0000500": "2025-03-14" }),
+    ).verdict,
+  ).toBe("proven");
+  expect(isProvenByEvidence("p-00010", emailItems)).toBe(true);
+});

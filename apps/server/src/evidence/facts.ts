@@ -180,6 +180,16 @@ const LABELS: LabelRule[] = [
     name: "household_member",
     read: "text",
   },
+  {
+    re: /^(?:(?:contact|personal|mobile|cell|home|business|office|direct|primary|remittance|supplier|vendor)\s+)?(?:phone|telephone|tel|mobile)(?:\s+(?:no\.?|number))?$/i,
+    name: "phone",
+    read: "text",
+  },
+  {
+    re: /^(?:(?:contact|personal|private|remittance|work|business|primary|supplier|vendor)\s+)?e-?mail(?:\s+address)?$/i,
+    name: "email",
+    read: "text",
+  },
   { re: /^(?:beneficial\s+|sole\s+)?owner$|^sole\s+member$/i, name: "owner", read: "party", relation: "owns" },
   {
     re: /^managing\s+member$|^company\s+director$|^registered\s+officer$/i,

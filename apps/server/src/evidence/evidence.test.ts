@@ -1644,3 +1644,142 @@ test("Round 6 evidence: split-receipt expense claims, EU dates, and IBAN/address
     person_id: "p-00997",
   });
 });
+
+test("Round 7 evidence: shared personal phone/email links undisclosed vendor across label synonyms while suppressing disclosed vendor, company switchboard, and generic role emails", async () => {
+  // 1. Positive P1: employee and undisclosed supplier share personal phone (with country code formatting) and private email across label synonyms.
+  const undisclosed = await runSyntheticBundle(
+    [
+      {
+        id: "D-PF-CONT",
+        filename: "personnel_file-p-00940.html",
+        tx_ids: ["GJ-2025-0009401"],
+        content: `<!doctype html><html><head><title>Personnel file 940001</title></head><body>
+          <table><tr><th>Employee</th><td>Nadia R. Quinn</td></tr>
+          <tr><th>Person ID</th><td>p-00940</td></tr>
+          <tr><th>Mobile phone</th><td>+1 (555) 839-4412</td></tr>
+          <tr><th>Private email</th><td>nadia.quinn.home@mailbridge.net</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-SUP-CONT",
+        filename: "supplier_master-supplier-00940.html",
+        tx_ids: ["GJ-2025-0009401"],
+        content: `<!doctype html><html><head><title>Supplier master</title></head><body>
+          <table><tr><th>Supplier</th><td>Northstar Industrial Services LLC</td></tr>
+          <tr><th>Supplier ID</th><td>supplier-00940</td></tr>
+          <tr><th>Telephone</th><td>555-839-4412</td></tr>
+          <tr><th>Remittance email</th><td>NADIA.QUINN.HOME@MAILBRIDGE.NET</td></tr>
+          <tr><th>Onboarded by</th><td>Nadia R. Quinn (p-00940)</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-DISC-CONT-NONE",
+        filename: "disclosures-p-00940.html",
+        tx_ids: ["GJ-2025-0009401"],
+        content: `<!doctype html><html><head><title>Outside interest disclosures</title></head><body>
+          <table><tr><th>Person ID</th><td>p-00940</td></tr></table>
+          <table><thead><tr><th>Employee</th><th>Supplier</th><th>Nature</th></tr></thead>
+          <tbody><tr><td>None recorded</td><td>-</td><td>-</td></tr></tbody></table></body></html>`,
+      },
+    ],
+    {
+      persons: [{ person_id: "p-00940", name: "Nadia R. Quinn" }],
+      suppliers: [{ supplier_id: "supplier-00940", name: "Northstar Industrial Services LLC" }],
+    },
+  );
+  expect(
+    undisclosed.evidence.find((e) => e.document_id === "D-SUP-CONT" && e.field === "supplier.phone"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00940" });
+  expect(
+    undisclosed.evidence.find((e) => e.document_id === "D-SUP-CONT" && e.field === "supplier.email"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00940" });
+  expect(
+    undisclosed.evidence.find((e) => e.document_id === "D-PF-CONT" && e.field === "personnel.phone"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00940" });
+  expect(
+    undisclosed.evidence.find((e) => e.document_id === "D-PF-CONT" && e.field === "personnel.email"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00940" });
+  expect(
+    undisclosed.evidence.find((e) => e.document_id === "D-SUP-CONT" && e.field === "supplier.onboarded_by"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00940" });
+  expect(
+    undisclosed.evidence.find((e) => e.document_id === "D-DISC-CONT-NONE" && e.field === "disclosure.none"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00940" });
+
+  // 2. Counter-decoys: (a) disclosed supplier sharing personal contact, (b) shared company switchboard with extensions,
+  // and (c) generic role email ("procurement@...") must ALL stay strictly 0 supports!
+  const decoys = await runSyntheticBundle(
+    [
+      // (a) Disclosed vendor sharing personal phone & email
+      {
+        id: "D-PF-DECL-C",
+        filename: "personnel_file-p-00941.html",
+        tx_ids: ["GJ-2025-0009411"],
+        content: `<!doctype html><html><head><title>Personnel file 941001</title></head><body>
+          <table><tr><th>Employee</th><td>Owen T. Mercer</td></tr>
+          <tr><th>Person ID</th><td>p-00941</td></tr>
+          <tr><th>Personal phone</th><td>+1 555-712-9001</td></tr>
+          <tr><th>Email address</th><td>owen.mercer.side@mailbridge.net</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-SUP-DECL-C",
+        filename: "supplier_master-supplier-00941.html",
+        tx_ids: ["GJ-2025-0009411"],
+        content: `<!doctype html><html><head><title>Supplier master</title></head><body>
+          <table><tr><th>Supplier</th><td>Mercer Acoustic Consulting</td></tr>
+          <tr><th>Supplier ID</th><td>supplier-00941</td></tr>
+          <tr><th>Contact phone</th><td>555-712-9001</td></tr>
+          <tr><th>Contact email</th><td>owen.mercer.side@mailbridge.net</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-DISC-DECL-C",
+        filename: "disclosures-p-00941.html",
+        tx_ids: ["GJ-2025-0009411"],
+        content: `<!doctype html><html><head><title>Outside interest disclosures</title></head><body>
+          <table><thead><tr><th>Employee</th><th>Supplier</th><th>Supplier ID</th><th>Nature</th></tr></thead>
+          <tbody><tr><td>Owen T. Mercer (p-00941)</td><td>Mercer Acoustic Consulting</td><td>supplier-00941</td><td>Family advisory</td></tr></tbody></table></body></html>`,
+      },
+      // (b) Shared company switchboard across 2 employees (+ extensions) + (c) generic role email
+      {
+        id: "D-PF-SW1",
+        filename: "personnel_file-p-00942.html",
+        tx_ids: ["GJ-2025-0009421"],
+        content: `<!doctype html><html><head><title>Personnel file 942001</title></head><body>
+          <table><tr><th>Employee</th><td>Maya K. Lin</td></tr>
+          <tr><th>Person ID</th><td>p-00942</td></tr>
+          <tr><th>Office phone</th><td>+1 555-100-2000 ext. 101</td></tr>
+          <tr><th>Work email</th><td>procurement@example.com</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-PF-SW2",
+        filename: "personnel_file-p-00943.html",
+        tx_ids: ["GJ-2025-0009421"],
+        content: `<!doctype html><html><head><title>Personnel file 943001</title></head><body>
+          <table><tr><th>Employee</th><td>Samir P. Rao</td></tr>
+          <tr><th>Person ID</th><td>p-00943</td></tr>
+          <tr><th>Office phone</th><td>+1 555-100-2000 ext. 102</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-SUP-SW",
+        filename: "supplier_master-supplier-00942.html",
+        tx_ids: ["GJ-2025-0009421"],
+        content: `<!doctype html><html><head><title>Supplier master</title></head><body>
+          <table><tr><th>Supplier</th><td>Generic Office Depot</td></tr>
+          <tr><th>Supplier ID</th><td>supplier-00942</td></tr>
+          <tr><th>Contact phone</th><td>555-100-2000</td></tr>
+          <tr><th>Email address</th><td>procurement@example.com</td></tr></table></body></html>`,
+      },
+    ],
+    {
+      persons: [
+        { person_id: "p-00941", name: "Owen T. Mercer" },
+        { person_id: "p-00942", name: "Maya K. Lin" },
+        { person_id: "p-00943", name: "Samir P. Rao" },
+      ],
+      suppliers: [
+        { supplier_id: "supplier-00941", name: "Mercer Acoustic Consulting" },
+        { supplier_id: "supplier-00942", name: "Generic Office Depot" },
+      ],
+    },
+  );
+  expect(decoys.evidence.filter((e) => e.stance === "supports")).toEqual([]);
+  expect(decoys.evidence.find((e) => e.field === "disclosure.interest")?.stance).toBe("refutes");
+});

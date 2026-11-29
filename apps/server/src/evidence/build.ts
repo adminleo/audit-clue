@@ -496,6 +496,84 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
     }
   }
 
+  // Personal contact consistency: supplier/registry/payee phone or email matching a unique employee's personal contact.
+  const sharedContactLinks: Array<{ pid: string; subject: string; doc: DocFacts; kind: "phone" | "email" }> = [];
+  if (invSw.addressConflicts !== false) {
+    const normPhone = (v: string): string | null => {
+      // Strip trailing phone extensions (e.g. "ext. 402", "x101") so switchboard extensions collapse to one main number.
+      const base = v.replace(/(?:\s*(?:ext\.?|extension|x|#)\s*\d+)\s*$/i, "");
+      const d = base.replace(/\D+/g, "");
+      return d.length >= 7 ? d : null;
+    };
+    const phoneKey = (d: string) => (d.length > 10 ? d.slice(-10) : d);
+    const normEmail = (v: string): string | null => {
+      const s = v.trim().toLowerCase();
+      return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s) ? s : null;
+    };
+    const GENERIC_ROLE_EMAIL =
+      /^(?:info|contact|support|sales|admin|accounts|ap|ar|billing|finance|procurement|purchasing|hr|payroll|office|helpdesk|noreply|no-reply|desk|team|general|reception|enquiries|inquiries)@/i;
+
+    const empPhones = new Map<string, { pids: Set<string>; drafts: Draft[] }>();
+    const empEmails = new Map<string, { pids: Set<string>; drafts: Draft[] }>();
+    for (const d of drafts) {
+      if (d.subject || !d.item.person_id) continue;
+      if (d.item.field === "personnel.phone" || d.item.field === "account_holder.phone") {
+        const digits = normPhone(d.fact.value);
+        if (!digits) continue;
+        const k = phoneKey(digits);
+        const rec = empPhones.get(k) ?? { pids: new Set<string>(), drafts: [] };
+        rec.pids.add(d.item.person_id);
+        rec.drafts.push(d);
+        empPhones.set(k, rec);
+      } else if (d.item.field === "personnel.email" || d.item.field === "account_holder.email") {
+        const em = normEmail(d.fact.value);
+        if (!em || GENERIC_ROLE_EMAIL.test(em)) continue;
+        const rec = empEmails.get(em) ?? { pids: new Set<string>(), drafts: [] };
+        rec.pids.add(d.item.person_id);
+        rec.drafts.push(d);
+        empEmails.set(em, rec);
+      }
+    }
+
+    for (const dr of drafts) {
+      const subjKey = dr.subject ?? (!dr.item.person_id ? dr.doc.subject.account : undefined);
+      if (!subjKey) continue;
+      const isPhone = dr.item.field.endsWith(".phone");
+      const isEmail = dr.item.field.endsWith(".email");
+      if (!isPhone && !isEmail) continue;
+      let hit: { pids: Set<string>; drafts: Draft[] } | undefined;
+      if (isPhone) {
+        const digits = normPhone(dr.fact.value);
+        if (!digits) continue;
+        hit = empPhones.get(phoneKey(digits));
+      } else {
+        const em = normEmail(dr.fact.value);
+        if (!em || GENERIC_ROLE_EMAIL.test(em)) continue;
+        hit = empEmails.get(em);
+      }
+      // Require unique employee mapping so shared company switchboards or department desks never false-fire.
+      if (!hit || hit.pids.size !== 1) continue;
+      const pid = [...hit.pids][0]!;
+      const empMatch = hit.drafts.find((m) => m.item.document_id !== dr.item.document_id);
+      if (!empMatch) continue;
+      if (declared(pid, dr.subject, dr.doc.subject.account)) continue;
+      const kind: "phone" | "email" = isPhone ? "phone" : "email";
+      const empLabel = `${pid} ${personName.get(pid) ?? pid}`;
+      const subjLabel = nodes.get(subjKey)?.label ?? subjKey;
+      dr.item.person_id = pid;
+      set(dr, "supports", docLabel(empMatch.doc), `matches personal ${kind} of employee ${empLabel}`);
+      if (empMatch.item.stance === "neutral") {
+        set(
+          empMatch,
+          "supports",
+          docLabel(dr.doc),
+          `shares personal ${kind} with undisclosed counterparty ${subjLabel}`,
+        );
+      }
+      if (dr.subject) sharedContactLinks.push({ pid, subject: dr.subject, doc: dr.doc, kind });
+    }
+  }
+
   // Secondary cross-links: self-onboarding, missing disclosure, or self-entered payee setup on hidden employee↔counterparty links.
   for (const dr of byField(".onboarded_by").filter((d) => d.party?.person_id && d.item.stance === "neutral")) {
     const pid = dr.party!.person_id!;
@@ -505,6 +583,7 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
     const hhLink = householdLinks.find((l) => l.pid === pid && (!l.subject || l.subject === subj));
     const bankLink = sharedAcctLinks.find((l) => l.pid === pid && l.subject === subj);
     const addrLink = sharedAddrLinks.find((l) => l.pid === pid && l.subject === subj);
+    const contactLink = sharedContactLinks.find((l) => l.pid === pid && l.subject === subj);
     if (own) set(dr, "supports", `${docLabel(own.doc)} member`, who(own.party!));
     else if (hhLink)
       set(
@@ -515,11 +594,19 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
       );
     else if (bankLink) set(dr, "supports", docLabel(bankLink.doc), `onboarded counterparty sharing ${bankLink.acct}`);
     else if (addrLink) set(dr, "supports", docLabel(addrLink.doc), `onboarded counterparty at employee home address`);
+    else if (contactLink)
+      set(
+        dr,
+        "supports",
+        docLabel(contactLink.doc),
+        `onboarded counterparty sharing employee personal ${contactLink.kind}`,
+      );
   }
   for (const dr of byField(".none").filter((d) => d.party?.person_id && d.item.stance === "neutral")) {
     const pid = dr.party!.person_id!;
     const bankLink = sharedAcctLinks.find((l) => l.pid === pid);
     const addrLink = sharedAddrLinks.find((l) => l.pid === pid);
+    const contactLink = sharedContactLinks.find((l) => l.pid === pid);
     if (bankLink)
       set(
         dr,
@@ -533,6 +620,13 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
         "supports",
         docLabel(addrLink.doc),
         `no interest declared despite home address match with ${nodes.get(addrLink.subject)?.label ?? addrLink.subject}`,
+      );
+    else if (contactLink)
+      set(
+        dr,
+        "supports",
+        docLabel(contactLink.doc),
+        `no interest declared despite personal ${contactLink.kind} match with ${nodes.get(contactLink.subject)?.label ?? contactLink.subject}`,
       );
   }
   for (const dr of byField("payee_setup.entered_by").filter((d) => d.party?.person_id && d.item.stance === "neutral")) {
