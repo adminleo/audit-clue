@@ -8,7 +8,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { AnimatePresence, motion } from "motion/react";
 import { ENTER, MOVE, Reveal, popIn, rowExit } from "../motion.tsx";
 import { useSession } from "../session.tsx";
-import { type Team, type TeamDataset, useTeam } from "../team.ts";
+import { sameEmail, type Team, type TeamDataset, useTeam } from "../team.ts";
 import { Btn } from "../wb/ui.tsx";
 import type { Check, DatasetSummary, FileKind, LedgerResult, StoredDataset } from "./protocol.ts";
 import { deleteDataset, listDatasets, saveDataset, sizeOf, storageUse } from "./store.ts";
@@ -931,7 +931,7 @@ function SharedList({
   const { user } = useSession();
   const [confirming, setConfirming] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const owner = team.owner_id === user.user_id;
+  const owner = sameEmail(team.owner_email, user.email);
   return (
     <section aria-labelledby="team-datasets" className="mt-12">
       <div className="flex flex-wrap items-baseline justify-between gap-3">
@@ -955,7 +955,7 @@ function SharedList({
         <ul className="mt-3 overflow-hidden rounded-2xl border border-line bg-panel">
           <AnimatePresence initial={false}>
             {shared.list.map((d) => {
-              const mine = d.created_by.user_id === user.user_id;
+              const mine = sameEmail(d.created_by.email, user.email);
               return (
                 <motion.li
                   key={d.dataset_id}
@@ -966,7 +966,7 @@ function SharedList({
                   className="border-b border-line last:border-b-0"
                 >
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3 md:px-5">
-                    <div className="min-w-0 flex-1">
+                    <div className="w-full min-w-0 sm:w-auto sm:flex-1">
                       <p className="truncate text-[14px] font-medium text-ink">{d.name}</p>
                       <p className="mt-0.5 text-[13px] text-ink-2 tabular-nums">
                         {[
@@ -1053,7 +1053,7 @@ function SavedList({
               className="border-b border-line last:border-b-0"
             >
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3 md:px-5">
-                <div className="min-w-0 flex-1">
+                <div className="w-full min-w-0 sm:w-auto sm:flex-1">
                   <p className="truncate text-[14px] font-medium text-ink">{d.name}</p>
                   <p className="mt-0.5 text-[13px] text-ink-2 tabular-nums">
                     {[

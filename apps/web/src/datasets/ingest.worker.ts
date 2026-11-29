@@ -39,7 +39,8 @@ async function kindOf(file: File): Promise<FileKind> {
   if (zip && OFFICE.test(file.name)) return "document";
   if (zip) return "archive";
   if (head[0] === 0x1f && head[1] === 0x8b) return "table";
-  if (/\.(csv|tsv)$/i.test(file.name)) return "table";
+  // A ".csv.gz" that is not gzip (a server or browser already unpacked it) is still a table: gzip is sniffed, not named.
+  if (/\.(csv|tsv)(\.gz)?$/i.test(file.name)) return "table";
   return IMAGE.test(file.name) ? "image" : "document";
 }
 

@@ -178,4 +178,4 @@ Schemas: `packages/contracts/src/workbench.ts` (`Wb*`). All behind the session g
 
 ## Team API (server-local, not in packages/contracts)
 
-`GET/POST /api/team`, `POST /api/team/join`, `POST /api/team/leave`, `GET/POST /api/team/datasets`, `DELETE /api/team/datasets/:dataset_id`: teams with a 6-letter join code (one team per user) and datasets the browser processed, stored in ClickHouse Cloud for the whole team. Every route needs a session. Shapes, limits and storage are in `apps/server/src/teams/README.md`.
+`GET/POST /api/team`, `POST /api/team/join`, `POST /api/team/leave`, `GET/POST /api/team/datasets`, `DELETE /api/team/datasets/:dataset_id`: teams with a 6-letter join code (one team per email, kept in ClickHouse Cloud so every local server shares them; members are identified by email, the owner is the earliest-joined member) and datasets the browser processed, stored in ClickHouse Cloud for the whole team. Every route needs a session. Shapes, limits and storage are in `apps/server/src/teams/README.md`.
