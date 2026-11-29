@@ -1,10 +1,13 @@
 /**
  * The one irreversible action, at the bottom of the case: sending in the verdict. It says in plain words what is
  * sent, then "Confirm and send in" starts a Vonage step-up bound to exactly this draft (fresh for 10 minutes).
- * Submitting itself is not built yet.
+ * "Send accusation" unlocks only when the server's gates all pass (pbc/accuse.ts); on a laptop it shows the exact
+ * JSON instead and never sends.
  */
 import { useCallback, useState } from "react";
 import {
+  AccuseResult,
+  AccuseStatus,
   type AccusationDraft,
   type LoginResponse,
   LoginResponse as Challenge,
@@ -64,8 +67,8 @@ export function ReleaseGate({
   }, []);
 
   const fresh = status.data?.approved ? status.data : null;
+  const accuseUrl = `/api/wb/drafts/${encodeURIComponent(draft.draft_id)}/accuse`;
 
-  const verdictWord = verdict === "proven" ? "proven" : verdict === "strong" ? "strong, not proven" : verdict;
   return (
     <section id="send-verdict" aria-label="Send in the verdict" className="rounded-xl border border-line bg-panel p-5">
       <h2 className="text-[17px] font-semibold">Send in the verdict</h2>
@@ -79,12 +82,24 @@ export function ReleaseGate({
             , with <span className="num">{draft.neighbours_cleared.length}</span> colleagues cleared
           </>
         )}
-        . You confirm it on your phone; the confirmation holds for 10 minutes and only for this draft.
+        . You confirm it on your phone; the confirmation holds for 10 minutes and only for this accusation.
       </p>
 
       {error && (
-        <p role="alert" className="mt-3 text-[14px] text-fraud">
+        <p role="alert" className="mt-3 text-[14px] text-refutes">
           {error}
+        </p>
+      )}
+
+      {draft.needs.length > 0 && draft.document_ids.length === 0 && (
+        <p className="mt-3 text-[14px]">
+          <b>Needs documents.</b> Request first:{" "}
+          {draft.needs.map((n) => (
+            <span key={n.tx_id} className="num">
+              {n.tx_id}
+            </span>
+          ))}
+          . Then run the proof check.
         </p>
       )}
 
@@ -96,10 +111,7 @@ export function ReleaseGate({
             <p className="font-medium text-checked">
               Confirmed by {user.name} at {clock(fresh.approved_at!)} · valid until {clock(fresh.expires_at!)}
             </p>
-            <p className="mt-1 text-[13px] text-ink-2">
-              Submitting the accusation itself is not built yet: the sender will use this confirmation once, for this
-              draft, within the 10 minutes.
-            </p>
+            <SendAccusation url={accuseUrl} onSent={reload} />
           </div>
         ) : challenge ? (
           <div>
@@ -121,13 +133,13 @@ export function ReleaseGate({
             </Btn>
             <p className="mt-2 text-[13px] text-muted">
               {verdict
-                ? `The proof check says “${verdictWord}”. Only a proven verdict can be sent: a wrong accusation costs points.`
+                ? `The proof check says “${verdict}”. Only a proven verdict can be sent: a wrong accusation costs points.`
                 : "The proof check has not run yet. Only a proven verdict can be sent."}
             </p>
           </div>
-        ) : draft.status !== "ready" ? (
+        ) : draft.document_ids.length === 0 ? (
           <p className="text-[14px] text-muted">
-            The draft is {draft.status}: it can be sent once all its documents are received and linked.
+            Sending needs at least one received document cited in the accusation; the send checks the rest.
           </p>
         ) : (
           <Btn kind="primary" disabled={busy} onClick={() => void release()}>
@@ -136,5 +148,85 @@ export function ReleaseGate({
         )}
       </div>
     </section>
+  );
+}
+
+/** The gates the server checks before /accuse, the exact JSON, and the one button that sends it. */
+export function SendAccusation({ url, onSent }: { url: string; onSent: () => void }) {
+  const state = useApi(url, AccuseStatus);
+  const [result, setResult] = useState<AccuseResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const s = state.data;
+
+  async function send() {
+    setBusy(true);
+    setError(null);
+    try {
+      setResult(await api(url, AccuseResult, post({})));
+      onSent();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+      state.reload();
+    }
+  }
+
+  if (!s) return <p className="mt-3 mb-0 text-[13px] text-muted">{state.error ?? "Checking the gates…"}</p>;
+  return <AccuseView s={s} result={result} error={error} busy={busy} onSend={() => void send()} />;
+}
+
+/** What the sender shows: the button only when every gate passes, else the failed gates; on a laptop the JSON. */
+export function AccuseView({
+  s,
+  result,
+  error,
+  busy,
+  onSend,
+}: {
+  s: AccuseStatus;
+  result: AccuseResult | null;
+  error: string | null;
+  busy: boolean;
+  onSend: () => void;
+}) {
+  const failed = s.gates.filter((g) => !g.ok);
+  return (
+    <div className="mt-4">
+      {result ? (
+        <p className="m-0 font-medium">
+          {result.sent
+            ? `Sent · accusation ${result.accusation_id ?? "recorded"}`
+            : `Not accepted (HTTP ${result.http_status})`}
+        </p>
+      ) : s.can_send ? (
+        <Btn kind="primary" disabled={busy} onClick={onSend}>
+          {busy ? "Sending…" : "Send accusation"}
+        </Btn>
+      ) : (
+        <p className="m-0 text-[13px] text-muted">Not sendable yet:</p>
+      )}
+      {error && (
+        <p role="alert" className="mt-2 mb-0 text-[13px] text-refutes">
+          {error}
+        </p>
+      )}
+      {failed.length > 0 && (
+        <ul className="mt-3 mb-0 pl-5 text-[13px] text-muted">
+          {failed.map((g) => (
+            <li key={g.id}>{g.detail}</li>
+          ))}
+        </ul>
+      )}
+      {s.preview_only && (
+        <details className="mt-3 text-[13px]">
+          <summary className="cursor-pointer text-muted">Exact JSON the challenge server would receive</summary>
+          <pre className="mt-2 overflow-x-auto rounded-md border border-line bg-bg p-3 text-[12px]">
+            {JSON.stringify(s.payload, null, 2)}
+          </pre>
+        </details>
+      )}
+    </div>
   );
 }

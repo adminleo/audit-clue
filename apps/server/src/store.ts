@@ -1,5 +1,5 @@
 /** File-backed state per dataset (CONTRACTS.md "Storage layout"): leads, evidence, drafts, accusation log. */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { AccusationDraft, EvidenceItem, Lead } from "@audit-clue/contracts";
@@ -49,6 +49,20 @@ export class Store {
         .map((r) => r.draft)
         .filter((draft) => !ids.has(draft.draft_id)),
     ];
+  }
+
+  /** Writes the stored drafts (state/<dataset>/drafts.json) atomically: beside the file, then renamed. */
+  saveDrafts(drafts: AccusationDraft[]) {
+    mkdirSync(this.cfg.stateDir, { recursive: true });
+    const path = join(this.cfg.stateDir, "drafts.json");
+    writeFileSync(`${path}.tmp`, JSON.stringify(z.array(AccusationDraft).parse(drafts), null, 2) + "\n");
+    renameSync(`${path}.tmp`, path);
+  }
+
+  /** Replaces one stored draft by its id. */
+  updateDraft(draft: AccusationDraft) {
+    const stored = readJson(join(this.cfg.stateDir, "drafts.json"), AccusationDraft);
+    this.saveDrafts(stored.map((d) => (d.draft_id === draft.draft_id ? draft : d)));
   }
 
   accusationLog() {
