@@ -44,6 +44,20 @@ export async function proveDraft(
   return verdict;
 }
 
+/** The reader's evidence over these received documents (read only from the folder the PBC client wrote them to). */
+export async function evidenceFor(cfg: Config, db: Db, pbc: PbcClient, documentIds: readonly string[]) {
+  const received = await receivedRefs(pbc);
+  const cited = received.filter((r) => r.document_id && documentIds.includes(r.document_id));
+  const { docs } = await readBundle(cited, { doclingUrl: Bun.env.DOCLING_URL || null, roots: [pbc.docDir] });
+  const built = buildEvidence(docs, {
+    dataset: cfg.dataset,
+    directory: await loadDirectory(db),
+    payments: await loadPayments(db, docs),
+    entryOwners: await loadEntryOwners(db, docs),
+  });
+  return { received, docs, built };
+}
+
 /** The proof check alone, written nowhere: for reading the verdict back (the case narrative), not for recording it. */
 export async function computeProof(
   cfg: Config,
@@ -53,16 +67,7 @@ export async function computeProof(
   input: unknown,
 ): Promise<ProofVerdict> {
   const payload = SubmissionPayload.parse(input);
-  const received = await receivedRefs(pbc);
-  const cited = received.filter((r) => r.document_id && payload.document_ids.includes(r.document_id));
-  // Cited documents are received PBC files: read only from the folder the client wrote them to.
-  const { docs } = await readBundle(cited, { doclingUrl: Bun.env.DOCLING_URL || null, roots: [pbc.docDir] });
-  const built = buildEvidence(docs, {
-    dataset: cfg.dataset,
-    directory: await loadDirectory(db),
-    payments: await loadPayments(db, docs),
-    entryOwners: await loadEntryOwners(db, docs),
-  });
+  const { received, docs, built } = await evidenceFor(cfg, db, pbc, payload.document_ids);
   const dates = await db.rows<{ tx_id: string; d: string }>(
     "SELECT tx_id, toString(min(posting_date)) AS d FROM ledger WHERE tx_id IN {t:Array(String)} GROUP BY tx_id",
     { t: payload.transaction_ids },

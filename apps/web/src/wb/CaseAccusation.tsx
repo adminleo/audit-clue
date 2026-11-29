@@ -2,8 +2,8 @@
  * The accusation on the case page, so the case explains itself from the conclusion back to the records: the verdict,
  * the proof check with each check opening the document it rests on, the documents by file name and the entries.
  * Every chip opens the original in the evidence panel. Sending in the verdict is at the bottom of the case
- * (SendVerdict, with the phone step-up). The proof
- * check reads only documents already received: it spends no units.
+ * (SendVerdict, with the phone step-up). A prepared draft without documents shows the request it waits for instead.
+ * The proof check reads only documents already received: it spends no units.
  */
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation } from "react-router";
@@ -103,9 +103,11 @@ function OneAccusation({ draft, last }: { draft: AccusationDraft; last: Verdict[
     setBusy(false);
   }
 
+  const waiting = draft.document_ids.length === 0;
   // The verdict on record is shown at once; the checks behind it are read when the page opens (received files only).
+  // A prepared draft without documents has nothing to check yet.
   useEffect(() => {
-    void check();
+    if (!waiting) void check();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft.draft_id]);
 
@@ -118,11 +120,13 @@ function OneAccusation({ draft, last }: { draft: AccusationDraft; last: Verdict[
         >
           {draft.status === "withdrawn"
             ? "Withdrawn"
-            : busy && !proof
-              ? "Checking the proof…"
-              : verdict
-                ? VERDICT[verdict].word
-                : "Proof not checked"}
+            : waiting
+              ? "Needs documents"
+              : busy && !proof
+                ? "Checking the proof…"
+                : verdict
+                  ? VERDICT[verdict].word
+                  : "Proof not checked"}
         </span>
         <span className="ml-auto">
           <button
@@ -133,7 +137,24 @@ function OneAccusation({ draft, last }: { draft: AccusationDraft; last: Verdict[
             Send in the verdict ↓
           </button>
         </span>
+        {draft.status === "sent" && (
+          <span className="rounded-full bg-checked-soft px-2.5 py-0.5 text-[12px] font-medium text-checked">
+            Sent{draft.response?.accusation_id ? ` · ${draft.response.accusation_id}` : ""}
+          </span>
+        )}
       </div>
+
+      {waiting && draft.needs.length > 0 && (
+        <p className="mt-3 text-[14px] text-ink-2">
+          Waiting for the planned request:{" "}
+          {draft.needs.map((n) => (
+            <span key={n.tx_id} className="num font-medium">
+              {n.tx_id}
+            </span>
+          ))}
+          . Request it on its step of the case trail; once its documents are cited, the proof check runs here.
+        </p>
+      )}
 
       <p className="mt-3 text-[14px] leading-relaxed text-ink-2">
         {full ? draft.reasoning : firstSentences(draft.reasoning)}{" "}
@@ -199,6 +220,7 @@ function OneAccusation({ draft, last }: { draft: AccusationDraft; last: Verdict[
           ))}
         </div>
       </div>
+      {verdict === "proven" && draft.status !== "sent" && <ReleaseGate draft={draft} verdict={verdict} />}
     </article>
   );
 }
