@@ -13,6 +13,7 @@ export const TABLE = {
   ledger: `${TEAM_DB}.ledger_lines`,
   tables: `${TEAM_DB}.record_tables`,
   documents: `${TEAM_DB}.documents`,
+  drafts: `${TEAM_DB}.team_drafts`,
 } as const;
 
 const SCHEMA = [
@@ -41,6 +42,12 @@ const SCHEMA = [
     team_id String, dataset_id String, path String, title String, format String, method LowCardinality(String),
     pages UInt16, markdown String
   ) ENGINE = MergeTree ORDER BY (team_id, dataset_id, path)`,
+  // Accusation drafts (drafts.ts): a new row per change, the highest version wins (read with FINAL).
+  `CREATE TABLE IF NOT EXISTS ${TABLE.drafts} (
+    team_id String, dataset LowCardinality(String), draft_id String, version UInt64,
+    updated_at DateTime64(3, 'UTC'), updated_by String, env LowCardinality(String),
+    draft String, verdict LowCardinality(String), accuse_status LowCardinality(String), accusation_id String
+  ) ENGINE = ReplacingMergeTree(version) ORDER BY (team_id, dataset, draft_id)`,
   // Added after the first datasets were stored: which column holds each ledger role (teams/open.ts reads it).
   `ALTER TABLE ${TABLE.datasets} ADD COLUMN IF NOT EXISTS ledger_roles String DEFAULT '{}' AFTER ledger_source_columns`,
 ];

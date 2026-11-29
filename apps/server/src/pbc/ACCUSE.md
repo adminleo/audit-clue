@@ -2,7 +2,7 @@
 
 The only code that talks to `/api/{dataset}/accuse` is `AccuseClient` in `accuse.ts`. A wrong accusation costs
 points and is counted, so sending is closed by default and every send has to pass every gate below. Nothing in this
-flow requests documents: requests go through the Requests page (`PbcClient`), never through the sender.
+flow requests documents: requests go through the request buttons on the case trail (`PbcClient`), never through the sender.
 
 ## Switches
 
@@ -60,17 +60,27 @@ It makes no request and sends nothing.
 
 ## On the day
 
-Sending runs on the production server, and the documents gate reads the received documents from **that server's**
-cache (`/opt/audit-clue/cache/<dataset>/pbc` and `docs`). The production template keeps requests off the server
-(no token, dry run, budget 0). Decide one of these before the day:
+Proof, Freigeben and accusations run on the production server, never on a laptop; nothing is copied by hand.
+Token, Final budget and `AUDIT_CLUE_ACCUSE=on` go into the server's `.env` only when Leo says so
+(`deploy/env.production.example` keeps them commented and empty). Drafts, requests and documents get there like this:
 
-- requests run on the server too (token, `AUDIT_CLUE_DRY_RUN=0`, the budget set there), or
-- the laptop that made the requests copies its `cache/<dataset>/`, `state/<dataset>/drafts.json` and
-  `logs/<dataset>/` to the server first.
+- **Drafts:** the laptop prepares them and shares them with its team (`accuse:prepare --team-of <email>`,
+  `audit_clue_teams.team_drafts`, see `teams/drafts.ts`). The production server shows the team's drafts on the case
+  card and writes back the documents a draft picked up, the proof verdict and the accusation status (sent with its
+  ID, or withdrawn); never documents or the token.
+- **Requests:** one planned entry per draft (`needs`). Whoever sends it (the production server, or a teammate's app),
+  it goes through the team's request log `audit_clue_requests` (#124), so every app sees it and nothing is requested
+  twice. The production server pulls the response into its cache and downloads the documents (not metered).
+- **Pick-up:** when a draft's planned entry is in the cache, the draft takes that response's document IDs; a subject
+  case takes the person the documents name, with the staff directory's name and employee number; then the proof
+  check runs and the result goes to the team table (`review/pickup.ts`). Once it cites documents, nothing changes it
+  automatically any more.
+- **Leads:** the production server runs detect on the same Final files. Detection is not fully deterministic today
+  (two runs on one commit differ in a few example entries, scores and three revenue cut-off lead IDs), so drafts keep
+  their own entries, person and planned request instead of pointing at a lead.
 
-1. **Request:** send the one planned request per case from the Requests page.
-2. **Read:** the reader and attribution run on what came back; a subject case gets its person, name and employee ID.
-3. **Cite:** add the received document IDs to the draft and run the proof check.
-4. **Release:** if it says proven, an admin or auditor confirms **Freigeben** by phone.
-5. **Send:** within 10 minutes, **Send accusation** appears. Sending uses up that approval.
-6. **Withdraw:** a sent accusation is withdrawn through `AccuseClient.withdraw` (the ID is in `accuse.jsonl`).
+1. **Request:** the one planned entry per draft, in the shared order (engine order), from the case trail or a teammate's app, only once the budget is raised.
+2. **Pick-up:** the draft takes the documents (and, for a subject case, the person) and the proof check runs by itself.
+3. **Release:** if it says proven, an admin or auditor confirms **Freigeben** by phone.
+4. **Send:** within 10 minutes, **Send accusation** appears. Sending uses up that approval.
+5. **Withdraw:** a sent accusation is withdrawn through `AccuseClient.withdraw` (the ID is in `accuse.jsonl`).
