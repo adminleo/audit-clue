@@ -220,7 +220,6 @@ function OneAccusation({ draft, last }: { draft: AccusationDraft; last: Verdict[
           ))}
         </div>
       </div>
-      {verdict === "proven" && draft.status !== "sent" && <ReleaseGate draft={draft} verdict={verdict} />}
     </article>
   );
 }
@@ -261,6 +260,7 @@ export function SendVerdict({ personId }: { personId: string }) {
   }, [draft, hash]);
   if (!draft) return null;
   if (draft.status === "withdrawn") return <Withdrawn draft={draft} />;
+  if (draft.status === "sent") return <Sent draft={draft} />;
   const verdict = progress.data?.proof.find((p) => p.draft_id === draft.draft_id)?.verdict ?? null;
   return (
     <div className="space-y-3">
@@ -352,6 +352,26 @@ function Withdraw({ draft }: { draft: AccusationDraft }) {
         </div>
       )}
     </div>
+  );
+}
+
+/** A verdict already sent in: nothing more to confirm here (withdrawing it is done at the challenge). */
+function Sent({ draft }: { draft: AccusationDraft }) {
+  const id = draft.response?.accusation_id;
+  return (
+    <section id="send-verdict" aria-label="Verdict sent" className="rounded-xl border border-line bg-panel p-5">
+      <h2 className="text-[17px] font-semibold">Verdict sent</h2>
+      <p className="mt-1.5 text-[14px] text-ink-2">
+        The accusation of <span className="font-medium text-ink">{draft.name}</span> was sent in
+        {id ? (
+          <>
+            {" "}
+            as <span className="num">{id}</span>
+          </>
+        ) : null}
+        .
+      </p>
+    </section>
   );
 }
 
