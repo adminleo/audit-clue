@@ -190,18 +190,22 @@ function draw(path: SVGPathElement, p: number) {
 /**
  * Flies the last launch to `target` (the drawer's body) and lands it on the exact line the source shows; the marks
  * then stay tied to the chip and the line. Returns the cleanup (the source closes or another opens). Without a fresh
- * launch, with reduced motion, or for a `source` that already flew this session, the target just shows: opening a
- * source is done all day, and the connection only needs drawing once.
+ * launch or with reduced motion the target just shows. A `source` that already flew this session is not drawn in
+ * again (opening a source is done all day): its marks appear at once and stay, like a first opening's.
  */
 export function land(target: HTMLElement, source?: string): () => void {
   // The launch is used up only by a flight that lands: an effect run twice (React's dev check) or cancelled early
   // flies again instead of losing it.
   const from = launched;
-  if (!from || performance.now() - from.at > FRESH_MS || reduced() || (!from.instant && source && flown.has(source)))
-    return () => {};
+  if (!from || performance.now() - from.at > FRESH_MS || reduced()) return () => {};
+  // A source opened again keeps its marks but is not drawn in again: the loops and the line appear at once.
+  const still = !!source && flown.has(source);
+  const loopMs = still ? 0 : LOOP_MS;
+  const lineMs = still ? 0 : LINE_MS;
+  const part = (t: number, ms: number) => (ms ? clamp(t / ms) : t >= 0 ? 1 : 0);
   current?.();
 
-  if (!from.instant) target.classList.add("wb-paper-wait");
+  if (!from.instant && !still) target.classList.add("wb-paper-wait");
   const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#2547d0";
   const pen = {
     fill: "none",
@@ -257,38 +261,36 @@ export function land(target: HTMLElement, source?: string): () => void {
     const t = now - start;
     // The panel may still be sliding in and the source still loading: the line is looked for every frame, and the
     // pen waits at the chip until it is there.
-    const found = findLine(target, t >= LOOP_MS + WAIT_MS);
+    const found = findLine(target, t >= loopMs + WAIT_MS);
     if (found) targetLine = found;
     if (targetLine && !scrolled && !inView(boxOf(targetLine), target)) {
       scrolled = true;
       (targetLine.frame ?? targetLine.el).scrollIntoView({ block: "center" });
       if (targetLine.frame) targetLine.el.scrollIntoView({ block: "center" });
     }
-    if (lineAt === null && t >= LOOP_MS && targetLine) lineAt = t;
+    if (lineAt === null && t >= loopMs && targetLine) lineAt = t;
     const b = place();
-    draw(left, easeOut(clamp(t / LOOP_MS)));
+    draw(left, easeOut(part(t, loopMs)));
     if (!targetLine || !b) {
       raf = requestAnimationFrame(frame);
       return;
     }
     const lt = lineAt === null ? -1 : t - lineAt;
-    draw(line, easeInOut(clamp(lt / LINE_MS)));
-    draw(right, easeOut(clamp((lt - LINE_MS) / LOOP_MS)));
+    draw(line, easeInOut(part(lt, lineMs)));
+    draw(right, easeOut(part(lt - lineMs, loopMs)));
 
     // The source lands as the pen reaches it.
-    if (!landed && lt >= LINE_MS) {
+    if (!landed && lt >= lineMs) {
       landed = true;
       if (source) flown.add(source);
       if (launched === from) launched = null;
       const tr = target.getBoundingClientRect();
       target.style.setProperty("--land-x", `${b.x - tr.left}px`);
       target.style.setProperty("--land-y", `${Math.max(0, b.y - tr.top)}px`);
-      if (!from.instant) {
-        target.classList.remove("wb-paper-wait");
-        target.classList.add("wb-paper-land");
-      }
+      target.classList.remove("wb-paper-wait");
+      if (!from.instant && !still) target.classList.add("wb-paper-land");
     }
-    if (lineAt === null || lt < LINE_MS + LOOP_MS) {
+    if (lineAt === null || lt < lineMs + loopMs) {
       raf = requestAnimationFrame(frame);
       return;
     }
