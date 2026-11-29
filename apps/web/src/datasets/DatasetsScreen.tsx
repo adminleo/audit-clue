@@ -13,7 +13,7 @@ import { openDataset, teamDatasetKey } from "../dataset.ts";
 import { sameEmail, type Team, type TeamDataset, useTeam } from "../team.ts";
 import { Btn } from "../wb/ui.tsx";
 import type { Check, DatasetSummary, FileKind, LedgerResult, StoredDataset } from "./protocol.ts";
-import { deleteDataset, listDatasets, saveDataset, sizeOf, storageUse } from "./store.ts";
+import { deleteDataset, listDatasets, loadDataset, saveDataset, sizeOf, storageUse } from "./store.ts";
 import { deleteTeamDataset, listTeamDatasets, shareDataset } from "./team.ts";
 import { PAGE } from "../page.ts";
 import { type EntryState, type FileJob, type ModelDownload, useIngest } from "./useIngest.ts";
@@ -711,7 +711,7 @@ export function Datasets() {
           <p className="mt-1 max-w-[70ch] text-[14px] text-muted">
             {team
               ? `Bring in a company's ledger and records. They are read in this browser; the result is shared with ${team.name}.`
-              : "Bring in a company's ledger and records. Everything is read and kept in this browser; nothing is uploaded. Join a team on your Account page to share datasets."}
+              : "Bring in a company's ledger and records. Everything is read and kept in this browser; sharing with a team needs ClickHouse, which this server does not have."}
           </p>
         </div>
       </div>
@@ -906,7 +906,9 @@ export function Datasets() {
       </div>
 
       {team && <SharedList team={team} shared={shared} onChange={refreshShared} />}
-      {saved.length > 0 && <SavedList saved={saved} space={space} onChange={refreshSaved} />}
+      {saved.length > 0 && (
+        <SavedList saved={saved} space={space} team={team ?? null} onChange={refreshSaved} onShared={refreshShared} />
+      )}
     </div>
   );
 }
@@ -1033,13 +1035,37 @@ function SharedList({
 function SavedList({
   saved,
   space,
+  team,
   onChange,
+  onShared,
 }: {
   saved: DatasetSummary[];
   space: Awaited<ReturnType<typeof storageUse>>;
+  team: Team | null;
   onChange: () => void;
+  onShared: () => void;
 }) {
   const [confirming, setConfirming] = useState<string | null>(null);
+  const [sharing, setSharing] = useState<{ id: string; sent: number } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  /** Sends a dataset kept in this browser to the team, as the naming step does; the copy here stays. */
+  async function share(id: string) {
+    setError(null);
+    setSharing({ id, sent: 0 });
+    try {
+      const stored = await loadDataset(id);
+      if (!stored) throw new Error("This dataset is no longer in this browser.");
+      const { id: _id, createdAt: _createdAt, ...draft } = stored;
+      await shareDataset(draft, (sent) => setSharing({ id, sent }));
+      onShared();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSharing(null);
+    }
+  }
+
   return (
     <section aria-labelledby="saved-datasets" className="mt-12">
       <div className="flex flex-wrap items-baseline justify-between gap-3">
@@ -1054,8 +1080,15 @@ function SavedList({
         )}
       </div>
       <p className="mt-1 text-[13px] text-muted">
-        These stay in this browser. Only datasets shared with your team open in the Analyst.
+        {team
+          ? `These stay in this browser until you share them with ${team.name}; only shared datasets open in the Analyst.`
+          : "These stay in this browser. Sharing needs ClickHouse, which this server does not have."}
       </p>
+      {error && (
+        <p role="alert" className="mt-3 text-[13px] text-fraud">
+          {error}
+        </p>
+      )}
       <ul className="mt-3 overflow-hidden rounded-2xl border border-line bg-panel">
         <AnimatePresence initial={false}>
           {saved.map((d) => (
@@ -1083,6 +1116,11 @@ function SavedList({
                 <span className="text-[13px] text-muted tabular-nums">
                   {day.format(new Date(d.createdAt))} · {size(d.bytes)}
                 </span>
+                {team && confirming !== d.id && (
+                  <Btn size="sm" disabled={sharing !== null} onClick={() => void share(d.id)}>
+                    {sharing?.id === d.id ? `Sharing… ${Math.round(sharing.sent * 100)}%` : "Share with team"}
+                  </Btn>
+                )}
                 {confirming === d.id ? (
                   <span className="flex items-center gap-2">
                     <span className="text-[13px] text-ink-2">Remove for good?</span>

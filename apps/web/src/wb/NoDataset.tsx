@@ -25,25 +25,19 @@ export function NoDataset() {
       <h1 className="text-[26px] font-semibold tracking-[-0.02em]">No dataset yet</h1>
       <p className="mt-2 max-w-[60ch] text-[14px] text-ink-2">
         {team
-          ? `The Analyst works on a dataset shared with ${team.name}. Bring in a company's ledger and records on the Datasets page and share them with the team.`
-          : "The Analyst works on a dataset shared with your team. Join or create a team on your Account page, then bring in a company's ledger and records on the Datasets page."}
+          ? `The Analyst works on datasets shared with ${team.name}. On the Datasets page, bring in a company's ledger and records, or share one you saved on this device.`
+          : "The Analyst works on datasets shared with your team, and this server has no ClickHouse to share them with."}
       </p>
-      <p className="mt-5 flex flex-wrap gap-3 text-[14px]">
-        <Link
-          to="/app/datasets"
-          className="rounded-md bg-accent px-3.5 py-2 font-medium text-white hover:bg-[#1d3cb3] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-        >
-          Go to Datasets
-        </Link>
-        {!team && (
+      {team && (
+        <p className="mt-5 text-[14px]">
           <Link
-            to="/app/account"
-            className="rounded-md border border-line-2 px-3.5 py-2 font-medium text-ink hover:border-ink-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            to="/app/datasets"
+            className="inline-block rounded-md bg-accent px-3.5 py-2 font-medium text-white hover:bg-[#1d3cb3] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
           >
-            Your team
+            Go to Datasets
           </Link>
-        )}
-      </p>
+        </p>
+      )}
     </div>
   );
 }

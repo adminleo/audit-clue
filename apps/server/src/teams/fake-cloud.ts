@@ -6,7 +6,7 @@
  */
 import { Cloud, type CloudHttp } from "../cloud.ts";
 import { TABLE } from "./schema.ts";
-import { SQL } from "./teams.ts";
+import { MOVE_SQL, SQL } from "./teams.ts";
 
 export type Call = {
   /** The statement: the `query` URL parameter (inserts) or the request body (everything else). */
@@ -64,6 +64,12 @@ export function fakeCloud(opts: FakeOptions = {}): FakeCloud {
 
     if (sql.startsWith("INSERT INTO")) {
       const table = sql.match(/^INSERT INTO (\S+)/)![1]!;
+      // A solo team's datasets copied to the team its member moved to (teams.ts `MOVE_SQL`).
+      if (MOVE_SQL.includes(sql)) {
+        for (const r of rows(table).filter((r) => r.team_id === params.from))
+          rows(table).push({ ...r, team_id: params.to });
+        return new Response("");
+      }
       if (sql.endsWith("FORMAT JSONEachRow"))
         for (const line of String(call.body).split("\n")) rows(table).push(JSON.parse(line));
       // The gzip CSV of a ledger: one marker row per upload is enough to see it written and deleted.

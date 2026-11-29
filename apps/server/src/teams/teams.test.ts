@@ -7,6 +7,8 @@ import { type Call, fakeCloud, type FakeCloud, labels } from "./fake-cloud.ts";
 import { TABLE } from "./schema.ts";
 import {
   createTeam,
+  ensureTeam,
+  personalTeamName,
   joinTeam,
   leaveTeam,
   newTeamCode,
@@ -129,18 +131,61 @@ describe("create and join", () => {
     ]);
   });
 
-  test("one team per email: no second team, no joining another while in one", async () => {
+  test("in a team with others: no second team, no joining another", async () => {
     const { cloud, tables } = fakeCloud();
     const first = await created(cloud, ada, "Ada's");
-    const other = await created(cloud, bob, "Bob's");
+    await joined(cloud, bob, first.code);
+    const other = await created(cloud, cy, "Cy's");
     expect(await createTeam(cloud, ada, "Again")).toEqual({ refused: "in_team" });
     expect(await joinTeam(cloud, ada, other.code)).toEqual({ refused: "in_team" });
     // A member is refused before the code is looked at, wrong code or not.
     expect(await joinTeam(cloud, ada, "WRONGS")).toEqual({ refused: "in_team" });
     expect((await teamOf(cloud, ada.email))?.team_id).toBe(first.team_id);
-    expect((await teamOf(cloud, bob.email))?.members).toHaveLength(1);
+    expect((await teamOf(cloud, cy.email))?.members).toHaveLength(1);
     expect(tables[TABLE.teams]).toHaveLength(2);
-    expect(tables[TABLE.members]).toHaveLength(2);
+    expect(tables[TABLE.members]).toHaveLength(3);
+  });
+
+  test("alone in a team, joining another takes what it shared along and the old team goes away", async () => {
+    const { cloud, tables } = fakeCloud();
+    const solo = await created(cloud, ada, "Ada's");
+    const stored = await storeDataset(cloud, { teamId: solo.team_id, user: ada, upload: dataset() });
+    const crew = await created(cloud, bob, "Crew");
+    const team = await joined(cloud, ada, crew.code);
+    expect(team.members.map((m) => m.email)).toEqual([bob.email, ada.email]);
+    expect((await teamOf(cloud, ada.email))?.team_id).toBe(crew.team_id);
+    for (const table of datasetTables) {
+      expect(mine(tables, table, solo.team_id)).toEqual([]);
+      expect(mine(tables, table, crew.team_id).map((r) => r.dataset_id)).toEqual([stored.dataset_id]);
+    }
+    expect(tables[TABLE.teams]!.map((t) => t.team_id)).toEqual([crew.team_id]);
+    // Alone in a team, typing its own code changes nothing.
+    const cys = await created(cloud, cy, "Cy's");
+    expect(await joinTeam(cloud, cy, cys.code)).toMatchObject({ team: { team_id: cys.team_id } });
+    expect(tables[TABLE.teams]).toHaveLength(2);
+  });
+
+  test("alone in a team, creating another moves what it shared to the new one", async () => {
+    const { cloud, tables } = fakeCloud();
+    const solo = await created(cloud, ada, "Ada's");
+    const stored = await storeDataset(cloud, { teamId: solo.team_id, user: ada, upload: dataset() });
+    const renamed = await created(cloud, ada, "Audit Crew");
+    expect((await teamOf(cloud, ada.email))?.name).toBe("Audit Crew");
+    expect(mine(tables, TABLE.datasets, renamed.team_id).map((r) => r.dataset_id)).toEqual([stored.dataset_id]);
+    expect(tables[TABLE.teams]!.map((t) => t.team_id)).toEqual([renamed.team_id]);
+  });
+
+  test("someone in no team gets a personal team named after them, once; a member keeps their team", async () => {
+    const { cloud, tables } = fakeCloud();
+    tick();
+    const first = await ensureTeam(cloud, ada);
+    expect(first).toMatchObject({ created: true, team: { name: "Ada Tester's team", owner_email: ada.email } });
+    expect(await ensureTeam(cloud, ada)).toEqual({ team: first.team, created: false });
+    await joined(cloud, bob, first.team.code);
+    expect((await ensureTeam(cloud, bob)).team.team_id).toBe(first.team.team_id);
+    expect(tables[TABLE.teams]).toHaveLength(1);
+    expect(personalTeamName("  ")).toBe("My team");
+    expect(personalTeamName("x".repeat(80))).toHaveLength(60);
   });
 
   test("joining by code (any case, dashes, spaces) adds members after the earlier ones", async () => {
@@ -328,8 +373,8 @@ describe("shared by two servers", () => {
     const team = await created(a.cloud, ada);
     // Ada has a different local account on server B; only her email is the same.
     expect((await teamOf(serverB, ada.email))?.team_id).toBe(team.team_id);
-    expect(await createTeam(serverB, ada, "Second")).toEqual({ refused: "in_team" });
     const withBob = await joined(serverB, bob, team.code);
+    expect(await createTeam(serverB, ada, "Second")).toEqual({ refused: "in_team" });
     expect(withBob.members.map((m) => m.email)).toEqual([ada.email, bob.email]);
     expect((await teamOf(a.cloud, bob.email))?.members).toHaveLength(2);
     expect(await leaveTeam(serverB, ada.email)).toMatchObject({ owner_email: bob.email, owner_changed: true });
