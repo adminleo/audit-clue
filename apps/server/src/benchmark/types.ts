@@ -151,7 +151,8 @@ export type DecoyKind =
   | "clean_expense"
   | "active_advance_billing"
   | "approved_rehire"
-  | "framework_calloffs";
+  | "framework_calloffs"
+  | (string & {});
 
 export type PlantedDecoy = {
   decoyId: string;

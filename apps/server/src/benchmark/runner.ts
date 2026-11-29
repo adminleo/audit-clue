@@ -26,6 +26,8 @@ export type CandidateLead = {
   score: number;
   reason: string;
   candidateTxIds: string[];
+  /** Optional financial exposure (ledger debit sum across the lead's entries) for seriousness-first ordering. */
+  exposure?: number;
 };
 
 const PERSON_ID_RE = /\((p-\d+)\)/;
