@@ -4,6 +4,7 @@
  * ledger facts come in as plain values (see master.ts for the Db side).
  */
 import type { Dataset, EvidenceItem, GraphEdge, GraphNode } from "@audit-clue/contracts";
+import { normDate } from "./facts.ts";
 import type { Bbox, DocFacts, Fact, PartyRef, TextBox } from "./types.ts";
 import { verifyQuote } from "./quote.ts";
 
@@ -802,6 +803,7 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
       date: string | null;
       amt: string;
       rcptNo: string | null;
+      receiptAmt: number | null;
     };
     type ClaimSummary = {
       claimDoc: DocFacts;
@@ -841,7 +843,12 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
         const parts = (lineDr.fact.detail ?? "").split(" | ");
         const lineNum = Number(parts[0]?.match(/line\s+(\d+)/i)?.[1] ?? "0");
         const lineMerchant = normName(parts[1] ?? "");
-        const lineDate = (parts[2] ?? "").match(/\b(\d{4}-\d{2}-\d{2})\b/)?.[1] ?? null;
+        const lineDate = normDate(parts[2] ?? "");
+        const noteRcpt =
+          parts
+            .slice(3)
+            .join(" ")
+            .match(/\b(?:RCPT|RCT|REC|VCH|INV|R)[-\s#]?[A-Z0-9]*\d[A-Z0-9-]*\b/i)?.[0] ?? null;
 
         let rcptDoc = matchingReceipts.find(
           (r) => !usedReceipts.has(r) && lineNum > 0 && receiptLineNo(r.ref.filename) === lineNum,
@@ -861,11 +868,18 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
         ) {
           rcptDoc = matchingReceipts[0]!;
         }
-        const rcptNo = rcptDoc?.facts.find((f) => f.field === "expense_receipt.number")?.value ?? null;
+        const rcptNo = rcptDoc?.facts.find((f) => f.field === "expense_receipt.number")?.value ?? noteRcpt;
         const rcptMerchant = normName(rcptDoc?.facts.find((f) => f.field === "expense_receipt.merchant")?.value ?? "");
-        const rcptDate =
-          rcptDoc?.facts.find((f) => f.field === "expense_receipt.date")?.value.match(/\b(\d{4}-\d{2}-\d{2})\b/)?.[1] ??
-          null;
+        const rcptDate = normDate(rcptDoc?.facts.find((f) => f.field === "expense_receipt.date")?.value ?? "");
+        const rcptAmtDr = rcptDoc
+          ? drafts.find(
+              (d) =>
+                d.doc === rcptDoc &&
+                (d.item.field === "expense_receipt.amount" || d.item.field === "expense_receipt.receipt_total"),
+            )
+          : undefined;
+        const receiptAmtVal = rcptAmtDr ? Number(rcptAmtDr.fact.value) : NaN;
+        const receiptAmt = Number.isFinite(receiptAmtVal) ? receiptAmtVal : null;
         const claimed = Number(lineDr.fact.value);
         if (Number.isFinite(claimed)) {
           allClaimLines.push({
@@ -877,15 +891,13 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
             date: lineDate ?? rcptDate,
             amt: claimed.toFixed(2),
             rcptNo,
+            receiptAmt,
           });
         }
         if (!rcptDoc) continue;
         usedReceipts.add(rcptDoc);
 
-        const rcptAmtDr = drafts.find((d) => d.doc === rcptDoc && d.item.field === "expense_receipt.amount");
-        if (!rcptAmtDr) continue;
-        const receiptAmt = Number(rcptAmtDr.fact.value);
-        if (!Number.isFinite(claimed) || !Number.isFinite(receiptAmt)) continue;
+        if (!rcptAmtDr || receiptAmt === null || !Number.isFinite(claimed)) continue;
 
         if (claimed > receiptAmt + 0.01) {
           overclaimedCount += 1;
@@ -922,7 +934,8 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
       });
     }
 
-    // Cross-claim duplicate check: two distinct claim forms reusing the same receipt number or identical (merchant, date, amount).
+    // Cross-claim duplicate & split-receipt check: two distinct claim forms reusing the same receipt number
+    // or splitting the same (merchant, date) receipt across claims (never flags distinct receipt numbers or distinct dates).
     for (let i = 0; i < allClaimLines.length; i++) {
       const a = allClaimLines[i]!;
       for (let j = i + 1; j < allClaimLines.length; j++) {
@@ -935,23 +948,35 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
           continue;
         }
         const samePerson = Boolean(a.claimantId && b.claimantId && a.claimantId === b.claimantId);
+        // Require same claimant when claimant IDs are present on both forms (prevents flagging two colleagues sharing a receipt format).
+        if (a.claimantId && b.claimantId && !samePerson) continue;
         const sameReceipt = Boolean(a.rcptNo && b.rcptNo && a.rcptNo.toLowerCase() === b.rcptNo.toLowerCase());
-        const sameExpense =
+        const distinctReceipts = Boolean(a.rcptNo && b.rcptNo && a.rcptNo.toLowerCase() !== b.rcptNo.toLowerCase());
+        const sameMerchantDate =
           samePerson &&
-          a.amt === b.amt &&
+          !distinctReceipts &&
           Boolean(a.date && b.date && a.date === b.date) &&
           Boolean(a.merchant && b.merchant && a.merchant === b.merchant);
-        if (!sameReceipt && !sameExpense) continue;
-        // Require same claimant when claimant IDs are present on both forms (prevents flagging two colleagues sharing a receipt number format).
-        if (a.claimantId && b.claimantId && !samePerson) continue;
+        const sameExactExpense = sameMerchantDate && a.amt === b.amt;
+        const splitSameReceipt =
+          (sameReceipt && a.amt !== b.amt) ||
+          (sameMerchantDate &&
+            a.amt !== b.amt &&
+            ((a.receiptAmt !== null && Number(a.amt) < a.receiptAmt - 0.01) ||
+              (b.receiptAmt !== null && Number(b.amt) < b.receiptAmt - 0.01) ||
+              (a.receiptAmt === null && b.receiptAmt === null)));
+        if (!sameReceipt && !sameExactExpense && !splitSameReceipt) continue;
         const pid = a.claimantId ?? b.claimantId;
         if (pid) {
           a.lineDr.item.person_id ??= pid;
           b.lineDr.item.person_id ??= pid;
         }
-        const tag = sameReceipt ? `receipt ${a.rcptNo} (${a.amt})` : `${a.merchant} on ${a.date} (${a.amt})`;
-        set(a.lineDr, "supports", docLabel(b.claimDoc), `duplicate claim: same ${tag} also claimed on ${b.claimNo}`);
-        set(b.lineDr, "supports", docLabel(a.claimDoc), `duplicate claim: same ${tag} also claimed on ${a.claimNo}`);
+        const kindLabel = splitSameReceipt ? "split claim" : "duplicate claim";
+        const tag = sameReceipt
+          ? `receipt ${a.rcptNo} (${a.amt} / ${b.amt})`
+          : `${a.merchant} on ${a.date} (${a.amt} / ${b.amt})`;
+        set(a.lineDr, "supports", docLabel(b.claimDoc), `${kindLabel}: same ${tag} also claimed on ${b.claimNo}`);
+        set(b.lineDr, "supports", docLabel(a.claimDoc), `${kindLabel}: same ${tag} also claimed on ${a.claimNo}`);
         const sumA = claimSummaries.get(a.claimDoc);
         const sumB = claimSummaries.get(b.claimDoc);
         if (sumA) sumA.duplicateCount += 1;
@@ -1016,10 +1041,10 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
     const leaveDates = byField("personnel.leave_date");
     for (const dr of byField("bank_change_history.payroll_bank_change")) {
       const pid = dr.item.person_id ?? dr.doc.subject.person_id;
-      const changedOn = dr.fact.detail?.match(/\b(\d{4}-\d{2}-\d{2})\b/)?.[1] ?? null;
+      const changedOn = normDate(dr.fact.detail ?? "");
       if (!pid || !changedOn) continue;
       const leaveDr = leaveDates.find((l) => (l.item.person_id ?? l.doc.subject.person_id) === pid);
-      const leaveDate = leaveDr?.fact.value.match(/\b(\d{4}-\d{2}-\d{2})\b/)?.[1] ?? null;
+      const leaveDate = normDate(leaveDr?.fact.value ?? "");
       if (!leaveDate) continue;
       const rehireAction = hrActions.find(
         (h) =>
@@ -1067,10 +1092,10 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
         continue;
       }
       const targetPid = dr.fact.detail?.match(/\bp-\d{5}\b/)?.[0] ?? null;
-      const changedOn = dr.fact.detail?.match(/\b(\d{4}-\d{2}-\d{2})\b/)?.[1] ?? null;
+      const changedOn = normDate(dr.fact.detail ?? "");
       if (targetPid && changedOn) {
         const leaveDr = leaveDates.find((l) => (l.item.person_id ?? l.doc.subject.person_id) === targetPid);
-        const leaveDate = leaveDr?.fact.value.match(/\b(\d{4}-\d{2}-\d{2})\b/)?.[1] ?? null;
+        const leaveDate = normDate(leaveDr?.fact.value ?? "");
         const rehireAction = hrActions.find(
           (h) =>
             (h.doc.subject.person_id === targetPid || h.item.person_id === targetPid) &&

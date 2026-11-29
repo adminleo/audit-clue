@@ -1614,3 +1614,369 @@ test("Round 5 curveballs: P8 post-close CN reversals without COGS, P13 Treasury/
     world.oracle.cleanup();
   }
 });
+
+test("Round 6 subtle evasions: split_expense_claim (P3), supplier_velocity_shift (P2), and 14-day split_po (P6) catch evasions while suppressing multiday trips, bank migrations, and biweekly framework call-offs", () => {
+  const world = generateSyntheticCompany({
+    ...DEFAULT_PROFILES[0]!,
+    seed: 94801,
+    companyName: "Round Six Evasion Test Corp",
+  });
+  try {
+    const free = structuredClone(world.freeRecords);
+    const splitExpCulprit = free.staff[5]!;
+    const tripDecoy = free.staff[6]!;
+    const clerk = free.staff[1]!;
+    const mgrAppr = free.staff.find((s) =>
+      free.authority.some((a) => a.title === s.title && !/unlimited/i.test(a.approvalLimit)),
+    )!;
+    const mgrLimit = Number(free.authority.find((a) => a.title === mgrAppr.title)!.approvalLimit.replaceAll(",", ""));
+    const supShift = free.suppliers[0]!;
+    const supMigr = free.suppliers[1]!;
+    const supBurst = free.suppliers[2]!;
+    const supFramework = free.suppliers[3]!;
+
+    // Isolate Expense Claims, Accounts Payable, and Cash Disbursements for our test staff & suppliers.
+    const testEmps = new Set([splitExpCulprit.employeeNo, tripDecoy.employeeNo]);
+    const testSups = new Set([supShift.name, supMigr.name, supBurst.name, supFramework.name]);
+    free.ledger = free.ledger.filter((l) => {
+      for (const emp of testEmps) if (l.memo.includes(emp)) return false;
+      for (const s of testSups) if (l.memo.includes(s)) return false;
+      return true;
+    });
+
+    const pushExp = (txId: string, date: string, docNo: string, emp: string, amt: number) => {
+      free.ledger.push(
+        {
+          entryNumber: txId,
+          line: 1,
+          lineId: `${txId}-1`,
+          parentLineId: `${txId}-1`,
+          postingDate: date,
+          source: "Expense Claims",
+          documentNumber: docNo,
+          memo: `Expense reimbursement employee ${emp} claim ${docNo}`,
+          account: "Source account EXP 010 Travel expense",
+          debit: amt,
+          credit: 0,
+          preparer: clerk.name,
+          approver: null,
+          preparerId: clerk.personId,
+          approverId: null,
+        },
+        {
+          entryNumber: txId,
+          line: 2,
+          lineId: `${txId}-2`,
+          parentLineId: `${txId}-1`,
+          postingDate: date,
+          source: "Expense Claims",
+          documentNumber: docNo,
+          memo: `Expense reimbursement employee ${emp} claim ${docNo}`,
+          account: "Source account CASH 001 Cash",
+          debit: 0,
+          credit: amt,
+          preparer: clerk.name,
+          approver: null,
+          preparerId: clerk.personId,
+          approverId: null,
+        },
+      );
+    };
+
+    const pushApAndPay = (
+      apTx: string,
+      cdTx: string,
+      invDate: string,
+      payDate: string,
+      invNo: string,
+      sup: string,
+      amt: number,
+      appr: (typeof free.staff)[number],
+    ) => {
+      free.ledger.push(
+        {
+          entryNumber: apTx,
+          line: 1,
+          lineId: `${apTx}-1`,
+          parentLineId: `${apTx}-1`,
+          postingDate: invDate,
+          source: "Accounts Payable",
+          documentNumber: invNo,
+          memo: `${sup} inv ${invNo}`,
+          account: "Source account EXP 020 Operations expense",
+          debit: amt,
+          credit: 0,
+          preparer: clerk.name,
+          approver: appr.name,
+          preparerId: clerk.personId,
+          approverId: appr.personId,
+        },
+        {
+          entryNumber: apTx,
+          line: 2,
+          lineId: `${apTx}-2`,
+          parentLineId: `${apTx}-1`,
+          postingDate: invDate,
+          source: "Accounts Payable",
+          documentNumber: invNo,
+          memo: `${sup} inv ${invNo}`,
+          account: "Source account AP 001 Accounts payable",
+          debit: 0,
+          credit: amt,
+          preparer: clerk.name,
+          approver: appr.name,
+          preparerId: clerk.personId,
+          approverId: appr.personId,
+        },
+        {
+          entryNumber: cdTx,
+          line: 1,
+          lineId: `${cdTx}-1`,
+          parentLineId: `${cdTx}-1`,
+          postingDate: payDate,
+          source: "Cash Disbursements",
+          documentNumber: `PAY-${invNo}`,
+          memo: `AP pymt - ${sup} inv ${invNo}`,
+          account: "Source account AP 001 Accounts payable",
+          debit: amt,
+          credit: 0,
+          preparer: clerk.name,
+          approver: appr.name,
+          preparerId: clerk.personId,
+          approverId: appr.personId,
+        },
+        {
+          entryNumber: cdTx,
+          line: 2,
+          lineId: `${cdTx}-2`,
+          parentLineId: `${cdTx}-1`,
+          postingDate: payDate,
+          source: "Cash Disbursements",
+          documentNumber: `PAY-${invNo}`,
+          memo: `AP pymt - ${sup} inv ${invNo}`,
+          account: "Source account CASH 001 Cash",
+          debit: 0,
+          credit: amt,
+          preparer: clerk.name,
+          approver: appr.name,
+          preparerId: clerk.personId,
+          approverId: appr.personId,
+        },
+      );
+    };
+
+    // 1. Positive P3 split_expense_claim: 3 separate consecutive-day split pairs each in [50%, 90%) of 500 summing > 500.
+    pushExp("GJ-2025-0098001", "2025-02-10", "EC-9801", splitExpCulprit.employeeNo, 312.4);
+    pushExp("GJ-2025-0098002", "2025-02-11", "EC-9802", splitExpCulprit.employeeNo, 307.6);
+    pushExp("GJ-2025-0098003", "2025-04-14", "EC-9803", splitExpCulprit.employeeNo, 288.35);
+    pushExp("GJ-2025-0098004", "2025-04-15", "EC-9804", splitExpCulprit.employeeNo, 291.65);
+    pushExp("GJ-2025-0098005", "2025-06-18", "EC-9805", splitExpCulprit.employeeNo, 334.25);
+    pushExp("GJ-2025-0098006", "2025-06-19", "EC-9806", splitExpCulprit.employeeNo, 295.75);
+
+    // Counter-decoy P3: single 1-off 4-day business trip (counts as 1 trip incident, NOT 2+).
+    pushExp("GJ-2025-0098011", "2025-05-05", "EC-9811", tripDecoy.employeeNo, 275.4);
+    pushExp("GJ-2025-0098012", "2025-05-06", "EC-9812", tripDecoy.employeeNo, 310.25);
+    pushExp("GJ-2025-0098013", "2025-05-07", "EC-9813", tripDecoy.employeeNo, 290.15);
+    pushExp("GJ-2025-0098014", "2025-05-08", "EC-9814", tripDecoy.employeeNo, 265.8);
+
+    // 2. Positive P2 supplier_velocity_shift: 4 normal H1 invoices (~30d lag) -> 3 urgent H2 fast-paid invoices (2d lag).
+    pushApAndPay(
+      "GJ-2025-0098101",
+      "GJ-2025-0098151",
+      "2025-01-10",
+      "2025-02-09",
+      "INV-98101",
+      supShift.name,
+      6200,
+      mgrAppr,
+    );
+    pushApAndPay(
+      "GJ-2025-0098102",
+      "GJ-2025-0098152",
+      "2025-02-12",
+      "2025-03-14",
+      "INV-98102",
+      supShift.name,
+      6800,
+      mgrAppr,
+    );
+    pushApAndPay(
+      "GJ-2025-0098103",
+      "GJ-2025-0098153",
+      "2025-03-15",
+      "2025-04-14",
+      "INV-98103",
+      supShift.name,
+      7100,
+      mgrAppr,
+    );
+    pushApAndPay(
+      "GJ-2025-0098104",
+      "GJ-2025-0098154",
+      "2025-04-18",
+      "2025-05-18",
+      "INV-98104",
+      supShift.name,
+      6500,
+      mgrAppr,
+    );
+    // H2 shift:
+    pushApAndPay(
+      "GJ-2025-0098105",
+      "GJ-2025-0098155",
+      "2025-07-05",
+      "2025-07-07",
+      "INV-98105",
+      supShift.name,
+      8400,
+      mgrAppr,
+    );
+    pushApAndPay(
+      "GJ-2025-0098106",
+      "GJ-2025-0098156",
+      "2025-08-06",
+      "2025-08-08",
+      "INV-98106",
+      supShift.name,
+      8900,
+      mgrAppr,
+    );
+    pushApAndPay(
+      "GJ-2025-0098107",
+      "GJ-2025-0098157",
+      "2025-09-07",
+      "2025-09-09",
+      "INV-98107",
+      supShift.name,
+      9100,
+      mgrAppr,
+    );
+
+    // Counter-decoy P2: verified bank migration keeping normal ~30d payment lag all year.
+    for (let m = 1; m <= 7; m++) {
+      const mm = String(m).padStart(2, "0");
+      const pm = String(m + 1).padStart(2, "0");
+      pushApAndPay(
+        `GJ-2025-009820${m}`,
+        `GJ-2025-009825${m}`,
+        `2025-${mm}-10`,
+        `2025-${pm}-09`,
+        `INV-9820${m}`,
+        supMigr.name,
+        5400 + m * 100,
+        mgrAppr,
+      );
+    }
+
+    // 3. Positive P6 14-day sub-85% split PO burst: 4 invoices in 12 days each at 75% of mgrLimit (summing 3.0x limit).
+    const burstAmt = Math.round(mgrLimit * 0.75 * 100) / 100;
+    pushApAndPay(
+      "GJ-2025-0098301",
+      "GJ-2025-0098351",
+      "2025-06-02",
+      "2025-07-02",
+      "INV-98301",
+      supBurst.name,
+      burstAmt,
+      mgrAppr,
+    );
+    pushApAndPay(
+      "GJ-2025-0098302",
+      "GJ-2025-0098352",
+      "2025-06-06",
+      "2025-07-06",
+      "INV-98302",
+      supBurst.name,
+      burstAmt + 50,
+      mgrAppr,
+    );
+    pushApAndPay(
+      "GJ-2025-0098303",
+      "GJ-2025-0098353",
+      "2025-06-10",
+      "2025-07-10",
+      "INV-98303",
+      supBurst.name,
+      burstAmt + 100,
+      mgrAppr,
+    );
+    pushApAndPay(
+      "GJ-2025-0098304",
+      "GJ-2025-0098354",
+      "2025-06-14",
+      "2025-07-14",
+      "INV-98304",
+      supBurst.name,
+      burstAmt + 25,
+      mgrAppr,
+    );
+
+    // Counter-decoy P6: legitimate biweekly framework call-offs spaced 15 days apart at 75% of mgrLimit.
+    for (const [idx, dt] of [
+      "2025-03-01",
+      "2025-03-16",
+      "2025-03-31",
+      "2025-04-15",
+      "2025-04-30",
+      "2025-05-15",
+    ].entries()) {
+      pushApAndPay(
+        `GJ-2025-009840${idx}`,
+        `GJ-2025-009845${idx}`,
+        dt,
+        "2025-06-15",
+        `INV-9840${idx}`,
+        supFramework.name,
+        burstAmt,
+        mgrAppr,
+      );
+    }
+
+    const res = runDetectorsV1OnFree(free, {
+      switches: {
+        ghost_payroll: false,
+        duplicate_ap_altered: false,
+        manual_wires: false,
+        goods_3way_bypass_fast_pay: false,
+        revenue_cutoff_cn: false,
+        price_drift: false,
+        split_po: true,
+        capitalized_opex: false,
+        stock_count_outliers: false,
+        parent_line_splits: false,
+        expense_near_limit: false,
+        payroll_peer_outlier: false,
+        year_end_reclass: false,
+        shell_service_supplier: false,
+        roundtrip_sales_funding: false,
+        duplicate_expense_claim: false,
+        post_termination_payroll: false,
+        year_end_reserve_release: false,
+        split_expense_claim: true,
+        supplier_velocity_shift: true,
+      },
+    });
+    const byId = new Map(res.map((r) => [r.detectorId, r]));
+
+    // P3 split_expense_claim: catches splitExpCulprit with BOTH halves of best pair at slots 0 & 1; suppresses 1-off 4-day trip decoy.
+    const splitExp = byId.get("split_expense_claim")!.findings;
+    expect(splitExp.map((f) => f.personId)).toEqual([splitExpCulprit.personId]);
+    expect(splitExp[0]!.additionalTxIds?.length).toBeGreaterThanOrEqual(1);
+    expect(splitExp.some((f) => f.personId === tripDecoy.personId)).toBe(false);
+
+    // P2 supplier_velocity_shift: scheme-first on supShift targeting H2 fast-paid entry (NOT H1); suppresses verified bank migration decoy.
+    const vel = byId.get("supplier_velocity_shift")!.findings as SchemeFinding[];
+    expect(vel).toHaveLength(1);
+    expect(vel[0]!.personId).toBe("");
+    expect(vel[0]!.subject).toMatchObject({ kind: "supplier", id: supShift.supplierId });
+    expect(vel[0]!.txId).toBe("GJ-2025-0098105");
+    expect(vel[0]!.additionalTxIds).toEqual(["GJ-2025-0098106", "GJ-2025-0098107"]);
+
+    // P6 split_po: catches 14-day burst on supBurst; suppresses biweekly framework call-offs on supFramework!
+    const splitPo = byId.get("split_po")!.findings;
+    expect(splitPo.some((f) => f.reason.includes(supBurst.name) && f.personId === mgrAppr.personId)).toBe(true);
+    expect(splitPo.some((f) => f.reason.includes(supFramework.name))).toBe(false);
+  } finally {
+    world.oracle.cleanup();
+  }
+});

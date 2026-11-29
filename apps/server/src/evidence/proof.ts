@@ -66,8 +66,8 @@ const BENEFIT: { field: RegExp; text?: RegExp; label: string }[] = [
   { field: /\.bank_change$/, label: "bank details redirected" },
   {
     field: /\.(line|amount|claimed)$/,
-    text: /overclaimed|duplicate claim/i,
-    label: "claimed more than the receipts or claimed the same receipt twice",
+    text: /overclaimed|duplicate claim|split claim/i,
+    label: "claimed more than the receipts or claimed/split the same receipt twice",
   },
   {
     field: /\.(owner|officer|account_holder|payee_name|household_member)$/,
@@ -117,8 +117,8 @@ const CONCEALMENT: { field: RegExp; text?: RegExp; label: string }[] = [
   { field: /\.first_payment$/, label: "payee account set up under another name" },
   {
     field: /\.(line|amount|claimed)$/,
-    text: /overclaimed|duplicate claim/i,
-    label: "false expense claim (overclaimed or duplicate receipt)",
+    text: /overclaimed|duplicate claim|split claim/i,
+    label: "false expense claim (overclaimed, duplicate, or split receipt)",
   },
   { field: /\.none$/, label: "no interest declared despite ownership" },
   {
@@ -132,7 +132,8 @@ const CONCEALMENT: { field: RegExp; text?: RegExp; label: string }[] = [
 ];
 
 const acctRefs = (i: EvidenceItem): string[] =>
-  `${i.extracted_value ?? ""} ${i.compared_to?.value ?? ""}`.match(/ACCT-\d+/g) ?? [];
+  `${i.extracted_value ?? ""} ${i.compared_to?.value ?? ""}`.match(/\b(?:ACCT-\d+|[A-Z]{2}\d{2}[A-Z0-9]{11,30})\b/g) ??
+  [];
 
 function match(rules: typeof BENEFIT, items: EvidenceItem[]): Finding[] {
   // "also used by <the same person>" is their own account in two records, not a link to someone else.

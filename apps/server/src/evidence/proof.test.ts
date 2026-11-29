@@ -348,3 +348,57 @@ test("co-resident spouse supplier ownership proves across registry + personnel f
   );
   expect(sideLetter.checks.find((c) => c.id === "concealment")!.ok).toBe(true);
 });
+
+test("split-receipt expense claims prove across two claim forms; IBAN accounts corroborate across two independent docs", () => {
+  const splitItems = [
+    item(
+      "d-sp1",
+      "claim_form.line",
+      "312.40",
+      "supports",
+      "split claim: same receipt VCH-7710 (312.40 / 307.60) also claimed on EC-9952",
+    ),
+    item(
+      "d-sp2",
+      "claim_form.line",
+      "307.60",
+      "supports",
+      "split claim: same receipt VCH-7710 (307.60 / 312.40) also claimed on EC-9951",
+    ),
+  ];
+  expect(
+    checkProof(
+      draft(["d-sp1", "d-sp2"]),
+      built(...splitItems),
+      ctx(["d-sp1", "d-sp2"], { "GJ-2025-0000500": "2025-03-14" }),
+    ).verdict,
+  ).toBe("proven");
+  expect(isProvenByEvidence("p-00010", splitItems)).toBe(true);
+
+  // European IBAN corroborates across personnel_file + supplier_master just like ACCT-.
+  const ibanItems = [
+    item(
+      "d-pf-iban",
+      "personnel.bank_account",
+      "DE89370400440532013000",
+      "supports",
+      "DE89370400440532013000 also used by supplier-00997",
+    ),
+    item(
+      "d-sup-iban",
+      "supplier.bank_account",
+      "DE89370400440532013000",
+      "supports",
+      "DE89370400440532013000 also used by p-00010",
+      "",
+    ),
+  ];
+  expect(
+    checkProof(
+      draft(["d-pf-iban", "d-sup-iban"]),
+      built(...ibanItems),
+      ctx(["d-pf-iban", "d-sup-iban"], { "GJ-2025-0000500": "2025-03-14" }),
+    ).verdict,
+  ).toBe("proven");
+  expect(isProvenByEvidence("p-00010", ibanItems)).toBe(true);
+});
