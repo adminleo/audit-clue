@@ -11,6 +11,7 @@ import { SESSION_TTL_MS, type AuthStore } from "../auth/store.ts";
 import { cloudDatabase, loadConfig } from "../config.ts";
 import { loadLlmConfig } from "../llm/model.ts";
 import { writeSampleCase } from "../preview/sample.ts";
+import { teamDatasetId } from "../teams/open.ts";
 
 export type DesktopOptions = { token: string; home: string };
 
@@ -60,12 +61,15 @@ export function ensureSample(home: string, dataset: string | undefined) {
   if (dataset === SAMPLE_DATASET && !existsSync(dir)) writeSampleCase(dir);
 }
 
-/** Datasets with files under `<home>/data`: Practice/Final downloads dropped in and `local-<name>` companies. */
+/**
+ * Datasets with files under `<home>/data`: Practice/Final downloads dropped in and `local-<name>` companies. Copies of
+ * team datasets (`local-team-*`, teams/open.ts) are left out: they open only through the team check.
+ */
 export function localDatasets(home: string): string[] {
   const dir = join(home, "data");
   if (!existsSync(dir)) return [];
   return readdirSync(dir, { withFileTypes: true })
-    .filter((d) => d.isDirectory() && Dataset.safeParse(d.name).success)
+    .filter((d) => d.isDirectory() && Dataset.safeParse(d.name).success && teamDatasetId(d.name) === null)
     .filter((d) => existsSync(join(dir, d.name, "raw")) || existsSync(join(dir, d.name, "records")))
     .map((d) => d.name)
     .sort();

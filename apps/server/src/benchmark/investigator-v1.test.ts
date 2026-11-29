@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Lead } from "@audit-clue/contracts";
 import { altMemo, DEFAULT_PROFILES, generateSyntheticCompany, HARDENED_PROFILES } from "./generator.ts";
-import { answerKeyV1Proven, makeInvestigator, planRequests } from "./investigator-v1.ts";
+import { answerKeyV1Proven, makeInvestigator, planFinalRound, planRequests } from "./investigator-v1.ts";
 import { evaluateSynthetic } from "./oracle.ts";
 import type { BenchmarkOracle } from "./types.ts";
 
@@ -263,4 +263,24 @@ test("refuting one lead for (personId, patternId) settles only that lead_id and 
     world.oracle.cleanup();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("Final order: first round takes at most 2 leads per scheme, each person once, then every other entry", () => {
+  const lead = (leadId: string, personId: string, patternId: string, score: number, tx: string[]) =>
+    ({ leadId, personId, patternId, score, reason: "", candidateTxIds: tx }) as Parameters<
+      typeof planFinalRound
+    >[0][number][number];
+  const families = [
+    [
+      lead("a1", "p1", "P2", 0.9, ["t1", "t2"]),
+      lead("a2", "p2", "P2", 0.8, ["t3"]),
+      lead("a3", "p3", "P2", 0.7, ["t4"]),
+    ],
+    [lead("b1", "p1", "P6", 0.95, ["t5"]), lead("b2", "", "P6", 0.4, ["t6"])],
+  ];
+  const { plan, firstRound } = planFinalRound(families);
+  const first = plan.slice(0, firstRound).map((p) => p.lead.leadId);
+  expect(first).toEqual(["a1", "a2", "b2"]);
+  expect(new Set(plan.map((p) => p.txId))).toEqual(new Set(["t1", "t2", "t3", "t4", "t5", "t6"]));
+  expect(plan.length).toBe(6);
 });

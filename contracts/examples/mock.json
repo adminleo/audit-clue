@@ -1,6 +1,11 @@
 {
   "_note": "Invented demo data in the shape of CONTRACTS.md. Not from the real datasets. Use it for UI prototypes (AI Studio Build, frontend/).",
-  "config": { "dataset": "practice", "dry_run": true, "budget": { "limit": 30, "used": 4, "remaining": 26 } },
+  "config": {
+    "dataset": "practice",
+    "configured_dataset": "practice",
+    "dry_run": true,
+    "budget": { "limit": 30, "used": 4, "remaining": 26 }
+  },
   "leads": [
     {
       "lead_id": "L-001",

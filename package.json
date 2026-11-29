@@ -21,6 +21,7 @@
     "e2e": "bun run --filter @audit-clue/server e2e",
     "eval": "bun apps/server/src/eval/cli.ts",
     "accuse:prepare": "bun --env-file=.env apps/server/src/review/prepare.ts",
+    "eval:rehearsal": "bun apps/server/src/eval/rehearsal.ts",
     "eval:adversarial": "bun apps/server/src/benchmark/adversarial/cli.ts",
     "eval:llm": "bun --env-file=.env apps/server/src/eval/llm-cli.ts",
     "refine": "bun --env-file=.env apps/server/src/llm/refine-cli.ts",

@@ -4,6 +4,7 @@ import { join, resolve, sep } from "node:path";
 import { z } from "zod";
 import {
   type AccusationDraft,
+  Dataset,
   type AccuseStatus,
   type Document,
   type EspressoStatus,
@@ -16,7 +17,8 @@ import {
 import { type Config, homeDir, loadConfig, ROOT } from "../config.ts";
 import { Cloud } from "../cloud.ts";
 import { syntheticBenchmarkRoutes } from "../benchmark/routes.ts";
-import { type Db, openDb } from "../db.ts";
+import type { Db } from "../db.ts";
+import { openDbProcess } from "../db-process.ts";
 import { ensureDetectorLeads } from "../detectors/run.ts";
 import { documentHeaders, withSecurityHeaders } from "./headers.ts";
 import { previewHealth } from "./preview-health.ts";
@@ -40,16 +42,26 @@ import { AuthStore } from "../auth/store.ts";
 import { type DesktopOptions, desktopRoutes } from "../desktop/runtime.ts";
 import { llmRoutes } from "../llm/routes.ts";
 import { SharedRequests } from "../pbc/shared.ts";
+import { setWithdrawal, SharedWithdrawals, syncWithdrawals, withWithdrawals } from "../review/withdraw.ts";
 import { narrativeRunner } from "../llm/narrative.ts";
 import { loadLlmConfig } from "../llm/model.ts";
 import { opinionRunner } from "../llm/second_opinion.ts";
 import type { PreviewRuntime } from "../preview/runtime.ts";
 import { listTeamDrafts, recordTeamDraft } from "../teams/drafts.ts";
+import { teamDatasetGate, teamDatasetId } from "../teams/open.ts";
 import { teamRoutes } from "../teams/routes.ts";
 import { teamOf } from "../teams/teams.ts";
 import { WbError, workbenchFor, workbenchRoutes } from "../workbench/routes.ts";
 
-type Ctx = { cfg: Config; db: Db; pbc: PbcClient; store: Store; figures: FigureStore };
+type Ctx = {
+  cfg: Config;
+  db: Db;
+  pbc: PbcClient;
+  store: Store;
+  figures: FigureStore;
+  /** Withdrawn accusations shared with the team (review/withdraw.ts); null without ClickHouse Cloud. */
+  withdrawals: SharedWithdrawals | null;
+};
 
 class HttpError extends Error {
   constructor(
@@ -68,18 +80,90 @@ const FIGURE_HEADERS = {
   "X-Content-Type-Options": "nosniff",
 };
 
-/** One chDB session, PBC client and store per dataset; ingests the free data on first use. */
-function makeContext(espresso: EspressoClient, preview?: PreviewRuntime) {
+/** How often every machine reads the team's shared request log (pbc/shared.ts). */
+const TEAM_SYNC_MS = 30_000;
+const teamSyncs = new Map<string, Promise<void>>();
+
+/**
+ * The team's requests on this machine: pulls the shared log (pbc/shared.ts), fetches every document an answer lists
+ * that is not here yet (free, checksum-checked; without a token they stay on the other machine), and reads what
+ * arrived, so evidence, attribution and the accuse gates see it. One run at a time per dataset; never throws.
+ */
+function syncTeam(ctx: Ctx): Promise<void> {
+  const running = teamSyncs.get(ctx.cfg.dataset);
+  if (running) return running;
+  const run = (async () => {
+    const added = await ctx.pbc.syncShared();
+    const docs = await ctx.pbc.fetchMissingDocuments();
+    if (docs.elsewhere) console.info(`[pbc] ${docs.elsewhere} documents are on another machine (no token here)`);
+    if (added.responses || docs.fetched) {
+      await readReceived(ctx.cfg, ctx.db, ctx.pbc, { download: false });
+      ctx.pbc.generation += 1;
+    }
+  })()
+    .catch((err: Error) => console.warn(`[pbc] team requests not read: ${err.message}`))
+    .finally(() => teamSyncs.delete(ctx.cfg.dataset));
+  teamSyncs.set(ctx.cfg.dataset, run);
+  return run;
+}
+
+const WithdrawBody = z.object({ withdrawn: z.boolean(), reason: z.string().trim().min(5).max(500) });
+
+/** The team's withdrawals are read at most every 30 s, in the background (a page never waits for the cloud). */
+const withdrawalSyncAt = new Map<string, number>();
+function syncWithdrawalsSoon(ctx: Ctx) {
+  if (!ctx.withdrawals) return;
+  const last = withdrawalSyncAt.get(ctx.cfg.dataset) ?? 0;
+  if (Date.now() - last < 30_000) return;
+  withdrawalSyncAt.set(ctx.cfg.dataset, Date.now());
+  void syncWithdrawals(ctx.cfg, ctx.withdrawals).catch((err: Error) =>
+    console.warn(`[drafts] team withdrawals not read: ${err.message}`),
+  );
+}
+
+/** The team dataset the browser has open (web `dataset.ts`); admin data and the benchmarks never follow it. */
+export const DATASET_COOKIE = "audit_clue_dataset";
+export function openDatasetOf(req: Request): string | undefined {
+  const url = new URL(req.url);
+  const asked = url.searchParams.get("dataset");
+  if (asked !== null) return asked;
+  if (url.pathname.startsWith("/api/admin/") || url.pathname.startsWith("/api/benchmarks/")) return undefined;
+  const cookie = (req.headers.get("cookie") ?? "")
+    .split(/;\s*/)
+    .find((c) => c.startsWith(`${DATASET_COOKIE}=`))
+    ?.slice(DATASET_COOKIE.length + 1);
+  const value = cookie ? decodeURIComponent(cookie) : undefined;
+  // Only a team dataset is taken from the cookie: a stale or odd value falls back to the configured dataset.
+  return value && teamDatasetId(value) !== null && Dataset.safeParse(value).success ? value : undefined;
+}
+
+/**
+ * One chDB session, PBC client and store per dataset; ingests the free data on first use. The dataset is `?dataset=`,
+ * else the open team dataset (`openDatasetOf`), else the configured one. A team dataset (`local-team-*`) goes
+ * through `teamGate` on every request: membership is checked and the first open copies it from ClickHouse into
+ * `data/<dataset>/` (teams/open.ts), before its chDB is opened.
+ */
+function makeContext(
+  espresso: EspressoClient,
+  preview?: PreviewRuntime,
+  teamGate?: (req: Request, datasetId: string, dataDir: string) => Promise<void>,
+) {
   const contexts = new Map<string, Promise<Ctx>>();
-  return (req: Request): Promise<Ctx> => {
-    const dataset = new URL(req.url).searchParams.get("dataset") ?? undefined;
+  return async (req: Request): Promise<Ctx> => {
+    const dataset = preview ? (new URL(req.url).searchParams.get("dataset") ?? undefined) : openDatasetOf(req);
     if (preview && dataset !== undefined && dataset !== preview.cfg.dataset)
       throw new HttpError(404, "only the synthetic dataset is available");
     const cfg = preview?.cfg ?? loadConfig(dataset);
+    const teamDataset = preview ? null : teamDatasetId(cfg.dataset);
+    if (teamDataset !== null) {
+      if (!teamGate) throw new HttpError(404, "team datasets are not available here");
+      await teamGate(req, teamDataset, cfg.dataDir);
+    }
     let ctx = contexts.get(cfg.dataset);
     if (!ctx) {
       ctx = (async () => {
-        const db = preview?.db ?? (await openDb(cfg));
+        // chDB holds one data directory per process: each dataset gets its own child process (db-process.ts).
+        const db = preview?.db ?? (await openDbProcess(cfg.dataDir));
         try {
           if (!preview) await ingest(cfg, db);
           await ensureDetectorLeads(cfg, db);
@@ -90,7 +174,25 @@ function makeContext(espresso: EspressoClient, preview?: PreviewRuntime) {
               ? new SharedRequests(new Cloud(cfg.clickhouse), cfg.dataset)
               : null;
           const pbc = new PbcClient(cfg, fetch, shared);
-          return { cfg, db, pbc, store: new Store(cfg), figures: new FigureStore(cfg, espresso) };
+          const withdrawals =
+            !preview && !cfg.local && cfg.clickhouse
+              ? new SharedWithdrawals(new Cloud(cfg.clickhouse), cfg.dataset)
+              : null;
+          const ready: Ctx = {
+            cfg,
+            db,
+            pbc,
+            store: new Store(cfg),
+            figures: new FigureStore(cfg, espresso),
+            withdrawals,
+          };
+          if (pbc.sharing) {
+            // Every machine (prod included) takes in the team's requests and their documents on its own clock,
+            // not only when someone opens a page: the reader, attribution and the accuse gates see them.
+            void syncTeam(ready);
+            setInterval(() => void syncTeam(ready), TEAM_SYNC_MS).unref();
+          }
+          return ready;
         } catch (error) {
           if (!preview) db.close();
           throw error;
@@ -201,18 +303,30 @@ export function createServer(
   const espressoCfg = baseCfg.espresso;
   const espresso = new EspressoClient(espressoCfg.apiKey, espressoCfg.baseUrl);
   let espressoStatus: { at: number; status: EspressoStatus } | null = null;
-  const context = makeContext(espresso, preview);
+  const cloud = !preview && baseCfg.clickhouse ? new Cloud(baseCfg.clickhouse) : null;
+  const openTeamDataset = teamDatasetGate(cloud);
+  // `auth` is defined below; the gate only runs on requests, after it exists.
+  const context = makeContext(espresso, preview, (req, datasetId, dataDir) =>
+    openTeamDataset(auth.requireUser(req).email, datasetId, dataDir),
+  );
   // The preview has no accounts, so it has no store and no teams.
   const authStore = preview ? null : new AuthStore(join(homeDir(), "state"));
   /** Richard's team layer (teams/): datasets, and the accusation drafts a laptop prepares for production. */
-  const teamCloud = !preview && baseCfg.clickhouse ? new Cloud(baseCfg.clickhouse) : null;
+  const teamCloud = cloud;
   // Desktop app only: a local single user and the key status page (desktop/runtime.ts).
   const desktop = options.desktop && authStore ? desktopRoutes(options.desktop, authStore, Bun.env) : null;
   const bench = workbenchFor(context);
   const auth =
     preview?.auth ??
     createAuth(authStore!, Bun.env, {
-      draftExists: async (req, draftId) => (await context(req)).store.drafts().some((d) => d.draft_id === draftId),
+      // A withdrawn draft cannot be sent in, so it gets no phone confirmation either.
+      draftExists: async (req, draftId) => {
+        const { cfg } = await context(req);
+        return withWithdrawals(
+          cfg,
+          (await allDrafts(req)).map((d) => d.draft),
+        ).some((d) => d.draft_id === draftId && d.status !== "withdrawn");
+      },
       draftProven: async (req, draftId) => latestVerdicts((await context(req)).cfg).get(draftId)?.verdict === "proven",
     });
   // Teams and their datasets (teams/): the datasets live in ClickHouse Cloud when it is configured.
@@ -291,6 +405,8 @@ export function createServer(
   /** The draft, its gates and the preview for one accusation (pbc/accuse.ts). */
   async function accuseCheck(req: Request, user: { role: string; user_id: string }) {
     const ctx = await context(req);
+    // A document a teammate's request brought in counts once it is here: read the team's log first (at most 10 s).
+    if (ctx.pbc.sharing) await Promise.race([syncTeam(ctx), Bun.sleep(10_000)]);
     const draftId = param(req as Request & { params: Record<string, string> }, "draft_id");
     const found = (await allDrafts(req)).find((d) => d.draft.draft_id === draftId);
     if (!found) throw new HttpError(404, "Draft not found");
@@ -323,7 +439,6 @@ export function createServer(
       needs: draft.needs,
     };
   }
-
   const workbench: Record<string, RouteValue> = {
     ...syntheticBenchmarkRoutes,
     "/api/config": async (req) => {
@@ -331,6 +446,7 @@ export function createServer(
       const used = pbc.unitsUsed();
       return Response.json({
         dataset: cfg.dataset,
+        configured_dataset: baseCfg.dataset,
         dry_run: cfg.dryRun,
         budget: { limit: cfg.budget, used, remaining: Math.max(0, cfg.budget - used) },
       });
@@ -454,7 +570,49 @@ export function createServer(
       },
     },
 
-    "/api/drafts": async (req) => Response.json((await allDrafts(req)).map((d) => d.draft)),
+    "/api/drafts": async (req) => {
+      const ctx = await context(req);
+      syncWithdrawalsSoon(ctx);
+      return Response.json(
+        withWithdrawals(
+          ctx.cfg,
+          (await allDrafts(req)).map((d) => d.draft),
+        ),
+      );
+    },
+
+    // Withdraw an accusation (other leads look more suspicious, the proof no longer holds) or restore it. Auditors
+    // and admins only; the call is shared with the team and lands in the audit trail.
+    "/api/drafts/:draft_id/withdraw": {
+      POST: async (req) => {
+        const ctx = await context(req);
+        const user = auth.requireUser(req);
+        if (user.role !== "admin" && user.role !== "auditor")
+          throw new HttpError(403, "Only admins and auditors withdraw accusations");
+        const body = WithdrawBody.parse(await req.json());
+        const draftId = param(req, "draft_id");
+        if (!(await allDrafts(req)).some((d) => d.draft.draft_id === draftId))
+          throw new HttpError(404, "Draft not found");
+        // Already sent to the challenge: withdrawing it there is AccuseClient.withdraw (pbc/ACCUSE.md, step 6), an
+        // outward call this button does not make.
+        const sent = new AccuseClient(ctx.cfg)
+          .log()
+          .filter((e) => e.draft_id === draftId && e.accusation_id)
+          .at(-1);
+        if (body.withdrawn && sent?.action === "post" && sent.http_status && sent.http_status < 300)
+          throw new HttpError(
+            409,
+            `This accusation was already sent (ID ${sent.accusation_id}). Withdrawing a sent accusation is done at the challenge (pbc/ACCUSE.md, step 6).`,
+          );
+        return Response.json(
+          await setWithdrawal(ctx.cfg, ctx.withdrawals, draftId, {
+            withdrawn: body.withdrawn,
+            reason: body.reason,
+            by: user.name,
+          }),
+        );
+      },
+    },
 
     "/api/drafts/:draft_id/validate": {
       POST: async (req) => {

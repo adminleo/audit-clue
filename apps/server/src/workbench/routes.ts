@@ -6,6 +6,7 @@ import type { Db } from "../db.ts";
 import type { PbcClient } from "../pbc/client.ts";
 import type { Store } from "../store.ts";
 import { currentProofTotals, evaluationFor } from "../evaluation/index.ts";
+import { rehearsalRuns } from "../eval/rehearsal.ts";
 import { syntheticRuns } from "../benchmark/routes.ts";
 import { Workbench, WbError } from "./engine.ts";
 import { readPracticeResults } from "./practice-results.ts";
@@ -27,8 +28,6 @@ export function workbenchFor(context: (req: Request) => Promise<WbCtx>) {
     const ctx = await context(req);
     let wb = benches.get(ctx.cfg.dataset);
     if (!wb) benches.set(ctx.cfg.dataset, (wb = new Workbench(ctx.cfg, ctx.db, ctx.pbc, ctx.store)));
-    // Teammates' requests come in the background; the page never waits for ClickHouse Cloud.
-    void wb.syncTeam();
     return wb;
   };
 }
@@ -179,13 +178,15 @@ export function workbenchRoutes(
       const admin = requireUser(req, "admin");
       const rescan = query(req, "rescan") === "1";
       const fresh = rescan || query(req, "fresh") === "1";
-      const [evaluation, synthetic] = await Promise.all([
+      const [evaluation, synthetic, rehearsal] = await Promise.all([
         context(req).then(async ({ cfg, pbc }) =>
           evaluationFor(cfg, pbc, await bench(req), { fresh, rescan, openedBy: admin.name }),
         ),
         rescan ? syntheticRuns.rescoreAll() : syntheticRuns.summaries(),
+        // Final rehearsal on the adversarial scenarios (eval/rehearsal.ts): rerun on re-scan, else the latest file.
+        rescan ? rehearsalRuns.rerun() : rehearsalRuns.latest(),
       ]);
-      return json({ ...evaluation, synthetic });
+      return json({ ...evaluation, synthetic, rehearsal });
     },
   };
 }

@@ -103,6 +103,24 @@ test("the client itself refuses on a laptop or with the switch off, before any n
   expect(calls).toBe(0);
 });
 
+test("a dataset that is not the challenge's (a team or local one) never sends, even in production", async () => {
+  for (const dataset of ["local-team-d-0123456789abcdef", "local-acme"]) {
+    const gates = accuseGates({ ...ready, cfg: { ...ready.cfg, dataset } });
+    expect(failed({ ...ready, cfg: { ...ready.cfg, dataset } })).toEqual(["challenge"]);
+    expect(gateStatus(gates)).toBe(403);
+  }
+  let calls = 0;
+  const http = (async () => {
+    calls++;
+    return Response.json({});
+  }) as unknown as typeof fetch;
+  const root = mkdtempSync(join(tmpdir(), "accuse-"));
+  const c = new AccuseClient(loadConfig("local-team-d-0123456789abcdef", PROD, root), http);
+  expect(await c.post(draft, "u").catch((e: Error) => e.message)).toContain("not a challenge dataset");
+  expect(await c.list().catch((e: Error) => e.message)).toContain("not a challenge dataset");
+  expect(calls).toBe(0);
+});
+
 test("post: one idempotency key per accusation, retries on 429, logged and in the hash chain", async () => {
   const seen: { url: string; key: string | null; body: string }[] = [];
   let n = 0;

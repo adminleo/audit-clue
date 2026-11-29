@@ -27,7 +27,8 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS ${TABLE.datasets} (
     team_id String, dataset_id String, name String, created_at DateTime64(3, 'UTC'),
     created_by String, created_by_name String, env LowCardinality(String), sources String,
-    ledger_columns Array(String), ledger_source_columns Array(String), stats String, checks String, skipped String,
+    ledger_columns Array(String), ledger_source_columns Array(String), ledger_roles String DEFAULT '{}',
+    stats String, checks String, skipped String,
     rows UInt64, tables UInt32, documents UInt32, bytes UInt64
   ) ENGINE = MergeTree ORDER BY (team_id, dataset_id)`,
   `CREATE TABLE IF NOT EXISTS ${TABLE.ledger} (
@@ -47,6 +48,8 @@ const SCHEMA = [
     updated_at DateTime64(3, 'UTC'), updated_by String, env LowCardinality(String),
     draft String, verdict LowCardinality(String), accuse_status LowCardinality(String), accusation_id String
   ) ENGINE = ReplacingMergeTree(version) ORDER BY (team_id, dataset, draft_id)`,
+  // Added after the first datasets were stored: which column holds each ledger role (teams/open.ts reads it).
+  `ALTER TABLE ${TABLE.datasets} ADD COLUMN IF NOT EXISTS ledger_roles String DEFAULT '{}' AFTER ledger_source_columns`,
 ];
 
 const ready = new WeakMap<Cloud, Promise<void>>();

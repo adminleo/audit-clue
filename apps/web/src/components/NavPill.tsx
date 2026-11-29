@@ -127,13 +127,15 @@ const tab = ({ isActive }: { isActive: boolean }) =>
  */
 export function NavPill({ flat = false, engagement }: { flat?: boolean; engagement?: string }) {
   const { user, viewRole, userView, setUserView } = useSession();
-  const config = useApi("/api/config", ConfigResponse);
   const location = useLocation();
+  // The server's own dataset matters only on the admin pages (Evaluation scores it); the Analyst works on the shared
+  // dataset that is open, never on a fallback, so the workbench does not ask.
+  const config = useApi(location.pathname.startsWith("/admin") ? "/api/config" : null, ConfigResponse);
   // A synthetic company: its overview (?example=…) and its people's case cards (/app/cases/x-<company>~<person>).
   const synthetic =
     (location.pathname.replace(/\/$/, "") === "/app/cases" && !!new URLSearchParams(location.search).get("example")) ||
     location.pathname.startsWith("/app/cases/x-");
-  const final = config.data?.dataset === "final";
+  const final = config.data?.configured_dataset === "final";
   // Everyone gets Analyst and Datasets (process a company's files, share them with the team); admins also get
   // Evaluation and Users, unless they view the app as an analyst.
   const tabs = [
@@ -171,12 +173,12 @@ export function NavPill({ flat = false, engagement }: { flat?: boolean; engageme
           )}
         </NavLink>
       ))}
-      {/* Practice needs no label; the Final (red, on every screen) and a synthetic company do. */}
-      {config.data && (final || synthetic) && (
+      {/* The admin pages label the Final the server scores (red); a synthetic example opened from Evaluation is labelled too. */}
+      {(final || synthetic) && (
         <span
           className={`ml-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-bold tracking-[0.08em] ${final && !synthetic ? "bg-fraud text-white" : "bg-bg text-ink-2"}`}
           title={
-            synthetic ? "Simulated ledger and documents" : config.data.dry_run ? "Dry run: nothing is sent" : undefined
+            synthetic ? "Simulated ledger and documents" : config.data?.dry_run ? "Dry run: nothing is sent" : undefined
           }
         >
           {synthetic ? "SYNTHETIC" : "FINAL"}
