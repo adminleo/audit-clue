@@ -18,7 +18,7 @@ const catalog = SyntheticDataset.array();
 function LiveSubline() {
   const { data: p } = useApi("/api/wb/progress", WbProgress);
   if (!p) return null;
-  const per = p.proven_people ? p.requests_used / p.proven_people : null;
+  const per = p.proven_people && p.requests_used ? p.requests_used / p.proven_people : null;
   return (
     <p className="mt-1 text-[14px] text-muted">
       Read {n(p.ledger_lines)} ledger lines and {n(p.record_files)} record files · {n(p.requests_used)} of{" "}

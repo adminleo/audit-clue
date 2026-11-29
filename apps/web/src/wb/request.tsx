@@ -4,6 +4,7 @@
  * confirmed review sends it. Skipping takes a reason. Requests are not collected on a page of their own.
  */
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import { AnimatePresence } from "motion/react";
 import { Link } from "react-router";
 import { type WbRequests, WbSent, type WbSuggestion } from "@audit-clue/contracts";
@@ -84,7 +85,7 @@ export function RequestCard({ s, plan }: { s: WbSuggestion; plan: WbRequests }) 
   const affordable = plan.used + s.units <= plan.budget;
   return (
     <div className="mt-2.5 rounded-lg border border-accent/35 bg-panel p-3 text-[13px]">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 flex-1 space-y-1.5">
           <ExpectedValue s={s} />
           <p className="text-[14px] font-medium leading-snug text-ink">{s.purpose}</p>
@@ -116,7 +117,7 @@ export function RequestCard({ s, plan }: { s: WbSuggestion; plan: WbRequests }) 
             </span>
           </p>
         </div>
-        <div className="flex shrink-0 flex-col items-end gap-1">
+        <div className="flex shrink-0 flex-row items-center gap-2 sm:flex-col sm:items-end sm:gap-1">
           <Btn kind="primary" size="sm" onClick={() => setReviewing(true)}>
             {s.label}
           </Btn>
@@ -141,9 +142,13 @@ export function RequestCard({ s, plan }: { s: WbSuggestion; plan: WbRequests }) 
           }}
         />
       </Reveal>
-      <AnimatePresence>
-        {reviewing && <RequestReview s={s} plan={plan} onClose={() => setReviewing(false)} />}
-      </AnimatePresence>
+      {/* At the page's root: the trail's animated steps would otherwise hold the dialog inside the step. */}
+      {createPortal(
+        <AnimatePresence>
+          {reviewing && <RequestReview s={s} plan={plan} onClose={() => setReviewing(false)} />}
+        </AnimatePresence>,
+        document.body,
+      )}
     </div>
   );
 }
