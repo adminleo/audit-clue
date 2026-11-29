@@ -17,6 +17,7 @@ import { PbcLogEntry, PLANNER_BATCH_LIMIT, TxId, type Unavailable, type WbSendBo
 import { appendTrail, trailPath } from "../audit/trail.ts";
 import type { Config } from "../config.ts";
 import { assertSafeId, inside, safeFileName } from "../safe-path.ts";
+import { entryKey, type SharedRequests } from "./shared.ts";
 
 export const MAX_IDS_PER_REQUEST = PLANNER_BATCH_LIMIT;
 const MIN_REQUEST_GAP_MS = 1000;
@@ -54,6 +55,8 @@ export class PbcClient {
   constructor(
     readonly cfg: Config,
     private readonly http: typeof fetch = fetch,
+    /** The team's request log in ClickHouse Cloud (pbc/shared.ts); null keeps everything on this machine. */
+    private readonly shared: SharedRequests | null = null,
   ) {
     this.pbcDir = join(cfg.cacheDir, "pbc");
     this.docDir = join(cfg.cacheDir, "docs");
@@ -115,6 +118,54 @@ export class PbcClient {
   private headers(): Record<string, string> {
     if (!this.cfg.token) throw new Error("AUDIT_CLUE_TOKEN missing in .env");
     return { Authorization: `Bearer ${this.cfg.token}` };
+  }
+
+  // ---- the team's shared log (pbc/shared.ts) ----------------------------------
+  /** Logs a live request and hands it to the team's log; a failed upload never fails the request. */
+  private share(entry: z.input<typeof PbcLogEntry>, response: PbcResponse): PbcLogEntry {
+    const parsed = this.append(entry);
+    if (this.shared)
+      this.shared
+        .push(
+          parsed,
+          parsed.tx_ids.map((tx_id) => ({ tx_id, response })),
+        )
+        .catch((err: Error) => console.warn(`[pbc] request not shared with the team: ${err.message}`));
+    return parsed;
+  }
+
+  /**
+   * Reads the team's requests on this dataset into this machine's cache and log: responses not cached here are
+   * written as if they had been answered here, and live requests not logged here are added (their units count
+   * against the shared budget). Nothing already here is changed. This machine's own live requests the team's log
+   * lacks are uploaded. Returns how many requests and responses were added here.
+   */
+  async syncShared(): Promise<{ entries: number; responses: number }> {
+    if (!this.shared) return { entries: 0, responses: 0 };
+    const { entries, responses } = await this.shared.pull();
+    let added = 0;
+    for (const r of responses) {
+      if (!TxId.safeParse(r.tx_id).success) continue;
+      const path = inside(this.pbcDir, `${r.tx_id}.json`);
+      if (existsSync(path)) continue;
+      await Bun.write(path, JSON.stringify(r.response, null, 2));
+      added += 1;
+    }
+    const mine = this.log().filter((e) => e.mode === "live");
+    const here = new Set(mine.map(entryKey));
+    const fresh = entries.filter((e) => e.mode === "live" && e.dataset === this.cfg.dataset && !here.has(entryKey(e)));
+    for (const e of fresh) appendFileSync(this.logPath, JSON.stringify(e) + "\n");
+    // Two ways: this machine's own live requests the team's log does not have yet (sent before sharing) go up.
+    const there = new Set(entries.map(entryKey));
+    for (const e of mine.filter((x) => !there.has(entryKey(x))))
+      await this.shared.push(
+        e,
+        e.tx_ids.flatMap((tx_id) => {
+          const response = this.cached(tx_id);
+          return response ? [{ tx_id, response }] : [];
+        }),
+      );
+    return { entries: fresh.length, responses: added };
   }
 
   // ---- request -------------------------------------------------------------
@@ -233,16 +284,19 @@ export class PbcClient {
         JSON.stringify({ ...data, _requested_ids: ids }, null, 2),
       );
     }
-    return this.append({
-      ...base,
-      mode: "live",
-      units_charged: units,
-      http_status: 200,
-      request_id: data.request_id ?? null,
-      budget: { ...budget, used_after: used + units },
-      document_ids: (data.documents ?? []).map((d) => d.document_id),
-      unavailable: data.unavailable ?? [],
-    });
+    return this.share(
+      {
+        ...base,
+        mode: "live",
+        units_charged: units,
+        http_status: 200,
+        request_id: data.request_id ?? null,
+        budget: { ...budget, used_after: used + units },
+        document_ids: (data.documents ?? []).map((d) => d.document_id),
+        unavailable: data.unavailable ?? [],
+      },
+      { ...data, _requested_ids: ids },
+    );
   }
 
   /** Answers a request from the local dataset's folders, shaped like the API's response. */

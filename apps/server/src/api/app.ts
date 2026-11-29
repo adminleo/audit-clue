@@ -35,6 +35,7 @@ import { AuthError, createAuth } from "../auth/routes.ts";
 import { AuthStore } from "../auth/store.ts";
 import { type DesktopOptions, desktopRoutes } from "../desktop/runtime.ts";
 import { llmRoutes } from "../llm/routes.ts";
+import { SharedRequests } from "../pbc/shared.ts";
 import { narrativeRunner } from "../llm/narrative.ts";
 import { loadLlmConfig } from "../llm/model.ts";
 import { opinionRunner } from "../llm/second_opinion.ts";
@@ -77,7 +78,13 @@ function makeContext(espresso: EspressoClient, preview?: PreviewRuntime) {
           if (!preview) await ingest(cfg, db);
           await ensureDetectorLeads(cfg, db);
           if (!preview) await ensureGraph(db, cfg.dataset);
-          return { cfg, db, pbc: new PbcClient(cfg), store: new Store(cfg), figures: new FigureStore(cfg, espresso) };
+          // Requests are shared with the team through ClickHouse Cloud; local datasets stay on this machine.
+          const shared =
+            !preview && !cfg.local && cfg.clickhouse
+              ? new SharedRequests(new Cloud(cfg.clickhouse), cfg.dataset)
+              : null;
+          const pbc = new PbcClient(cfg, fetch, shared);
+          return { cfg, db, pbc, store: new Store(cfg), figures: new FigureStore(cfg, espresso) };
         } catch (error) {
           if (!preview) db.close();
           throw error;
