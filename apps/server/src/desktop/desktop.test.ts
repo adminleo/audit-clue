@@ -105,3 +105,18 @@ test("status says yes or no about keys and never returns a value", async () => {
     key: false,
   });
 });
+
+test("ClickHouse: status shows host and the dev database, never user or password", async () => {
+  const cloud = desktopRoutes({ token: TOKEN, home }, store, {
+    AUDIT_CLUE_DATASET: "local-sample",
+    CLICKHOUSE_URL: "https://ch.example.invalid:8443",
+    CLICKHOUSE_USER: "secret-user",
+    CLICKHOUSE_PASSWORD: "secret-password",
+  });
+  const text = await cloud.guarded["/api/desktop/status"].GET().text();
+  expect(text).not.toContain("secret-");
+  expect(JSON.parse(text).clickhouse).toEqual({
+    host: "ch.example.invalid:8443",
+    database: "audit_clue_dev_local_sample",
+  });
+});

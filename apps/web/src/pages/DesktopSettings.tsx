@@ -52,7 +52,7 @@ export function DesktopSettings() {
         saved={s.challenge_token}
         placeholder="Your team token"
       />
-      <ClickHouseSection host={s.clickhouse} />
+      <ClickHouseSection target={s.clickhouse} />
       <Requests status={s} />
       <Data status={s} />
     </div>
@@ -144,10 +144,12 @@ function SecretSection(props: { name: string; title: string; note: string; saved
 }
 
 /** ClickHouse Cloud for processed results: all three values go to the Keychain, the page shows only the host. */
-function ClickHouseSection({ host }: { host: string | null }) {
+function ClickHouseSection({ target }: { target: DesktopStatus["clickhouse"] }) {
+  const host = target?.host ?? null;
   const [url, setUrl] = useState("");
   const [user, setUser] = useState("default");
   const [password, setPassword] = useState("");
+  const [prefix, setPrefix] = useState("");
   const { busy, error, run } = useAction();
   function save(e: FormEvent) {
     e.preventDefault();
@@ -155,10 +157,11 @@ function ClickHouseSection({ host }: { host: string | null }) {
       await shell("set_secret", { name: "clickhouse_url", value: url.trim() });
       await shell("set_secret", { name: "clickhouse_user", value: user.trim() || "default" });
       await shell("set_secret", { name: "clickhouse_password", value: password });
+      await shell("set_secret", { name: "clickhouse_prefix", value: prefix.trim() || null });
     });
   }
   async function forget() {
-    for (const name of ["clickhouse_url", "clickhouse_user", "clickhouse_password"])
+    for (const name of ["clickhouse_url", "clickhouse_user", "clickhouse_password", "clickhouse_prefix"])
       await shell("set_secret", { name, value: null });
   }
   return (
@@ -169,7 +172,7 @@ function ClickHouseSection({ host }: { host: string | null }) {
       <p className="text-[14px]">
         {host ? (
           <span className="text-supports">
-            Connected to <span className="num">{host}</span>
+            Connected to <span className="num">{host}</span>, database <span className="num">{target?.database}</span>
           </span>
         ) : (
           <span className="text-muted">Not set: results stay on this Mac only</span>
@@ -201,6 +204,16 @@ function ClickHouseSection({ host }: { host: string | null }) {
             autoComplete="off"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
+          />
+        </label>
+        <label className={`${label} sm:col-span-2`}>
+          Database prefix (optional)
+          <input
+            className={field}
+            spellCheck={false}
+            placeholder="audit_clue_dev"
+            value={prefix}
+            onChange={(e) => setPrefix(e.target.value)}
           />
         </label>
         <div className="flex gap-3">

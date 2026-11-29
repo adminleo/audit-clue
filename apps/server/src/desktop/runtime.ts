@@ -8,7 +8,7 @@ import { isAbsolute, join } from "node:path";
 import { Dataset } from "@audit-clue/contracts";
 import { COOKIE } from "../auth/routes.ts";
 import { SESSION_TTL_MS, type AuthStore } from "../auth/store.ts";
-import { loadConfig } from "../config.ts";
+import { cloudDatabase, loadConfig } from "../config.ts";
 import { loadLlmConfig } from "../llm/model.ts";
 import { writeSampleCase } from "../preview/sample.ts";
 
@@ -125,7 +125,7 @@ export function desktopRoutes(opts: DesktopOptions, store: AuthStore, env: Recor
           },
           challenge_token: Boolean(cfg.token),
           // Host only; user and password stay with the shell.
-          clickhouse: cfg.clickhouse ? new URL(cfg.clickhouse.url).host : null,
+          clickhouse: cfg.clickhouse ? { host: new URL(cfg.clickhouse.url).host, database: cloudDatabase(cfg) } : null,
           dry_run: cfg.dryRun,
           budget: cfg.budget,
         });
