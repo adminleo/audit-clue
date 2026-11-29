@@ -46,7 +46,14 @@ CREATE TABLE IF NOT EXISTS signups (
   verify_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', channel TEXT, attempts INTEGER NOT NULL DEFAULT 0,
   done INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS signups_ip ON signups (ip, created_at);
-CREATE INDEX IF NOT EXISTS signups_phone ON signups (phone, created_at);`;
+CREATE INDEX IF NOT EXISTS signups_phone ON signups (phone, created_at);
+CREATE TABLE IF NOT EXISTS teams (
+  team_id TEXT PRIMARY KEY, name TEXT NOT NULL, code TEXT UNIQUE NOT NULL,
+  owner_id TEXT NOT NULL REFERENCES users(user_id), created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS team_members (
+  user_id TEXT PRIMARY KEY REFERENCES users(user_id), team_id TEXT NOT NULL REFERENCES teams(team_id),
+  joined_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS team_members_team ON team_members (team_id, joined_at);`;
 
 /** User columns added for self-signup; `active` stays and always equals status = 'active'. */
 const USER_COLUMNS: Record<string, string> = {
@@ -143,6 +150,40 @@ export type PasskeyRow = {
   last_used_at: string | null;
 };
 
+/** Join codes: A-Z without I and O (24 letters, nothing to misread), 6 of them. */
+export const TEAM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+export const TEAM_CODE_LENGTH = 6;
+
+export type TeamMember = { user_id: string; name: string; email: string; joined_at: string; owner: boolean };
+export type Team = {
+  team_id: string;
+  name: string;
+  code: string;
+  owner_id: string;
+  created_at: string;
+  /** Earliest joined first. */
+  members: TeamMember[];
+};
+type TeamRow = Omit<Team, "members">;
+/** Why a team could not be created or joined; the routes turn it into 409 / 404. */
+export type TeamOutcome = { team: Team } | { refused: "in_team" | "unknown_code" };
+
+/** A fresh join code from crypto.getRandomValues. Bytes past the last whole multiple of 24 are skipped: no letter is likelier. */
+export function newTeamCode(): string {
+  const limit = 256 - (256 % TEAM_CODE_ALPHABET.length);
+  const bytes = new Uint8Array(16);
+  let code = "";
+  while (code.length < TEAM_CODE_LENGTH) {
+    crypto.getRandomValues(bytes);
+    for (const b of bytes)
+      if (b < limit && code.length < TEAM_CODE_LENGTH) code += TEAM_CODE_ALPHABET[b % TEAM_CODE_ALPHABET.length];
+  }
+  return code;
+}
+
+/** What a person types: any case, with spaces or dashes ("abc-def") ignored. */
+export const normaliseTeamCode = (typed: string) => typed.toUpperCase().replace(/[\s\-\u2010-\u2015]+/g, "");
+
 const now = () => new Date().toISOString();
 const newUserId = () => "u-" + randomBytes(6).toString("hex");
 const later = (ms: number) => new Date(Date.now() + ms).toISOString();
@@ -188,6 +229,8 @@ export type SessionMeta = { userAgent?: string | null; ip?: string | null };
 export class AuthStore {
   readonly db: Database;
   readonly avatarDir: string;
+  /** Where join codes come from; tests swap it to force collisions. */
+  teamCode: () => string = newTeamCode;
 
   /** One auth database for all datasets: people log in once, whatever dataset is configured. */
   constructor(stateRoot: string) {
@@ -680,6 +723,116 @@ export class AuthStore {
     this.db
       .query("UPDATE users SET avatar_type = $t, avatar_at = $at WHERE user_id = $u")
       .run({ u: userId, t: image?.type ?? null, at: image ? now() : null });
+  }
+
+  /** The team `userId` belongs to, with its members. */
+  teamOf(userId: string): Team | null {
+    const row = this.db
+      .query<TeamRow, { u: string }>("SELECT t.* FROM teams t JOIN team_members m USING (team_id) WHERE m.user_id = $u")
+      .get({ u: userId });
+    return row ? this.withMembers(row) : null;
+  }
+
+  team(teamId: string): Team | null {
+    const row = this.db.query<TeamRow, { t: string }>("SELECT * FROM teams WHERE team_id = $t").get({ t: teamId });
+    return row ? this.withMembers(row) : null;
+  }
+
+  private withMembers(row: TeamRow): Team {
+    const members = this.db
+      .query<Omit<TeamMember, "owner">, { t: string }>(
+        `SELECT m.user_id, u.name, u.email, m.joined_at FROM team_members m JOIN users u USING (user_id)
+         WHERE m.team_id = $t ORDER BY m.joined_at, m.rowid`,
+      )
+      .all({ t: row.team_id });
+    return { ...row, members: members.map((m) => ({ ...m, owner: m.user_id === row.owner_id })) };
+  }
+
+  private inTeam(userId: string): boolean {
+    return Boolean(this.db.query("SELECT 1 FROM team_members WHERE user_id = $u").get({ u: userId }));
+  }
+
+  private freshTeamCode(): string {
+    for (let i = 0; i < 100; i++) {
+      const code = this.teamCode();
+      if (!this.db.query("SELECT 1 FROM teams WHERE code = $c").get({ c: code })) return code;
+    }
+    throw new Error("no free team code");
+  }
+
+  /** Creates a team owned by `userId` (who becomes its first member); refused when they are in a team already. */
+  createTeam(userId: string, name: string): TeamOutcome {
+    const user = this.user(userId);
+    if (!user) throw new Error("unknown user");
+    return this.db.transaction((): TeamOutcome => {
+      if (this.inTeam(userId)) return { refused: "in_team" };
+      const teamId = "t-" + randomBytes(6).toString("hex");
+      const at = now();
+      this.db
+        .query("INSERT INTO teams (team_id,name,code,owner_id,created_at) VALUES ($id,$n,$c,$o,$at)")
+        .run({ id: teamId, n: name.trim(), c: this.freshTeamCode(), o: userId, at });
+      this.db
+        .query("INSERT INTO team_members (user_id,team_id,joined_at) VALUES ($u,$t,$at)")
+        .run({ u: userId, t: teamId, at });
+      this.log(userId, user.email, "team_created", `team=${teamId}`);
+      return { team: this.team(teamId)! };
+    })();
+  }
+
+  /** Joins the team with this code (any case, spaces and dashes ignored). A member is refused before the code is checked. */
+  joinTeam(userId: string, code: string): TeamOutcome {
+    const user = this.user(userId);
+    if (!user) throw new Error("unknown user");
+    return this.db.transaction((): TeamOutcome => {
+      if (this.inTeam(userId)) return { refused: "in_team" };
+      const row = this.db
+        .query<TeamRow, { c: string }>("SELECT * FROM teams WHERE code = $c")
+        .get({ c: normaliseTeamCode(code) });
+      if (!row) return { refused: "unknown_code" };
+      this.db
+        .query("INSERT INTO team_members (user_id,team_id,joined_at) VALUES ($u,$t,$at)")
+        .run({ u: userId, t: row.team_id, at: now() });
+      this.log(userId, user.email, "team_joined", `team=${row.team_id}`);
+      return { team: this.withMembers(row) };
+    })();
+  }
+
+  /**
+   * Leaves the user's team. The owner leaving hands ownership to the earliest-joined remaining member; the last member
+   * leaving deletes the team (`dissolved`: the caller removes its datasets). Null when the user has no team.
+   */
+  leaveTeam(userId: string): { team_id: string; dissolved: boolean; owner_id: string | null } | null {
+    const user = this.user(userId);
+    if (!user) throw new Error("unknown user");
+    return this.db.transaction(() => {
+      const row = this.db
+        .query<TeamRow, { u: string }>(
+          "SELECT t.* FROM teams t JOIN team_members m USING (team_id) WHERE m.user_id = $u",
+        )
+        .get({ u: userId });
+      if (!row) return null;
+      const next = this.db
+        .query<{ user_id: string; email: string }, { t: string; u: string }>(
+          `SELECT m.user_id, u.email FROM team_members m JOIN users u USING (user_id)
+           WHERE m.team_id = $t AND m.user_id != $u ORDER BY m.joined_at, m.rowid LIMIT 1`,
+        )
+        .get({ t: row.team_id, u: userId });
+      if (!next) {
+        this.db.query("DELETE FROM team_members WHERE team_id = $t").run({ t: row.team_id });
+        this.db.query("DELETE FROM teams WHERE team_id = $t").run({ t: row.team_id });
+        this.log(userId, user.email, "team_dissolved", `team=${row.team_id}`);
+        return { team_id: row.team_id, dissolved: true, owner_id: null };
+      }
+      let owner = row.owner_id;
+      if (owner === userId) {
+        owner = next.user_id;
+        this.db.query("UPDATE teams SET owner_id = $o WHERE team_id = $t").run({ o: owner, t: row.team_id });
+        this.log(next.user_id, next.email, "team_owner_changed", `team=${row.team_id} from=${userId}`);
+      }
+      this.db.query("DELETE FROM team_members WHERE user_id = $u").run({ u: userId });
+      this.log(userId, user.email, "team_left", `team=${row.team_id}`);
+      return { team_id: row.team_id, dissolved: false, owner_id: owner };
+    })();
   }
 
   /** The user's own sign-in log, newest first. */
