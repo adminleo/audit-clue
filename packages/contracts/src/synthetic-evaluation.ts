@@ -60,3 +60,41 @@ export const SyntheticEvaluation = z.object({
   ),
 });
 export type SyntheticEvaluation = z.infer<typeof SyntheticEvaluation>;
+
+/**
+ * The Final run played through offline on the adversarial scenarios (`bun run eval:rehearsal`): one request per
+ * culprit for the first round, the same again as reserve, in the pipeline's default order and in the Final order
+ * (top 2 leads per scheme first).
+ */
+export const RehearsalRow = z.object({
+  suite: z.enum(["challenges", "meta-holdout"]),
+  order: z.enum(["default", "final-round"]),
+  budget: z.enum(["first round", "with reserve"]),
+  scenarios: z.int().nonnegative(),
+  culprits: z.int().nonnegative(),
+  found: z.int().nonnegative(),
+  wrong: z.int().nonnegative(),
+  lookalikes: z.int().nonnegative(),
+  units: z.int().nonnegative(),
+  units_per_found: z.number().nullable(),
+});
+export type RehearsalRow = z.infer<typeof RehearsalRow>;
+
+export const Rehearsal = z.object({
+  generated_at: z.iso.datetime({ offset: true }),
+  commit: z.string(),
+  scenarios: z.int().nonnegative(),
+  rows: z.array(RehearsalRow),
+  /** Default order (the one the Final run uses), both suites: culprits per scheme (P-code) named after each budget. */
+  schemes: z.array(
+    z.object({
+      scheme: z.string(),
+      planted: z.int().nonnegative(),
+      found_first_round: z.int().nonnegative(),
+      found_with_reserve: z.int().nonnegative(),
+    }),
+  ),
+  /** Final order: leads its first round asks per scenario on average. */
+  first_round_leads: z.number().nonnegative(),
+});
+export type Rehearsal = z.infer<typeof Rehearsal>;

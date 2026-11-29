@@ -2,8 +2,8 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router";
-import type { EvalCulprit } from "@audit-clue/contracts";
-import { Evaluation, PracticeScores, SyntheticScores } from "./Evaluation.tsx";
+import type { EvalCulprit, Rehearsal } from "@audit-clue/contracts";
+import { Evaluation, PracticeScores, RehearsalScores, SyntheticScores } from "./Evaluation.tsx";
 
 test("the Admin index renders its evaluation and controls on a direct visit", () => {
   const page = renderToStaticMarkup(
@@ -96,4 +96,49 @@ test("Admin links a published synthetic score to its dataset, never a holdout, a
   expect(page).toContain(evaluated);
   const empty = renderToStaticMarkup(<SyntheticScores scores={[]} />);
   expect(empty).toContain("No synthetic companies have been scored");
+});
+
+test("Final rehearsal: both suites added up per order and budget, sealed half and schemes shown", () => {
+  const row = (
+    suite: "challenges" | "meta-holdout",
+    order: "default" | "final-round",
+    budget: "first round" | "with reserve",
+    found: number,
+  ) => ({
+    suite,
+    order,
+    budget,
+    scenarios: 11,
+    culprits: 68,
+    found,
+    wrong: 0,
+    lookalikes: 0,
+    units: 2 * found,
+    units_per_found: 2,
+  });
+  const r: Rehearsal = {
+    generated_at: "2026-11-29T12:00:00.000Z",
+    commit: "abc1234",
+    scenarios: 22,
+    rows: [
+      row("challenges", "default", "first round", 56),
+      row("challenges", "default", "with reserve", 68),
+      row("meta-holdout", "default", "first round", 59),
+      row("meta-holdout", "default", "with reserve", 67),
+      row("challenges", "final-round", "first round", 50),
+      row("challenges", "final-round", "with reserve", 68),
+      row("meta-holdout", "final-round", "first round", 52),
+      row("meta-holdout", "final-round", "with reserve", 67),
+    ],
+    schemes: [{ scheme: "P6", planted: 10, found_first_round: 4, found_with_reserve: 9 }],
+    first_round_leads: 7.4,
+  };
+  const page = renderToStaticMarkup(<RehearsalScores r={r} />);
+  expect(page).toContain("With reserve: 135 of 136 culprits proven, 0 incorrect");
+  expect(page).toContain("sealed half: 67 of 68");
+  expect(page).toContain("First round alone: 115 of 136.");
+  expect(page).toContain("102 of 136");
+  expect(page).toContain("P6");
+  expect(page).toContain("abc1234");
+  expect(renderToStaticMarkup(<RehearsalScores r={null} />)).toContain("Not run yet");
 });

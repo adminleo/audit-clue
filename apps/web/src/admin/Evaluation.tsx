@@ -12,6 +12,7 @@ import {
   type EvalFreeData,
   type EvalFreeRank,
   type EvalStatus,
+  type Rehearsal,
   type SyntheticEvaluationSummary,
   Evaluation as EvaluationSchema,
   type Evaluation as EvaluationData,
@@ -301,6 +302,7 @@ function Report({ e }: { e: EvaluationData }) {
     <>
       {e.free_data && found > 0 && <FreeDataScores f={e.free_data} total={found} />}
       <SyntheticScores scores={e.synthetic ?? []} />
+      <RehearsalScores r={e.rehearsal ?? null} />
       {practice && <PracticeScores e={e} />}
       <dl
         className={`mt-8 grid grid-cols-2 gap-x-8 gap-y-6 border-y border-line py-6 ${practice ? "" : "md:grid-cols-4"}`}
@@ -568,6 +570,116 @@ export function SyntheticScores({ scores }: { scores: readonly SyntheticEvaluati
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+    </Section>
+  );
+}
+
+/** Both suites of one order and budget added up. */
+function rehearsalTotal(r: Rehearsal, order: "default" | "final-round", budget: "first round" | "with reserve") {
+  const rows = r.rows.filter((x) => x.order === order && x.budget === budget);
+  const sum = (k: "culprits" | "found" | "wrong" | "lookalikes" | "units") => rows.reduce((t, x) => t + x[k], 0);
+  return {
+    culprits: sum("culprits"),
+    found: sum("found"),
+    wrong: sum("wrong"),
+    lookalikes: sum("lookalikes"),
+    units: sum("units"),
+  };
+}
+
+export function RehearsalScores({ r }: { r: Rehearsal | null }) {
+  return (
+    <Section
+      title="Final rehearsal"
+      note="The Final plan played through on the adversarial scenarios: up to 500 staff, 20-culprit companies, look-alikes, documents that come back unavailable, and a sealed holdout half. One request per culprit for the first round (20 on Final), the same again as reserve. Re-scan & update reruns it."
+    >
+      {!r ? (
+        <p className="text-sm text-muted">Not run yet: Re-scan & update, or bun run eval:rehearsal.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          {(() => {
+            const full = rehearsalTotal(r, "default", "with reserve");
+            const first = rehearsalTotal(r, "default", "first round");
+            const sealed = r.rows.find(
+              (x) => x.suite === "meta-holdout" && x.order === "default" && x.budget === "with reserve",
+            );
+            return (
+              <p className="mb-3 text-sm text-ink-2">
+                With reserve: {n(full.found)} of {n(full.culprits)} culprits proven, {n(full.wrong)} incorrect,{" "}
+                {n(full.lookalikes)} look-alikes accused, over {n(r.scenarios)} scenarios
+                {sealed && (
+                  <>
+                    {" "}
+                    (sealed half: {n(sealed.found)} of {n(sealed.culprits)})
+                  </>
+                )}
+                . First round alone: {n(first.found)} of {n(first.culprits)}.
+              </p>
+            );
+          })()}
+          <table aria-label="Final rehearsal by order and budget" className="w-full text-left text-sm">
+            <thead>
+              <tr>
+                {["Order", "Budget", "Culprits proven", "Incorrect", "Look-alikes", "Requests per culprit"].map(
+                  (label) => (
+                    <th key={label} scope="col" className={th}>
+                      {label}
+                    </th>
+                  ),
+                )}
+              </tr>
+            </thead>
+            <tbody>
+              {(["default", "final-round"] as const).flatMap((order) =>
+                (["first round", "with reserve"] as const).map((budget) => {
+                  const x = rehearsalTotal(r, order, budget);
+                  return (
+                    <tr key={`${order}-${budget}`} className="border-t border-line">
+                      <th scope="row" className="py-2.5 pr-4 font-medium">
+                        {order === "default" ? "Score order" : "Top 2 per scheme first"}
+                      </th>
+                      <td className="py-2.5 pr-4">{budget}</td>
+                      <td className="py-2.5 pr-4 tabular-nums">
+                        {n(x.found)} of {n(x.culprits)}
+                      </td>
+                      <td className="py-2.5 pr-4 tabular-nums">{n(x.wrong)}</td>
+                      <td className="py-2.5 pr-4 tabular-nums">{n(x.lookalikes)}</td>
+                      <td className="py-2.5 pr-4 tabular-nums">{x.found ? (x.units / x.found).toFixed(2) : "—"}</td>
+                    </tr>
+                  );
+                }),
+              )}
+            </tbody>
+          </table>
+          <table aria-label="Final rehearsal by scheme" className="mt-6 w-full text-left text-sm">
+            <thead>
+              <tr>
+                {["Scheme", "Culprits", "Proven, first round", "Proven, with reserve"].map((label) => (
+                  <th key={label} scope="col" className={th}>
+                    {label}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {r.schemes.map((s) => (
+                <tr key={s.scheme} className="border-t border-line">
+                  <th scope="row" className="py-2.5 pr-4 font-medium">
+                    {s.scheme}
+                  </th>
+                  <td className="py-2.5 pr-4 tabular-nums">{n(s.planted)}</td>
+                  <td className="py-2.5 pr-4 tabular-nums">{n(s.found_first_round)}</td>
+                  <td className="py-2.5 pr-4 tabular-nums">{n(s.found_with_reserve)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="mt-3 text-[12px] text-muted">
+            Score order, per scheme. Commit {r.commit}, run{" "}
+            <time dateTime={r.generated_at}>{when(r.generated_at, true)}</time>.
+          </p>
         </div>
       )}
     </Section>
