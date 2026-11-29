@@ -22,6 +22,8 @@ export type CachedBundle = {
 export type PlannerOptions = {
   /** Person IDs or lead IDs already settled (proven or cleared) that should not spend further units. */
   settledTargets?: ReadonlySet<string>;
+  /** Optional ledger exposure (entry debit sum) per tx_id to prioritize more material/serious schemes first. */
+  entryAmounts?: ReadonlyMap<string, number>;
 };
 
 /** Stable target identifier for a lead: the suspect person ID, or the lead ID for unattributed scheme leads. */
@@ -202,21 +204,26 @@ export function rankRequests(
     }
   }
 
+  const amounts = options.entryAmounts;
   const ranked = Array.from(entries, ([txId, matches]) => {
     const sorted = matches.sort((a, b) => b.score - a.score || a.lead.lead_id.localeCompare(b.lead.lead_id));
+    const exposure = amounts ? Math.max(0, amounts.get(txId) ?? 0) : 0;
+    const materialityBoost = exposure > 0 ? 1 + 0.35 * Math.log10(1 + exposure / 1000) : 1;
     return {
       txId,
       matches: sorted,
       minLeadRound: Math.min(...sorted.map((m) => m.leadRound)),
       minFamilyRound: Math.min(...sorted.map((m) => m.familyRound)),
       namesActor: sorted.some((m) => m.candidate.names_actor),
-      value: sorted.reduce((sum, m) => sum + m.score, 0),
+      exposure,
+      value: sorted.reduce((sum, m) => sum + m.score, 0) * materialityBoost,
     };
   }).sort(
     (a, b) =>
       a.minLeadRound - b.minLeadRound ||
       a.minFamilyRound - b.minFamilyRound ||
       b.value - a.value ||
+      b.exposure - a.exposure ||
       Number(b.namesActor) - Number(a.namesActor) ||
       a.txId.localeCompare(b.txId),
   );

@@ -225,3 +225,23 @@ test("empty unavailable[] bundle never settles a target; pair-required leads wai
   expect(splitTwo.has("lead-parent-split")).toBe(true);
   expect(splitTwo.has("p-00013")).toBe(false);
 });
+
+test("rankRequests prioritizes higher-exposure entries when entryAmounts are provided", () => {
+  const txSmall = "GJ-2025-0000101";
+  const txBig = "GJ-2025-0000102";
+  const smallExpense = lead("l-exp", [txSmall], 0.85, "Check $480 expense claim", {
+    detector: "expense_near_limit",
+    personId: "p-00021",
+  });
+  const bigReclass = lead("l-reclass", [txBig], 0.85, "Check $250k year-end reclass", {
+    detector: "year_end_reclass",
+    personId: "p-00022",
+  });
+  const amounts = new Map<string, number>([
+    [txSmall, 480],
+    [txBig, 250_000],
+  ]);
+  const ranked = rankRequests([smallExpense, bigReclass], () => false, { entryAmounts: amounts });
+  expect(ranked[0]?.tx_ids).toEqual([txBig]);
+  expect(ranked[1]?.tx_ids).toEqual([txSmall]);
+});
