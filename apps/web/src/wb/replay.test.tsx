@@ -94,14 +94,15 @@ function requestsWith(status: "suggested" | "sent" | "skipped"): WbRequests {
   };
 }
 
-test("audit trail shows amber Yes/No document request step while open, then dynamically updates after Yes or No", () => {
-  // 1. Open suggestion -> amber interactive Yes/No step on the audit trail
+test("audit trail points an open document request to the Requests page, then updates after it is sent or skipped", () => {
+  // 1. Open suggestion -> amber step that points to the Requests page (no request from the trail)
   const openPlan = requestsWith("suggested");
   expect(caseRequestState("c-p-00010", openPlan).openSuggestion?.suggestion_id).toBe("s-split-p-00010");
   const before = buildAuditTrailSteps({ file: BASE_CASE, tests: TESTS, requests: openPlan });
   const reqIdx = before.steps.findIndex((s) => s.kind === "document_request");
   expect(reqIdx).toBeGreaterThan(-1);
-  expect(before.steps[reqIdx]?.title).toContain("Additional document request? (Yes / No)");
+  expect(before.steps[reqIdx]?.title).toBe("Document request suggested");
+  expect(before.steps[reqIdx]?.contrast).toContain("Requests page");
   expect(before.lanes[reqIdx]).toBe("open");
 
   // 2. Auditor clicked Yes -> documents returned and case file updated with proof -> trail updates dynamically!

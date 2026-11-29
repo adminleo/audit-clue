@@ -128,6 +128,8 @@ export const EvalFreeRank = z.object({
   rank: z.int().nullable(),
   /** Independent warning signs: counted criteria only. */
   signs: z.int(),
+  /** Whether free data alone puts this person on the Analyst page (specific fraud pattern or 2+ warning signs). */
+  listed: z.boolean().optional(),
   /** Every open criterion on them by tag, context included. */
   flags: z.array(z.string()),
   /**
@@ -139,8 +141,8 @@ export const EvalFreeRank = z.object({
 
 /**
  * The current code on free data alone, the same on every machine: no received document and no auditor decision
- * (dismissed tests count as open). Listed = two or more independent warning signs, the Analyst page's rule before
- * any document or decision.
+ * (dismissed tests count as open). Listed = a specific fraud pattern or two or more independent warning signs, the
+ * Analyst page's rule before any document or decision.
  */
 export const EvalFreeData = z.object({
   /** People with at least one independent warning sign. */

@@ -918,7 +918,12 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
           flaggedPids.add(pid);
           const byAmt = [...rows].sort((a, b) => b.totalCredit - a.totalCredit);
           const sample = (selfOpen[0] ?? byAmt[0])!;
-          const others = byAmt.filter((r) => r.txId !== sample.txId).slice(0, 2);
+          const earliest = rows[0]!;
+          // Keep the highest-value wire first for live exposure, and retain the earliest wire for initial payee setup.
+          const others = [
+            ...(earliest.txId !== sample.txId ? [earliest] : []),
+            ...byAmt.filter((r) => r.txId !== sample.txId && r.txId !== earliest.txId),
+          ].slice(0, 2);
           const base = peerRate(flaggedPids, [...wirePeerPop], titles, pid);
           findings.push({
             detectorId: "manual_wires",

@@ -3105,3 +3105,67 @@ test("Round 11 out-of-scope delegation abuse: catches narrow Expense delegation 
     world.oracle.cleanup();
   }
 });
+
+test("manual_wires keeps the highest-value wire first and retains the earliest wire for initial payee setup", () => {
+  const world = generateSyntheticCompany(DEFAULT_PROFILES[0]!);
+  try {
+    const free = structuredClone(world.freeRecords);
+    const prep = free.staff[5]!;
+    const appr = free.staff[2]!;
+    const wires: Array<[string, string, number]> = [
+      ["GJ-2025-0096001", "2025-01-14", 4600],
+      ["GJ-2025-0096002", "2025-02-18", 9800],
+      ["GJ-2025-0096003", "2025-04-10", 8500],
+      ["GJ-2025-0096004", "2025-06-22", 7900],
+      ["GJ-2025-0096005", "2025-08-19", 6400],
+    ];
+    for (const [txId, date, amt] of wires) {
+      free.ledger.push(
+        {
+          entryNumber: txId,
+          line: 1,
+          lineId: `${txId}-1`,
+          parentLineId: `${txId}-1`,
+          postingDate: date,
+          source: "General",
+          documentNumber: "Not applicable - internal journal",
+          memo: "Wire payment - Horizon Design Studio per agreement",
+          account: "6100 General and administrative expenses",
+          debit: amt,
+          credit: 0,
+          preparer: prep.name,
+          approver: appr.name,
+          preparerId: prep.personId,
+          approverId: appr.personId,
+        },
+        {
+          entryNumber: txId,
+          line: 2,
+          lineId: `${txId}-2`,
+          parentLineId: `${txId}-1`,
+          postingDate: date,
+          source: "General",
+          documentNumber: "Not applicable - internal journal",
+          memo: "Wire payment - Horizon Design Studio per agreement",
+          account: "1000 Cash at bank",
+          debit: 0,
+          credit: amt,
+          preparer: prep.name,
+          approver: appr.name,
+          preparerId: prep.personId,
+          approverId: appr.personId,
+        },
+      );
+    }
+
+    const res = runDetectorsV1OnFree(free, { switches: { manual_wires: true } });
+    const f = res
+      .find((r) => r.detectorId === "manual_wires")!
+      .findings.find((x) => x.personId === prep.personId && x.reason.includes("Horizon Design Studio"));
+    expect(f).toBeDefined();
+    expect(f!.txId).toBe("GJ-2025-0096002");
+    expect(f!.additionalTxIds).toEqual(["GJ-2025-0096001", "GJ-2025-0096003"]);
+  } finally {
+    world.oracle.cleanup();
+  }
+});

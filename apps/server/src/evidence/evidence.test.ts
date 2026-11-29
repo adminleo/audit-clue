@@ -2364,3 +2364,83 @@ test("Round 11 ERP export normalization: uppercase snake_case ERP headers prove 
   expect(erpDisclosed.evidence.filter((e) => e.stance === "supports")).toEqual([]);
   expect(erpDisclosed.evidence.find((e) => e.field === "disclosure.interest")?.stance).toBe("refutes");
 });
+
+test("non-master payee_setup with address contradicting registry marks entered_by as supporting evidence", async () => {
+  const dir = {
+    persons: [
+      { person_id: "p-00960", name: "Nolan P. Greer" },
+      { person_id: "p-00961", name: "Tessa R. Vance" },
+    ],
+    suppliers: [],
+  };
+  const bundle = await runSyntheticBundle(
+    [
+      {
+        id: "D-PS-960",
+        filename: "payee_setup-ACCT-440011223344.html",
+        tx_ids: ["GJ-2025-0009601"],
+        content: `<!doctype html><html><head><title>Payee setup</title></head><body>
+          <table>
+            <tr><th>Payee name as keyed</th><td>Bramble Architecture Studio</td></tr>
+            <tr><th>Account</th><td>ACCT-440011223344</td></tr>
+            <tr><th>Address as keyed</th><td>9100 Cedar Lane; Westford</td></tr>
+            <tr><th>Set up from</th><td>Manual wire request</td></tr>
+            <tr><th>Account entered on that payment by</th><td>Nolan P. Greer (p-00960)</td></tr>
+          </table></body></html>`,
+      },
+      {
+        id: "D-REG-960",
+        filename: "registry_extract-REG-9601122.html",
+        tx_ids: ["GJ-2025-0009601"],
+        content: `<!doctype html><html><head><title>Registry extract</title></head><body>
+          <table>
+            <tr><th>Company name</th><td>Bramble Architecture Studio</td></tr>
+            <tr><th>Registration number</th><td>REG-9601122</td></tr>
+            <tr><th>Registered address</th><td>120 Maple Avenue; Northbay</td></tr>
+          </table></body></html>`,
+      },
+    ],
+    dir,
+  );
+  const entered = bundle.evidence.find((e) => e.document_id === "D-PS-960" && e.field === "payee_setup.entered_by");
+  expect(entered).toMatchObject({
+    person_id: "p-00960",
+    stance: "supports",
+  });
+  expect(entered?.compared_to?.value).toContain("address contradicting registered address");
+
+  // Supplier-master setup with a different billing address must stay neutral (no false support).
+  const masterBundle = await runSyntheticBundle(
+    [
+      {
+        id: "D-PS-961",
+        filename: "payee_setup-ACCT-440011223345.html",
+        tx_ids: ["GJ-2025-0009602"],
+        content: `<!doctype html><html><head><title>Payee setup</title></head><body>
+          <table>
+            <tr><th>Payee name as keyed</th><td>Bramble Architecture Studio</td></tr>
+            <tr><th>Account</th><td>ACCT-440011223345</td></tr>
+            <tr><th>Address as keyed</th><td>9100 Cedar Lane; Westford</td></tr>
+            <tr><th>Set up from</th><td>Supplier master</td></tr>
+            <tr><th>Account entered on that payment by</th><td>Tessa R. Vance (p-00961)</td></tr>
+          </table></body></html>`,
+      },
+      {
+        id: "D-REG-961",
+        filename: "registry_extract-REG-9601122.html",
+        tx_ids: ["GJ-2025-0009602"],
+        content: `<!doctype html><html><head><title>Registry extract</title></head><body>
+          <table>
+            <tr><th>Company name</th><td>Bramble Architecture Studio</td></tr>
+            <tr><th>Registration number</th><td>REG-9601122</td></tr>
+            <tr><th>Registered address</th><td>120 Maple Avenue; Northbay</td></tr>
+          </table></body></html>`,
+      },
+    ],
+    dir,
+  );
+  const masterEntered = masterBundle.evidence.find(
+    (e) => e.document_id === "D-PS-961" && e.field === "payee_setup.entered_by",
+  );
+  expect(masterEntered?.stance).toBe("neutral");
+});
