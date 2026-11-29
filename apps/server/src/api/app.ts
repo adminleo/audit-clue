@@ -32,6 +32,7 @@ import { PbcClient, type PbcDocument, RequestReviewChanged } from "../pbc/client
 import { nextRequest, settledTargetsFromStore } from "../planner/index.ts";
 import { Store } from "../store.ts";
 import { indexExpense } from "../review/expense.ts";
+import { pickUpDocuments } from "../review/pickup.ts";
 import { latestVerdicts, proveDraft, recordOverride } from "../review/proof.ts";
 import { validateDraft } from "../review/validate.ts";
 import { AuthError, createAuth } from "../auth/routes.ts";
@@ -226,7 +227,7 @@ export function createServer(
     const ids = new Set(local.map((d) => d.draft_id));
     const mine = await myTeamId(req);
     const shared = mine && teamCloud ? await listTeamDrafts(teamCloud, mine, cfg.dataset) : [];
-    return [
+    const all = [
       ...local.map((draft) => ({ draft, team: null })),
       ...shared
         .filter((t) => !ids.has(t.draft.draft_id))
@@ -244,6 +245,28 @@ export function createServer(
           },
         })),
     ];
+    return Promise.all(all.map((d) => pickUp(req, d)));
+  }
+
+  /**
+   * A prepared draft whose planned request has come back (here or synced from a teammate) takes its documents and,
+   * for a subject case, the person they name (review/pickup.ts); then the proof check runs and the change is stored
+   * (team table or drafts.json). Once a draft cites documents this does nothing.
+   */
+  async function pickUp(
+    req: Request,
+    d: { draft: AccusationDraft; team: string | null },
+  ): Promise<{ draft: AccusationDraft; team: string | null }> {
+    const { cfg, db, pbc, store } = await context(req);
+    const picked = await pickUpDocuments(cfg, db, pbc, d.draft).catch(() => ({ draft: d.draft, changed: false }));
+    if (!picked.changed) return d;
+    const draft = picked.draft;
+    const proof = draft.person_id
+      ? await proveDraft(cfg, db, pbc, draft, accusePayload(draft)).catch(() => null)
+      : null;
+    if (d.team) await recordTeam(req, d.team, draft.draft_id, { draft, ...(proof ? { verdict: proof.verdict } : {}) });
+    else store.updateDraft(draft);
+    return { draft, team: d.team };
   }
 
   async function myTeamId(req: Request): Promise<string | null> {

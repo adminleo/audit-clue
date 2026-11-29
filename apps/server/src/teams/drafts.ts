@@ -120,15 +120,20 @@ export function listTeamDrafts(cloud: Cloud, teamId: string, dataset: string): P
 }
 
 /**
- * Writes back what production did with one draft: the proof verdict, or the accusation sent (with the server's ID)
- * or withdrawn. Only status fields change; the draft text is copied from its newest row.
+ * Writes back what production did with one draft: the documents its planned request brought (`draft`), the proof
+ * verdict, or the accusation sent (with the server's ID) or withdrawn. Fields not given are copied from the newest row.
  */
 export function recordTeamDraft(
   cloud: Cloud,
   teamId: string,
   dataset: string,
   draftId: string,
-  change: { verdict?: TeamDraft["verdict"]; accuse_status?: AccuseState; accusation_id?: string | null },
+  change: {
+    draft?: AccusationDraft;
+    verdict?: TeamDraft["verdict"];
+    accuse_status?: AccuseState;
+    accusation_id?: string | null;
+  },
   who: { email: string; env: string },
 ): Promise<TeamDraft | null> {
   return viaCloud("The team's draft could not be updated", async () => {
@@ -138,7 +143,7 @@ export function recordTeamDraft(
     ).map(toDraft);
     if (!current) return null;
     const next = {
-      draft: current.draft,
+      draft: change.draft ?? current.draft,
       verdict: change.verdict === undefined ? current.verdict : change.verdict,
       accuse_status: change.accuse_status ?? current.accuse_status,
       accusation_id: change.accusation_id === undefined ? current.accusation_id : change.accusation_id,
