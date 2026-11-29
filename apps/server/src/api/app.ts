@@ -33,6 +33,7 @@ import { validateDraft } from "../review/validate.ts";
 import { AuthError, createAuth } from "../auth/routes.ts";
 import { AuthStore } from "../auth/store.ts";
 import { llmRoutes } from "../llm/routes.ts";
+import { narrativeRunner } from "../llm/narrative.ts";
 import { loadLlmConfig } from "../llm/model.ts";
 import { opinionRunner } from "../llm/second_opinion.ts";
 import type { PreviewRuntime } from "../preview/runtime.ts";
@@ -456,7 +457,12 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
 
     // Auditor workbench (workbench/): steps, cases, requests, report; decisions carry the session user. The second
     // opinion on a case (Gemini, advisory) rides on these routes and is off without GEMINI_API_KEY.
-    ...workbenchRoutes(context, auth.requireUser, opinionRunner(loadLlmConfig(preview ? {} : Bun.env))),
+    ...workbenchRoutes(
+      context,
+      auth.requireUser,
+      opinionRunner(loadLlmConfig(preview ? {} : Bun.env)),
+      narrativeRunner(loadLlmConfig(preview ? {} : Bun.env)),
+    ),
 
     "/api/*": () => {
       throw new HttpError(404, "no such endpoint");
