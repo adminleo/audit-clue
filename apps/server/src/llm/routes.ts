@@ -12,6 +12,13 @@ import type { Store } from "../store.ts";
 import { ask, AskBody, explainNextStep } from "./guide.ts";
 import { chdbLog, type LlmLog, loggedModel } from "./log.ts";
 import { geminiModel, type LlmConfig, LlmError, loadLlmConfig, type Model } from "./model.ts";
+import {
+  buildLiveRefineDeps,
+  latestRefinementReport,
+  RefineRequestBody,
+  runRefinementCycle,
+  saveRefinementReport,
+} from "./refine.ts";
 import { TrailBody, wordTrail } from "./trail.ts";
 import { buildTools, type ToolDeps } from "./tools.ts";
 
@@ -19,7 +26,8 @@ export type LlmCtx = {
   cfg: Config;
   db: Db;
   store: Store;
-  pbc: Pick<PbcClient, "requestedIds" | "cached"> & Partial<Pick<PbcClient, "cachedResponses">>;
+  pbc: Pick<PbcClient, "requestedIds" | "cached"> &
+    Partial<Pick<PbcClient, "cachedResponses" | "localPath" | "docDir">>;
   /** Received document IDs per transaction (from the PBC cache). */
   docIds: (txId: string) => string[];
 };
@@ -134,6 +142,34 @@ export function llmRoutes(resolve: (req: Request) => Promise<LlmCtx>, opts: LlmR
       POST: async (req: Request) => {
         const body = TrailBody.parse(await req.json());
         return withModel(req, null, (model) => wordTrail(model, llm.modelTrail, body));
+      },
+    },
+
+    // Iterative investigation refinement: GET reads the latest saved cycle, POST runs a new bounded refinement loop.
+    "/api/llm/refine": {
+      GET: async (req: Request) => {
+        const ctx = await resolve(req);
+        return Response.json({
+          enabled,
+          model: enabled ? llm.modelReason : null,
+          latest: latestRefinementReport(ctx.cfg),
+        });
+      },
+      POST: async (req: Request) => {
+        const body = RefineRequestBody.parse(await req.json().catch(() => ({})));
+        return withModel(req, null, async (model, ctx) => {
+          const pbcFull: Pick<PbcClient, "requestedIds" | "cached" | "cachedResponses" | "localPath" | "docDir"> = {
+            requestedIds: () => ctx.pbc.requestedIds(),
+            cached: (tx) => ctx.pbc.cached(tx),
+            cachedResponses: () => ctx.pbc.cachedResponses?.() ?? [],
+            localPath: (doc) => ctx.pbc.localPath?.(doc) ?? "",
+            docDir: ctx.pbc.docDir ?? ctx.cfg.cacheDir,
+          };
+          const deps = buildLiveRefineDeps(ctx.cfg, ctx.db, ctx.store, pbcFull, toolDeps(ctx));
+          const report = await runRefinementCycle(model, llm.modelReason, deps, body);
+          saveRefinementReport(ctx.cfg, report);
+          return report;
+        });
       },
     },
   };
