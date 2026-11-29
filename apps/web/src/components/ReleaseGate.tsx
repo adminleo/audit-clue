@@ -142,9 +142,7 @@ export function ReleaseGate({
             Sending needs at least one received document cited in the accusation; the send checks the rest.
           </p>
         ) : (
-          <Btn kind="primary" disabled={busy} onClick={() => void release()}>
-            {busy ? "Sending the code to your phone…" : "Confirm and send in"}
-          </Btn>
+          <SendAccusation url={accuseUrl} onSent={reload} />
         )}
       </div>
     </section>

@@ -48,8 +48,8 @@ test("(b) only proven: strong, insufficient or no check at all are refused", () 
   }
 });
 
-test("(c) Freigeben must be fresh, for this draft, by an admin or auditor", () => {
-  expect(failed({ ...ready, stepUp: { role: "auditor", fresh: false } })).toEqual(["stepup"]);
+test("(c) only an admin or auditor sends; no phone step-up is needed", () => {
+  expect(failed({ ...ready, stepUp: { role: "auditor", fresh: false } })).toEqual([]);
   expect(failed({ ...ready, stepUp: { role: "viewer", fresh: true } })).toEqual(["stepup"]);
   expect(gateStatus(accuseGates({ ...ready, stepUp: { role: "viewer", fresh: true } }))).toBe(403);
   expect(failed({ ...ready, stepUp: { role: "admin", fresh: true } })).toEqual([]);
