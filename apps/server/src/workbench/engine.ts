@@ -24,6 +24,7 @@ import {
   type WbStep,
   type JobBaseline,
   type WbSecondOpinion,
+  type WbNarrative,
 } from "@audit-clue/contracts";
 import type { Config } from "../config.ts";
 import type { Db } from "../db.ts";
@@ -33,11 +34,11 @@ import type { PbcClient } from "../pbc/client.ts";
 import { settledTargetsFromStore } from "../planner/index.ts";
 import type { Store } from "../store.ts";
 import { ensureDetectorLeads } from "../detectors/run.ts";
-import { latestVerdicts } from "../review/proof.ts";
+import { computeProof, latestVerdicts } from "../review/proof.ts";
 import { analyse, type Analysis } from "./analysis.ts";
 import { type CaseContext, caseCards, caseFile, caseRequestsUsed } from "./cases.ts";
 import { decided, Decisions } from "./decisions.ts";
-import { money, n, of } from "./format.ts";
+import { money, n, of, usd } from "./format.ts";
 import { type IntakeRead, LEDGER_FILE, readAll, toDoc, toFile } from "./intake.ts";
 import { personPage, peopleRows } from "./people.ts";
 import { conclusionText, decisionLogCsv, severity, workpaper } from "./report.ts";
@@ -46,6 +47,12 @@ import { originalKind, resolveSource, SourceNotFound } from "./sources.ts";
 import { buildSuggestions, type SuggestionModel } from "./suggestions.ts";
 import { buildPacket, type Packet } from "./packet.ts";
 import type { OpinionRunner } from "../llm/second_opinion.ts";
+import { LlmError } from "../llm/model.ts";
+import { caseFacts, type Fact, factsHash, type NarrativeRunner, plainNarrative } from "../llm/narrative.ts";
+
+/** Gemini briefs per dataset and day; the rest show their facts as they are. */
+const NARRATIVE_DAILY_CAP = Number(Bun.env.NARRATIVE_DAILY_CAP ?? 60);
+type NarrativeStore = { cases: Record<string, WbNarrative>; calls: { day: string; count: number } };
 
 export class WbError extends Error {
   constructor(
@@ -623,6 +630,111 @@ export class Workbench {
     const all = { ...this.savedOpinions(), [caseId]: { hash: packet.hash, opinion } };
     writeFileSync(this.opinionsPath, JSON.stringify(all, null, 2) + "\n");
     return opinion;
+  }
+
+  // ---- the case in brief (Gemini words facts decided here; it never decides) ----------------------
+
+  private get narrativesPath() {
+    return join(this.cfg.stateDir, "narratives.json");
+  }
+
+  private savedNarratives(): NarrativeStore {
+    if (!existsSync(this.narrativesPath)) return { cases: {}, calls: { day: "", count: 0 } };
+    return JSON.parse(readFileSync(this.narrativesPath, "utf8")) as NarrativeStore;
+  }
+
+  /** The facts the narrative rests on, each with its sources; the proof check is read back, not recorded. */
+  private async narrativeFacts(caseId: string): Promise<Fact[]> {
+    const packet = await this.packet(caseId);
+    const file = await this.caseFile(caseId);
+    const personId = file.card.person_id;
+    type Flag = {
+      role: string;
+      tag: string;
+      rows_source_id: string;
+      open_hits: number;
+      hits: { day: string; explained: unknown }[];
+    };
+    const flags = ((packet.data.red_flags ?? []) as Flag[]).filter((f) => f.role === "actor" && f.open_hits > 0);
+    const days = flags.flatMap((f) => f.hits.filter((h) => !h.explained).map((h) => h.day)).sort();
+    const top = [...flags].sort((a, b) => b.open_hits - a.open_hits)[0];
+    const docNames = new Map(
+      this.pbc
+        .cachedResponses()
+        .flatMap((r) => r.documents ?? [])
+        .map((d) => [d.document_id, d.filename] as const),
+    );
+    const draft = [...this.store.drafts(), ...this.store.reviews().map((r) => r.draft)].findLast(
+      (d) => d.person_id === personId && d.dataset === this.cfg.dataset,
+    );
+    const proof = draft
+      ? await computeProof(this.cfg, this.db, this.pbc, draft, {
+          name: draft.name,
+          employee_id: draft.employee_id,
+          transaction_ids: draft.transaction_ids,
+          document_ids: draft.document_ids,
+          reasoning: draft.reasoning,
+        }).catch(() => null)
+      : null;
+    return caseFacts({
+      file,
+      amount: usd(Number(file.card.amount)),
+      span:
+        top && days.length
+          ? {
+              first: days[0]!,
+              last: days.at(-1)!,
+              entries: flags.reduce((s, f) => s + f.open_hits, 0),
+              source: { source_id: top.rows_source_id, label: `${top.tag} rows` },
+            }
+          : null,
+      baseline: packet.baseline,
+      around: await this.around(personId),
+      proof,
+      docNames,
+    });
+  }
+
+  /** The case in brief: Gemini's wording when one is saved for these facts, else the facts as they are. */
+  async narrative(caseId: string, geminiOn: boolean): Promise<WbNarrative> {
+    const facts = await this.narrativeFacts(caseId);
+    const saved = this.savedNarratives().cases[caseId];
+    if (saved && saved.hash === factsHash(facts)) return { ...saved, gemini: { enabled: geminiOn, note: null } };
+    return plainNarrative(
+      caseId,
+      facts,
+      geminiOn ? null : "Gemini is off: the facts as the audit found them.",
+      geminiOn,
+    );
+  }
+
+  /**
+   * Gemini words the facts, once per case and facts hash, within a daily cap of calls. Over the cap, or when Gemini
+   * fails, the facts show as they are with the reason; nothing about the case changes either way.
+   */
+  async wordNarrative(caseId: string, run: NarrativeRunner): Promise<WbNarrative> {
+    const facts = await this.narrativeFacts(caseId);
+    const hash = factsHash(facts);
+    const store = this.savedNarratives();
+    const saved = store.cases[caseId];
+    if (saved && saved.hash === hash) return saved;
+    const today = new Date().toISOString().slice(0, 10);
+    const calls = store.calls.day === today ? store.calls.count : 0;
+    if (calls >= NARRATIVE_DAILY_CAP)
+      return plainNarrative(caseId, facts, `Daily limit of ${NARRATIVE_DAILY_CAP} Gemini briefs reached.`, true);
+    store.calls = { day: today, count: calls + 1 };
+    mkdirSync(this.cfg.stateDir, { recursive: true });
+    let worded: WbNarrative;
+    try {
+      worded = await run(caseId, facts, { db: this.db, dataset: this.cfg.dataset });
+    } catch (err) {
+      writeFileSync(this.narrativesPath, JSON.stringify(store, null, 2) + "\n");
+      if (!(err instanceof LlmError)) throw err;
+      return plainNarrative(caseId, facts, `Gemini could not word it (${err.message}).`, true);
+    }
+    store.cases[caseId] = worded;
+    writeFileSync(this.narrativesPath, JSON.stringify(store, null, 2) + "\n");
+    return worded;
   }
 
   // ---- requests -------------------------------------------------------------------------------

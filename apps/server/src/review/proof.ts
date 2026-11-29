@@ -32,6 +32,27 @@ export async function proveDraft(
   input: unknown,
 ): Promise<ProofVerdict> {
   const payload = SubmissionPayload.parse(input);
+  const verdict = await computeProof(cfg, db, pbc, draft, payload);
+  appendTrail(trailPath(cfg.logDir), "proof_check", {
+    draft_id: draft.draft_id,
+    person_id: draft.person_id,
+    verdict: verdict.verdict,
+    transaction_ids: payload.transaction_ids,
+    document_ids: payload.document_ids,
+    failed: verdict.checks.filter((c) => !c.ok).map((c) => c.id),
+  });
+  return verdict;
+}
+
+/** The proof check alone, written nowhere: for reading the verdict back (the case narrative), not for recording it. */
+export async function computeProof(
+  cfg: Config,
+  db: Db,
+  pbc: PbcClient,
+  draft: { person_id: string },
+  input: unknown,
+): Promise<ProofVerdict> {
+  const payload = SubmissionPayload.parse(input);
   const received = await receivedRefs(pbc);
   const cited = received.filter((r) => r.document_id && payload.document_ids.includes(r.document_id));
   // Cited documents are received PBC files: read only from the folder the client wrote them to.
@@ -46,21 +67,12 @@ export async function proveDraft(
     "SELECT tx_id, toString(min(posting_date)) AS d FROM ledger WHERE tx_id IN {t:Array(String)} GROUP BY tx_id",
     { t: payload.transaction_ids },
   );
-  const verdict = checkProof({ person_id: draft.person_id, ...payload }, built, {
+  return checkProof({ person_id: draft.person_id, ...payload }, built, {
     received: new Set(received.flatMap((r) => (r.document_id ? [r.document_id] : []))),
     docText: new Map(docs.map((d) => [d.ref.document_id!, d.text])),
     entryDate: new Map(dates.map((r) => [r.tx_id, r.d])),
     delegations: await delegationWindows(db),
   });
-  appendTrail(trailPath(cfg.logDir), "proof_check", {
-    draft_id: draft.draft_id,
-    person_id: draft.person_id,
-    verdict: verdict.verdict,
-    transaction_ids: payload.transaction_ids,
-    document_ids: payload.document_ids,
-    failed: verdict.checks.filter((c) => !c.ok).map((c) => c.id),
-  });
-  return verdict;
 }
 
 export type LatestVerdict = { draft_id: string; person_id: string; verdict: ProofVerdict["verdict"]; at: string };
