@@ -60,6 +60,18 @@ export async function rehearseAndStore(): Promise<Rehearsal> {
   return report;
 }
 
+let running: Promise<Rehearsal> | undefined;
+/** What the Evaluation route uses: the latest stored run, or a rerun (one at a time) on Re-scan & update. */
+export const rehearsalRuns = {
+  latest: (): Rehearsal | null => latestRehearsal(),
+  rerun(): Promise<Rehearsal> {
+    running ??= rehearseAndStore().finally(() => {
+      running = undefined;
+    });
+    return running;
+  },
+};
+
 const round = (x: number) => Math.round(x * 100) / 100;
 const ORDERS = ["default", "final-round"] as const;
 const BUDGETS = ["first round", "with reserve"] as const;

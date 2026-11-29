@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { SyntheticDataset, SyntheticEvaluation } from "@audit-clue/contracts";
 import { workbenchRoutes } from "../workbench/routes.ts";
 import { DEFAULT_PROFILES, generateSyntheticCompany } from "./generator.ts";
+import { rehearsalRuns } from "../eval/rehearsal.ts";
 import { createSyntheticRuns, scoreCompany, syntheticBenchmarkRoutes, syntheticRuns } from "./routes.ts";
 import type { InvestigatorResult } from "./types.ts";
 
@@ -107,17 +108,22 @@ test("only an authorized Admin rescan starts the suite, even when the Practice s
       Object.assign(new Request(`http://localhost/api/admin/evaluation${query}`), { params: {} }),
     ).catch((error: Error) => error.message);
   const rescore = spyOn(syntheticRuns, "rescoreAll").mockResolvedValue([]);
+  const rehearse = spyOn(rehearsalRuns, "rerun").mockResolvedValue(null as never);
   try {
     expect(await access("?fresh=1")).toBe("Practice unavailable");
     expect(rescore).toHaveBeenCalledTimes(0);
+    expect(rehearse).toHaveBeenCalledTimes(0);
     isAdmin = false;
     expect(await access("?fresh=1&rescan=1")).toBe("Admin required");
     expect(rescore).toHaveBeenCalledTimes(0);
+    expect(rehearse).toHaveBeenCalledTimes(0);
     isAdmin = true;
     expect(await access("?fresh=1&rescan=1")).toBe("Practice unavailable");
     expect(rescore).toHaveBeenCalledTimes(1);
+    expect(rehearse).toHaveBeenCalledTimes(1);
   } finally {
     rescore.mockRestore();
+    rehearse.mockRestore();
   }
 });
 

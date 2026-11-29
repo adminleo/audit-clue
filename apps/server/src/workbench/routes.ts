@@ -6,7 +6,7 @@ import type { Db } from "../db.ts";
 import type { PbcClient } from "../pbc/client.ts";
 import type { Store } from "../store.ts";
 import { currentProofTotals, evaluationFor } from "../evaluation/index.ts";
-import { latestRehearsal, rehearseAndStore } from "../eval/rehearsal.ts";
+import { rehearsalRuns } from "../eval/rehearsal.ts";
 import { syntheticRuns } from "../benchmark/routes.ts";
 import { Workbench, WbError } from "./engine.ts";
 import { readPracticeResults } from "./practice-results.ts";
@@ -184,7 +184,7 @@ export function workbenchRoutes(
         ),
         rescan ? syntheticRuns.rescoreAll() : syntheticRuns.summaries(),
         // Final rehearsal on the adversarial scenarios (eval/rehearsal.ts): rerun on re-scan, else the latest file.
-        rescan ? rehearseAndStore() : latestRehearsal(),
+        rescan ? rehearsalRuns.rerun() : rehearsalRuns.latest(),
       ]);
       return json({ ...evaluation, synthetic, rehearsal });
     },
