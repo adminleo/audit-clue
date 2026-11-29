@@ -91,7 +91,7 @@ export function settledTargetsFromStore(
 
   for (const lead of leads) {
     const target = targetOf(lead);
-    if (settled.has(target)) continue;
+    if (settled.has(target) || settled.has(lead.lead_id)) continue;
     const candidateTxs = lead.candidate_tx.map((c) => c.tx_id);
 
     // Scheme-first lead settled once a requested candidate entry proves someone.
@@ -138,7 +138,8 @@ export function settledTargetsFromStore(
     }
     const minParsedToSettle = requiresPair ? 2 : 1;
     if (supportedBundles === 0 && refutedBundles > 0 && parsedBundles >= minParsedToSettle) {
-      settled.add(target);
+      // Settle only this specific refuted lead (never the entire person_id, so other distinct leads still probe).
+      settled.add(lead.lead_id);
     }
   }
 
@@ -153,7 +154,9 @@ export function rankRequests(
 ): PlannerNext[] {
   const settled = options.settledTargets;
   const active = leads.filter(
-    (lead) => (lead.status === "open" || lead.status === "suspect") && !(settled && settled.has(targetOf(lead))),
+    (lead) =>
+      (lead.status === "open" || lead.status === "suspect") &&
+      !(settled && (settled.has(targetOf(lead)) || settled.has(lead.lead_id))),
   );
 
   // Count how many candidate entries have already been requested per lead and per detector family.

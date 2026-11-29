@@ -489,3 +489,31 @@ test("2-hop holding-company shared bank account resolved to trade supplier prove
   ).toBe("proven");
   expect(isProvenByEvidence("p-00010", twoHopItems)).toBe(true);
 });
+
+test("OCR-spaced and hyphenated ACCT values corroborate across two independent documents", () => {
+  const ocrItems = [
+    item(
+      "d-pf-ocr",
+      "personnel.bank_account",
+      "ACCT - 8901 0000 3201",
+      "supports",
+      "ACCT-890100003201 also used by supplier-00930",
+    ),
+    item(
+      "d-sup-ocr",
+      "supplier.bank_account",
+      "ACCT-8901-0000-3201",
+      "supports",
+      "ACCT-8901-0000-3201 also used by p-00010",
+      "",
+    ),
+  ];
+  expect(
+    checkProof(
+      draft(["d-pf-ocr", "d-sup-ocr"]),
+      built(...ocrItems),
+      ctx(["d-pf-ocr", "d-sup-ocr"], { "GJ-2025-0000500": "2025-03-14" }),
+    ).verdict,
+  ).toBe("proven");
+  expect(isProvenByEvidence("p-00010", ocrItems)).toBe(true);
+});

@@ -66,6 +66,11 @@ const SCHEMES: Partial<Record<DetectorV1Id, Scheme>> = {
     upstream: /payroll master|run payroll|edit payroll|off-?cycle|hr/i,
     names: "the off-cycle payroll change history, personnel file, payee setup and account holder",
   },
+  invoice_overpayment: {
+    subject: "supplier",
+    upstream: /supplier bank|supplier master|bank details|release payment/i,
+    names: "the overpaying disbursement's bank change history, entry change log, payee setup and account holder",
+  },
 };
 
 export const SCHEME_FIRST_DETECTORS = Object.keys(SCHEMES) as DetectorV1Id[];
