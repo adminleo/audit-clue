@@ -33,6 +33,15 @@ const CHECK: Record<string, string> = {
   independent_documents: "From independent documents",
 };
 
+/**
+ * A proof check's detail in plain words: people by name instead of their ID, and a capital first letter
+ * ("10 facts name p-00293" → "10 facts name Clara N. Merwell").
+ */
+function readable(detail: string, draft: AccusationDraft): string {
+  const named = detail.replaceAll(draft.person_id, draft.name);
+  return named.charAt(0).toUpperCase() + named.slice(1);
+}
+
 /** File names for document ids (the panel title of each `doc:` source), read once per set. */
 export function useDocNames(ids: string[]) {
   const [names, setNames] = useState<Record<string, string>>({});
@@ -145,11 +154,16 @@ function OneAccusation({ draft, last }: { draft: AccusationDraft; last: Verdict[
                 <span aria-hidden className={c.ok ? "text-checked" : "text-fraud"}>
                   {c.ok ? "✓" : "✗"}
                 </span>
-                <div className="min-w-0">
-                  <p className="font-medium">{CHECK[c.id]}</p>
-                  <p className="mt-0.5 text-[13px] text-ink-2">{c.detail}</p>
+                {/* As in the trail above: what was found on the left, the documents it rests on on the right. */}
+                <div className="flex min-w-0 items-baseline justify-between gap-4">
+                  <div className="min-w-0">
+                    <p className="font-medium">{CHECK[c.id]}</p>
+                    <p className="mt-0.5 text-ink-2">{readable(c.detail, draft)}</p>
+                  </div>
                   {c.document_ids.length > 0 && (
-                    <div className="mt-1.5 flex flex-wrap gap-1.5">{c.document_ids.map(docChip)}</div>
+                    <div className="flex max-w-[45%] shrink-0 flex-wrap justify-end gap-1.5">
+                      {c.document_ids.map(docChip)}
+                    </div>
                   )}
                 </div>
               </li>
@@ -169,17 +183,21 @@ function OneAccusation({ draft, last }: { draft: AccusationDraft; last: Verdict[
         </div>
       )}
 
-      <p className="mt-4 text-[12px] font-semibold uppercase tracking-[0.08em] text-muted">
-        Documents · {draft.document_ids.length}
-      </p>
-      <div className="mt-1.5 flex flex-wrap gap-1.5">{draft.document_ids.map(docChip)}</div>
-      <p className="mt-3 text-[12px] font-semibold uppercase tracking-[0.08em] text-muted">
-        Ledger entries · {draft.transaction_ids.length}
-      </p>
-      <div className="mt-1.5 flex flex-wrap gap-1.5">
-        {draft.transaction_ids.map((t) => (
-          <SourceChip key={t} source={{ source_id: `tx:${t}`, label: t }} />
-        ))}
+      <div className="mt-4 flex items-baseline justify-between gap-4 text-[14px]">
+        <p className="shrink-0 font-medium">
+          Documents cited <span className="num font-normal text-muted">· {draft.document_ids.length}</span>
+        </p>
+        <div className="flex min-w-0 flex-wrap justify-end gap-1.5">{draft.document_ids.map(docChip)}</div>
+      </div>
+      <div className="mt-3 flex items-baseline justify-between gap-4 text-[14px]">
+        <p className="shrink-0 font-medium">
+          Ledger entries <span className="num font-normal text-muted">· {draft.transaction_ids.length}</span>
+        </p>
+        <div className="flex min-w-0 flex-wrap justify-end gap-1.5">
+          {draft.transaction_ids.map((t) => (
+            <SourceChip key={t} source={{ source_id: `tx:${t}`, label: t }} />
+          ))}
+        </div>
       </div>
     </article>
   );
