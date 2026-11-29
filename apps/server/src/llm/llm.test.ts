@@ -2,12 +2,13 @@ import { expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type EvidenceItem, Lead, type LlmCall } from "@audit-clue/contracts";
+import { type EvidenceItem, Lead, type LlmCall, type WbSuggestion } from "@audit-clue/contracts";
 import { loadConfig } from "../config.ts";
 import { openDb } from "../db.ts";
 import { addEdges, addNodes } from "../graph/store.ts";
 import { ask, explainNextStep } from "./guide.ts";
 import { type GenerateRequest, geminiModel, loadLlmConfig, type Model, type Part } from "./model.ts";
+import { requestReasonCache } from "./request-reason.ts";
 import { llmRoutes, toolDeps, type LlmCtx } from "./routes.ts";
 import { buildTools, READ_ONLY_TOOLS, type ToolDeps } from "./tools.ts";
 
@@ -70,6 +71,118 @@ function scripted(...turns: Part[][]) {
 }
 
 const json = (v: unknown): Part[] => [{ text: JSON.stringify(v) }];
+
+test("request review describes the selected suggestion or manual entries and cannot send documents", async () => {
+  const cfg = loadConfig("practice", {}, mkdtempSync(join(tmpdir(), "llm-review-")));
+  const db = await openDb(cfg);
+  try {
+    await db.exec(
+      "CREATE TABLE ledger (tx_id String, posting_date Date, source String, document_number String, memo String, preparer_id String, approver_id String, line UInt32, account String, debit Nullable(Decimal(18,2)), credit Nullable(Decimal(18,2))) ENGINE=Memory",
+    );
+    await db.exec("CREATE TABLE persons (employee_no String, person_id String) ENGINE=Memory");
+    await db.exec(
+      `INSERT INTO ledger VALUES ('${TX}', '2025-05-01', 'AP', 'INV-100', 'Supplier invoice', 'p-1', 'p-2', 1, '100', 1, NULL)`,
+    );
+    const suggestion = (id: string, tx: string, purpose: string): WbSuggestion => ({
+      suggestion_id: id,
+      tx_ids: [tx],
+      label: "Payment records",
+      purpose,
+      rank: 1,
+      units: 1,
+      settles: [],
+      outcomes: [],
+      status: "suggested",
+      decided: null,
+      source: { source_id: "tx:" + tx, label: "Entry" },
+    });
+    const second = suggestion("second", TX2, "Establish who released the wire.");
+    const ctx: LlmCtx = {
+      cfg,
+      db,
+      store: { leads: () => [lead] } as unknown as LlmCtx["store"],
+      pbc: { requestedIds: () => new Set(), cached: () => null },
+      docIds: () => [],
+      suggestions: async () => [suggestion("first", TX, "Identify who purchased the goods."), second],
+    };
+    const why = "The payment records could identify who released the wire.";
+    const { model, requests } = scripted(
+      json({ sentences: [why] }),
+      json({ sentences: ["One sentence. A second sentence. A third sentence."] }),
+      json({ sentences: ["The invoice may identify who received the payment."] }),
+    );
+    const routes = llmRoutes(async () => ctx, { model, llm: loadLlmConfig({}) });
+    const review = (body: object) =>
+      routes["/api/llm/request-reason"].POST(
+        new Request("http://t/api/llm/request-reason", {
+          method: "POST",
+          body: JSON.stringify(body),
+        }),
+      );
+    const replies = await Promise.all([review({ suggestion_id: "second" }), review({ suggestion_id: "second" })]);
+    for (const reply of replies) expect(await reply.json()).toEqual({ why });
+    expect(requests).toHaveLength(1);
+    expect(JSON.stringify(requests[0]?.contents)).toContain(second.purpose);
+    expect(JSON.stringify(requests[0]?.contents)).not.toContain(TX);
+    expect(requests[0]?.tools).toBeUndefined();
+    expect((await review({ suggestion_id: "unknown" })).status).toBe(404);
+    expect((await review({ suggestion_id: "second", tx_ids: [TX] })).status).toBe(409);
+    second.status = "skipped";
+    expect((await review({ suggestion_id: "second" })).status).toBe(409);
+    const manual = { tx_ids: [TX], reason: "Verify the recipient of the payment.", lead_id: null };
+    expect((await review({ ...manual, tx_ids: [TX2] })).status).toBe(404);
+    expect(await (await review(manual)).json()).toEqual({ why: "The invoice may identify who received the payment." });
+    expect((await review(manual)).status).toBe(200);
+    expect(JSON.stringify(requests.at(-1)?.contents)).toContain("INV-100");
+    expect(requests.at(-1)?.system).toContain("Shorten the explanation");
+    expect(requests).toHaveLength(3);
+  } finally {
+    db.close();
+  }
+});
+
+test("the two-sentence check preserves supplied initials, titles and a numbered invoice", async () => {
+  const facts = { tx_ids: [TX], reason: "Identify who authorized invoice No. 35.", affected_cases: ["Jane Q. Miller"] };
+  const sentences = [
+    "The file could show whether Dr. Jane Q. Miller authorized invoice No. 35.",
+    "The signature may identify the approver.",
+  ];
+  const { model, requests } = scripted(json({ sentences }));
+  const answer = await requestReasonCache()(model, "m", "practice", facts);
+  expect(answer.why).toBe(sentences.join(" "));
+  expect(requests).toHaveLength(1);
+});
+
+test("invalid wording gets one rewrite but invented IDs and accusations cannot pass or fill the cache", async () => {
+  const facts = { tx_ids: [TX], reason: "Check who released the payment." };
+  const explain = requestReasonCache();
+  const { model, requests } = scripted(
+    json({ sentences: [`Check the payment in ${TX2}.`] }),
+    json({ sentences: ["The preparer is guilty."] }),
+    [{ text: "broken JSON" }],
+    json({ sentences: ["The payment release may identify who authorized the transfer."] }),
+  );
+  const error = await explain(model, "m", "practice", facts).catch((err: Error) => err.message);
+  expect(error).toBe("Gemini returned an unsuitable request explanation.");
+  expect(requests).toHaveLength(2);
+  expect(requests[1]?.system).toContain("Omit entry IDs");
+  expect((await explain(model, "m", "practice", facts)).why).toContain("authorized the transfer");
+  expect(requests[3]?.system).toContain("Return the requested JSON");
+});
+
+test("provider failures propagate immediately without a wording retry", async () => {
+  let calls = 0;
+  const model: Model = () => {
+    calls++;
+    return Promise.reject(new Error("HTTP 429"));
+  };
+  const result = await requestReasonCache()(model, "m", "practice", {
+    tx_ids: [TX],
+    reason: "Check who released the payment.",
+  }).catch((err: Error) => err.message);
+  expect(result).toBe("HTTP 429");
+  expect(calls).toBe(1);
+});
 
 test("tool list is read-only: no write, request or accuse tools", () => {
   const all = buildTools({ ...deps, graphPath: async () => null, sharedNodes: async () => ({ nodes: [], edges: [] }) });
@@ -136,6 +249,7 @@ test("a failed call is logged and returns a clear error; the key never reaches t
     store: { leads: () => [lead], evidence: () => [] } as unknown as LlmCtx["store"],
     pbc: { requestedIds: () => new Set<string>(), cached: () => null },
     docIds: () => [],
+    suggestions: async () => [],
   };
   const routes = llmRoutes(async () => ctx, { model: geminiModel(llm, http), llm });
   const res = await routes["/api/llm/next-step"].POST(
@@ -236,6 +350,7 @@ test("toolDeps wires read-only graph tools and deterministic settled-target stop
         ],
       },
       docIds: () => [],
+      suggestions: async () => [],
     };
     const wired = toolDeps(ctx);
     const toolNames = buildTools(wired).map((t) => t.name);

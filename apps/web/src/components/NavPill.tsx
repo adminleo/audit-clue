@@ -8,6 +8,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router";
 import { ConfigResponse } from "@audit-clue/contracts";
 import { useApi } from "../api.ts";
+import { useDesktop } from "../desktop.ts";
 import { MOVE, popIn, TabIndicator } from "../motion.tsx";
 import { useSession } from "../session.tsx";
 import { Avatar } from "./Avatar.tsx";
@@ -19,6 +20,8 @@ function UserMenu() {
   const { user, logout, userView, setUserView } = useSession();
   const navigate = useNavigate();
   const location = useLocation();
+  // The desktop app has one local user: Settings (keys, data) instead of logging out.
+  const desktop = Boolean(useDesktop().data);
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -95,10 +98,18 @@ function UserMenu() {
                 </div>
               </div>
             )}
-            <div className="my-1 border-t border-line" />
-            <button role="menuitem" onClick={() => void logout()} className={`${item} text-muted hover:text-ink`}>
-              Log out
-            </button>
+            {desktop ? (
+              <Link role="menuitem" to="/app/settings" onClick={() => setOpen(false)} className={item}>
+                Settings
+              </Link>
+            ) : (
+              <>
+                <div className="my-1 border-t border-line" />
+                <button role="menuitem" onClick={() => void logout()} className={`${item} text-muted hover:text-ink`}>
+                  Log out
+                </button>
+              </>
+            )}
           </motion.div>
         )}
       </AnimatePresence>

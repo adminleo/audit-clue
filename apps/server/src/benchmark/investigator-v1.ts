@@ -408,19 +408,37 @@ export function pipelineFamilies(
   free: FreeRecords,
   pmi: PmiMode = "corroborate",
 ): { families: CandidateLead[][]; dressing: CandidateLead[] } {
+  const txAmount = new Map<string, number>();
+  for (const l of free.ledger) {
+    if (l.debit > 0) txAmount.set(l.entryNumber, (txAmount.get(l.entryNumber) ?? 0) + l.debit);
+  }
+  const exposureOf = (txIds: readonly string[]) => {
+    let total = 0;
+    const seen = new Set<string>();
+    for (const tx of txIds) {
+      if (seen.has(tx)) continue;
+      seen.add(tx);
+      total += txAmount.get(tx) ?? 0;
+    }
+    return total;
+  };
   const byDetector = new Map<string, CandidateLead[]>();
-  const add = (k: string, l: CandidateLead) => pushMap(byDetector, k, l);
+  const add = (k: string, l: CandidateLead) =>
+    pushMap(byDetector, k, l.exposure === undefined ? { ...l, exposure: exposureOf(l.candidateTxIds) } : l);
   for (const l of runBaselineV0Detectors(free)) add("v0", l);
   for (const r of runDetectorsV1OnFree(free))
-    for (const f of r.findings)
+    for (const f of r.findings) {
+      const allTxs = [f.txId, ...(f.additionalTxIds ?? [])];
       add(f.detectorId, {
         leadId: `v1-${f.detectorId}-${f.personId}-${f.txId}`,
         personId: f.personId,
         patternId: f.patternId,
         score: f.weight * (1 - f.baseRate),
         reason: `${f.reason} [settle: ${f.settlingDocument}]`,
-        candidateTxIds: [f.txId, ...(f.additionalTxIds ?? [])].slice(0, 4),
+        candidateTxIds: allTxs.slice(0, 4),
+        exposure: exposureOf(allTxs),
       });
+    }
   // Only promote peer-conditioned anomalies that genuinely pass Benjamini-Hochberg FDR control (never q ~ 1.0 noise).
   for (const row of runPeerAnomalyDetection(free, { seed: 42, entityTypes: ["person"] })
     .flaggedRows.filter((r) => r.ensembleBhQ <= 0.15)
@@ -540,9 +558,25 @@ export function planByScore(families: CandidateLead[][]): { txId: string; lead: 
   return out;
 }
 
-/** Leads of one family after another (best first in each), so one noisy detector cannot spend the whole budget. */
+/** High-confidence patterned leads come before low-confidence/fallback leads; within a tier, larger exposure goes first. */
+function compareLeadPriority(a: CandidateLead, b: CandidateLead): number {
+  const tier = (l: CandidateLead) => (l.patternId !== "PX" && !l.leadId.startsWith("v0-") && l.score >= 0.5 ? 1 : 0);
+  const td = tier(b) - tier(a);
+  if (td !== 0) return td;
+  const ea = a.exposure ?? 0;
+  const eb = b.exposure ?? 0;
+  if (ea > 0 || eb > 0) {
+    if (eb !== ea) return eb - ea;
+  }
+  return b.score - a.score;
+}
+
+/** Leads of one family after another (highest-exposure families & leads first), so one noisy detector cannot crowd the plan. */
 export function planRequests(families: CandidateLead[][]): { txId: string; lead: CandidateLead }[] {
-  const queues = families.map((f) => [...f].sort((a, b) => b.score - a.score));
+  const queues = families
+    .filter((f) => f.length > 0)
+    .map((f) => [...f].sort(compareLeadPriority))
+    .sort((a, b) => compareLeadPriority(a[0]!, b[0]!));
   const out: { txId: string; lead: CandidateLead }[] = [];
   const seen = new Set<string>();
   for (let round = 0; queues.some((q) => q.length); round++)
@@ -563,7 +597,7 @@ export function planRequests(families: CandidateLead[][]): { txId: string; lead:
 function planRequestsWithFollowUp(families: CandidateLead[][]): { txId: string; lead: CandidateLead }[] {
   const out = planRequests(families);
   const seen = new Set(out.map((p) => p.txId));
-  const leads = families.flatMap((f) => [...f].sort((a, b) => b.score - a.score));
+  const leads = families.flat().sort(compareLeadPriority);
   const maxCands = leads.reduce((m, l) => Math.max(m, l.candidateTxIds.length), 0);
   for (let idx = 1; idx < maxCands; idx++)
     for (const lead of leads) {

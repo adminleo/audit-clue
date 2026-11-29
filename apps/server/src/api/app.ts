@@ -11,7 +11,7 @@ import {
   PbcRequestBody,
   ProofOverride,
 } from "@audit-clue/contracts";
-import { type Config, loadConfig, ROOT } from "../config.ts";
+import { type Config, homeDir, loadConfig, ROOT } from "../config.ts";
 import { Cloud } from "../cloud.ts";
 import { syntheticBenchmarkRoutes } from "../benchmark/routes.ts";
 import { type Db, openDb } from "../db.ts";
@@ -25,7 +25,7 @@ import { ensureGraph, entries, personCase } from "../graph/index.ts";
 import { graphRoutes } from "../graph/routes.ts";
 import { readReceived } from "../evidence/index.ts";
 import { ingest } from "../ingest/index.ts";
-import { PbcClient, type PbcDocument } from "../pbc/client.ts";
+import { PbcClient, type PbcDocument, RequestReviewChanged } from "../pbc/client.ts";
 import { nextRequest, settledTargetsFromStore } from "../planner/index.ts";
 import { Store } from "../store.ts";
 import { indexExpense } from "../review/expense.ts";
@@ -33,12 +33,14 @@ import { latestVerdicts, proveDraft, recordOverride } from "../review/proof.ts";
 import { validateDraft } from "../review/validate.ts";
 import { AuthError, createAuth } from "../auth/routes.ts";
 import { AuthStore } from "../auth/store.ts";
+import { type DesktopOptions, desktopRoutes } from "../desktop/runtime.ts";
 import { llmRoutes } from "../llm/routes.ts";
+import { narrativeRunner } from "../llm/narrative.ts";
 import { loadLlmConfig } from "../llm/model.ts";
 import { opinionRunner } from "../llm/second_opinion.ts";
 import type { PreviewRuntime } from "../preview/runtime.ts";
 import { teamRoutes } from "../teams/routes.ts";
-import { WbError, workbenchRoutes } from "../workbench/routes.ts";
+import { WbError, workbenchFor, workbenchRoutes } from "../workbench/routes.ts";
 
 type Ctx = { cfg: Config; db: Db; pbc: PbcClient; store: Store; figures: FigureStore };
 
@@ -114,7 +116,7 @@ export function safeJoin(dir: string, relative: string): string {
   return path;
 }
 
-const WEB_DIST = join(ROOT, "apps", "web", "dist");
+const WEB_DIST = Bun.env.AUDIT_CLUE_WEB_DIST ? resolve(Bun.env.AUDIT_CLUE_WEB_DIST) : join(ROOT, "apps", "web", "dist");
 
 type Handler = (req: Request & { params: Record<string, string> }) => Response | Promise<Response>;
 export type RouteValue = Handler | Partial<Record<"GET" | "POST" | "PATCH" | "DELETE", Handler>>;
@@ -170,7 +172,10 @@ const secured =
   async (req) =>
     withSecurityHeaders(await h(req));
 
-export function createServer(port: number, options: { preview?: PreviewRuntime; hostname?: string } = {}) {
+export function createServer(
+  port: number,
+  options: { preview?: PreviewRuntime; hostname?: string; desktop?: DesktopOptions } = {},
+) {
   const preview = options.preview;
   const baseCfg = preview?.cfg ?? loadConfig();
   const espressoCfg = baseCfg.espresso;
@@ -178,7 +183,10 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
   let espressoStatus: { at: number; status: EspressoStatus } | null = null;
   const context = makeContext(espresso, preview);
   // The preview has no accounts, so it has no store and no teams.
-  const authStore = preview ? null : new AuthStore(join(ROOT, "state"));
+  const authStore = preview ? null : new AuthStore(join(homeDir(), "state"));
+  // Desktop app only: a local single user and the key status page (desktop/runtime.ts).
+  const desktop = options.desktop && authStore ? desktopRoutes(options.desktop, authStore, Bun.env) : null;
+  const bench = workbenchFor(context);
   const auth =
     preview?.auth ??
     createAuth(authStore!, Bun.env, {
@@ -276,18 +284,29 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
     "/api/planner/received": async (req) => Response.json((await context(req)).pbc.cachedIds()),
 
     "/api/planner/next": async (req) => {
-      const { pbc, store } = await context(req);
+      const { db, pbc, store } = await context(req);
       const unavailable = new Set([...pbc.requestedIds(), ...pbc.cachedIds()]);
       const leads = store.leads();
       const settledTargets = settledTargetsFromStore(leads, store.evidence(), pbc.cachedResponses());
-      return Response.json(nextRequest(leads, (t) => unavailable.has(t), { settledTargets }));
+      const candTxs = [
+        ...new Set(leads.flatMap((l) => l.candidate_tx.map((c) => c.tx_id)).filter((t) => !unavailable.has(t))),
+      ];
+      const entryAmounts = new Map<string, number>();
+      if (candTxs.length && (await db.hasTable("ledger"))) {
+        const rows = await db.rows<{ tx_id: string; amt: number }>(
+          "SELECT tx_id, sum(toFloat64(ifNull(debit, 0))) AS amt FROM ledger WHERE tx_id IN {t:Array(String)} GROUP BY tx_id",
+          { t: candTxs },
+        );
+        for (const r of rows) entryAmounts.set(r.tx_id, Number(r.amt) || 0);
+      }
+      return Response.json(nextRequest(leads, (t) => unavailable.has(t), { settledTargets, entryAmounts }));
     },
 
     "/api/pbc": {
       POST: async (req) => {
         const { cfg, db, pbc } = await context(req);
         const body = PbcRequestBody.parse(await req.json());
-        const result = await pbc.request(body.tx_ids, body.reason, body.lead_id);
+        const result = await pbc.request(body.tx_ids, body.reason, body.lead_id, body);
         if (result.mode === "live") {
           await readReceived(cfg, db, pbc, { download: true }).catch((err) =>
             console.warn(`[pbc] reading returned documents failed: ${err instanceof Error ? err.message : err}`),
@@ -458,14 +477,26 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
     ...llmRoutes(
       async (req) => {
         const ctx = await context(req);
-        return { ...ctx, docIds: documentIdsByTx(ctx.pbc) };
+        return {
+          ...ctx,
+          docIds: documentIdsByTx(ctx.pbc),
+          suggestions: async () => (await (await bench(req)).requests()).suggestions,
+        };
       },
       { llm: loadLlmConfig(preview ? {} : Bun.env) },
     ),
 
     // Auditor workbench (workbench/): steps, cases, requests, report; decisions carry the session user. The second
     // opinion on a case (Gemini, advisory) rides on these routes and is off without GEMINI_API_KEY.
-    ...workbenchRoutes(context, auth.requireUser, opinionRunner(loadLlmConfig(preview ? {} : Bun.env))),
+    ...workbenchRoutes(
+      context,
+      auth.requireUser,
+      opinionRunner(loadLlmConfig(preview ? {} : Bun.env)),
+      narrativeRunner(loadLlmConfig(preview ? {} : Bun.env)),
+      bench,
+    ),
+
+    ...desktop?.guarded,
 
     ...teams,
 
@@ -476,7 +507,7 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
 
   return Bun.serve({
     port,
-    hostname: options.hostname ?? Bun.env.AUDIT_CLUE_HOST,
+    hostname: options.desktop ? "127.0.0.1" : (options.hostname ?? Bun.env.AUDIT_CLUE_HOST),
     // Gemini answers (ask, second opinion) take 10-60 s and a team dataset upload waits for ClickHouse for up to 180 s;
     // Bun's default 10 s idle timeout cut them off mid-call.
     idleTimeout: 200,
@@ -485,6 +516,7 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
         // Liveness only (Docker HEALTHCHECK): no data, no login.
         "/api/health": () => Response.json(previewHealth(Boolean(options.preview), Bun.env)),
         ...auth.routes,
+        ...desktop?.open,
         ...protect(preview ? preview.readRoutes(workbench) : workbench, auth.requireUser),
       },
       secured,
@@ -504,7 +536,10 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
 
     error(err) {
       const status =
-        err instanceof HttpError || err instanceof AuthError || err instanceof WbError
+        err instanceof HttpError ||
+        err instanceof AuthError ||
+        err instanceof WbError ||
+        err instanceof RequestReviewChanged
           ? err.status
           : err instanceof z.ZodError
             ? 400

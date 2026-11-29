@@ -13,7 +13,7 @@ import { openDb } from "../db.ts";
 import { ensureDetectorLeads } from "../detectors/run.ts";
 import { replayGolden } from "../evidence/golden.ts";
 import { ingest } from "../ingest/index.ts";
-import { geminiModel, loadLlmConfig, type Model } from "../llm/model.ts";
+import { llmModel, loadLlmConfig, type Model } from "../llm/model.ts";
 import { parseHtml } from "../evidence/parse/html.ts";
 import { confinedPath, inside } from "../safe-path.ts";
 import { type EntryLine, entryText, Reviewer, reviewAccusation, reviewLead } from "./llm-review.ts";
@@ -67,11 +67,11 @@ const { values } = parseArgs({
 const cfg = loadConfig(values.dataset ?? "practice");
 // Review prompts carry whole documents: allow longer answers than the app's interactive calls.
 const llm = loadLlmConfig({ ...Bun.env, GEMINI_TIMEOUT_MS: Bun.env.GEMINI_TIMEOUT_MS ?? "90000" });
-if (!values.fake && !llm.apiKey) {
+if (!values.fake && !llm.enabled) {
   console.log("eval:llm: GEMINI_API_KEY is not set; nothing reviewed (use --fake for a dry run).");
   process.exit(0);
 }
-const model = values.fake ? fakeModel : geminiModel(llm);
+const model = values.fake ? fakeModel : llmModel(llm);
 const modelName = values.fake ? "fake" : llm.modelReason;
 const cacheDir = join(ROOT, "state", "eval", "llm-cache");
 const reviewer = new Reviewer(model, modelName, cacheDir, Number(values["max-calls"] ?? 40));

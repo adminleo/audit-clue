@@ -20,10 +20,13 @@
     "detect": "vp run --filter @audit-clue/server detect",
     "e2e": "bun run --filter @audit-clue/server e2e",
     "eval": "bun apps/server/src/eval/cli.ts",
+    "eval:adversarial": "bun apps/server/src/benchmark/adversarial/cli.ts",
     "eval:llm": "bun --env-file=.env apps/server/src/eval/llm-cli.ts",
+    "refine": "bun --env-file=.env apps/server/src/llm/refine-cli.ts",
     "replay:build": "bun apps/server/src/evidence/replay-dataset.ts",
     "replay:seed": "bun apps/server/src/evidence/replay-dataset.ts --into-cache",
-    "preview:watch": "bun --no-env-file deploy/local-preview/start.ts"
+    "preview:watch": "bun --no-env-file deploy/local-preview/start.ts",
+    "desktop:build": "bun --no-env-file desktop/scripts/build.ts"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",

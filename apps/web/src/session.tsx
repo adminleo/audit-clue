@@ -3,6 +3,7 @@ import { createContext, type ReactNode, useContext, useEffect, useState } from "
 import { useLocation, useNavigate } from "react-router";
 import { type User, UserResponse } from "@audit-clue/contracts";
 import { api } from "./api.ts";
+import { renewDesktopSession } from "./desktop.ts";
 import { forgetTeam } from "./team.ts";
 
 const SessionCtx = createContext<{
@@ -53,14 +54,21 @@ export function RequireSession({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let live = true;
-    api("/api/me", UserResponse).then(
-      (r) => {
-        if (live) setUser(r.user);
-      },
-      () => {
-        if (live) void navigate("/login", { replace: true, state: { returnTo: pathname + search } });
-      },
-    );
+    // In the desktop app an expired session renews itself; elsewhere the renewal fails and /login follows.
+    const me = () => api("/api/me", UserResponse);
+    me()
+      .catch(async (err: unknown) => {
+        if (await renewDesktopSession()) return me();
+        throw err;
+      })
+      .then(
+        (r) => {
+          if (live) setUser(r.user);
+        },
+        () => {
+          if (live) void navigate("/login", { replace: true, state: { returnTo: pathname + search } });
+        },
+      );
     return () => {
       live = false;
     };

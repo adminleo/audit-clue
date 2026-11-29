@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "backend",
+  "description": "The local backend's pages (127.0.0.1) may save keys and settings and restart the backend; nothing else.",
+  "windows": ["main"],
+  "remote": { "urls": ["http://127.0.0.1:*/*"] },
+  "permissions": [
+    "allow-set-secret",
+    "allow-save-settings",
+    "allow-save-llm",
+    "allow-restart-backend",
+    "allow-open-data-folder"
+  ]
+}

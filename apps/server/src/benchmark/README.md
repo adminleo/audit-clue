@@ -109,3 +109,16 @@ The Admin **Re-scan & update** action reruns the local investigation and all six
 The Admin response includes each company's score and completion time. **Refresh** reads completed scores from this server. API clients can request a single-company rerun with `POST /api/benchmarks/synthetic/:id`.
 Detected people have a named lead or a document-backed proposal. A proposal earns benchmark credit when it cites an entry planted for that person.
 Precision and recall score these proposals. The report also includes every employee, the evidence found and the planted scheme labels.
+
+## Adversarial Red-Team & Blind Meta-Holdout Suite (`adversarial/`)
+
+22 independent synthetic companies (`11` Challenges in `challenges/round-01..round-11.ts` + `11` blind Sealed Meta-Holdouts in `meta-holdout/mh-01..mh-11.ts`, `136` total culprits across `P1–P13` + `70+` simultaneous `P0` counter-decoys) covering:
+
+- `P4` shell service suppliers, `P12` circular sales round-tripping, `P7` supplier price drift, `P9/P10` stock shrinkage & asset scrap disposal, `P11` capitalized opex, `P13` covenant reserve releases & prepaid hiding, `P8` credit-note side-letters & premature deferred-revenue releases, `P2` silent bank redirects & split-disbursement overpayments, `P3` duplicate & consecutive-day split expense receipts, `P5` post-termination & off-cycle payroll manipulation, `P6` biweekly & external `parentLineId` split POs, `P1` 2-hop holding companies, co-resident spouse vendors, shared phone/email, and 2-person phantom-receiving collusion rings sparing innocent keyers.
+- Realistic Final stress conditions: `unavailable[]` document traps, OCR spacing/abbreviation noise, dense ERP export headers, numbered CoAs, `EUR`/`GBP`/`CHF`, EU `DD/MM/YYYY` & `DD.MM.YYYY` dates, delegation scope/amount enforcement, and 500-staff / 51k–60k-line 20-culprit Grand Final Dress Rehearsals.
+
+```bash
+bun run eval:adversarial --check                 # all 22 companies (136 culprits), exits 1 on any miss or FP
+bun run eval:adversarial --meta-holdout --blind  # blind meta-holdout suite only
+bun run eval:adversarial --filter=10             # 500-staff 20-culprit Grand Final Dress Rehearsal
+```

@@ -87,7 +87,7 @@ const SYSTEM = [
 ].join(" ");
 
 // Judging a person is the auditor's call; a rewrite that does it is not shown.
-const JUDGING = /\b(fraud\w*|guilt\w*|stole|steal\w*|embezzl\w*|criminal|theft|thief|dishonest\w*)\b/i;
+export const JUDGING = /\b(fraud\w*|guilt\w*|stole|steal\w*|embezzl\w*|criminal|theft|thief|dishonest\w*)\b/i;
 
 const WORD_NUMBERS = [
   "zero",
@@ -115,7 +115,7 @@ const WORD_NUMBERS = [
 const WORD_NUMBER = new RegExp(`\\b(${WORD_NUMBERS.join("|")})\\b`, "gi");
 
 /** The numbers in a text, normalised ("1,869" = "1869", "four" = "4"). */
-const numbers = (text: string) =>
+export const numbers = (text: string) =>
   new Set(
     (
       text.replace(WORD_NUMBER, (w) => String(WORD_NUMBERS.indexOf(w.toLowerCase()))).match(/\d[\d,.]*\d|\d/g) ?? []

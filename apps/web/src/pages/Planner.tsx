@@ -4,11 +4,20 @@ import { z } from "zod";
 import { ConfigResponse, PbcLogEntry, PLANNER_BATCH_LIMIT, PlannerNext, TxId } from "@audit-clue/contracts";
 import { api, useApi } from "../api.ts";
 import { useLlmEnabled, useLlmNextStep } from "../components/llm.ts";
+import { RequestReason } from "../components/RequestReason.tsx";
 import { Async } from "../Layout.tsx";
 import { useWbCtx } from "../wb/data.tsx";
+import { ConfirmDialog } from "../wb/ui.tsx";
 
 const Next = PlannerNext.nullable();
 const Received = z.array(z.string());
+
+type ManualReview = {
+  request: { tx_ids: string[]; reason: string; lead_id: string | null };
+  dataset: ConfigResponse["dataset"];
+  dry_run: boolean;
+  max_units: number;
+};
 
 export function Planner() {
   const { refresh } = useWbCtx();
@@ -21,6 +30,7 @@ export function Planner() {
   const [txIds, setTxIds] = useState("");
   const [reason, setReason] = useState("");
   const [leadId, setLeadId] = useState<string | null>(null);
+  const [review, setReview] = useState<ManualReview | null>(null);
   const [result, setResult] = useState<PbcLogEntry | string | null>(null);
   const [busy, setBusy] = useState(false);
   const [filter, setFilter] = useState("");
@@ -44,27 +54,44 @@ export function Planner() {
     reason.trim().length >= 10;
   const charged = config.data?.dry_run ? 0 : missing.length;
 
-  async function submit(e: FormEvent) {
+  function reviewRequest(e: FormEvent) {
     e.preventDefault();
-    if (!ready || busy) return;
-    setBusy(true);
+    if (!config.data || !ready || busy || review) return;
     setResult(null);
+    setReview({
+      request: { tx_ids: missing, reason: reason.trim(), lead_id: leadId },
+      dataset: config.data.dataset,
+      dry_run: config.data.dry_run,
+      max_units: charged,
+    });
+  }
+
+  async function approveRequest() {
+    if (!review || busy) return;
+    setBusy(true);
     try {
       setResult(
         await api("/api/pbc", PbcLogEntry, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ tx_ids: missing, reason: reason.trim(), lead_id: leadId }),
+          body: JSON.stringify({
+            ...review.request,
+            confirm: true,
+            dataset: review.dataset,
+            max_units: review.max_units,
+            dry_run: review.dry_run,
+          }),
         }),
       );
-      config.reload();
-      next.reload();
-      received.reload();
       setLlmTick((t) => t + 1);
       refresh();
     } catch (err) {
       setResult((err as Error).message);
     } finally {
+      config.reload();
+      next.reload();
+      received.reload();
+      setReview(null);
       setBusy(false);
     }
   }
@@ -83,7 +110,11 @@ export function Planner() {
       <Async state={next}>
         {(suggestion) => {
           const worded =
-            suggestion && llmNext && llmNext.primary_action.tx_ids.join(",") === suggestion.tx_ids.join(",")
+            suggestion &&
+            llmNext &&
+            llmNext.primary_action.tx_ids.join(",") === suggestion.tx_ids.join(",") &&
+            llmNext.primary_action.lead_id === suggestion.lead_id &&
+            llmNext.primary_action.reason === suggestion.reason
               ? llmNext
               : null;
           return suggestion ? (
@@ -104,12 +135,12 @@ export function Planner() {
                   <Link key={id} className="num mr-2" to={`/app/entry/${id}`}>
                     {id}
                   </Link>
-                ))}{" "}
-                · {suggestion.units} {suggestion.units === 1 ? "unit" : "units"} live
+                ))}
               </p>
               <button
                 type="button"
                 className="mt-3"
+                disabled={!!review}
                 onClick={() => {
                   setTxIds(suggestion.tx_ids.join(", "));
                   setReason(suggestion.reason);
@@ -126,8 +157,8 @@ export function Planner() {
         }}
       </Async>
       <h2>Request supporting records</h2>
-      <form onSubmit={submit} className="max-w-2xl rounded-xl border border-line bg-panel p-4">
-        <fieldset disabled={busy}>
+      <form onSubmit={reviewRequest} className="max-w-2xl rounded-xl border border-line bg-panel p-4">
+        <fieldset disabled={!!review}>
           <label className="block text-[13px] font-medium">
             Ledger entry numbers
             <input
@@ -169,18 +200,38 @@ export function Planner() {
               </p>
             ))}
           <div className="mt-3 flex flex-wrap items-center gap-3">
-            <button disabled={!ready || busy}>
-              {busy ? "Requesting…" : config.data?.dry_run ? "Run dry request" : "Request records"}
-            </button>
-            {received.data && config.data && (
-              <span className="text-[13px] text-muted">
-                {charged} {charged === 1 ? "unit" : "units"}
-                {config.data.dry_run && missing.length > 0 ? ` · ${missing.length} live` : ""}
-              </span>
-            )}
+            <button disabled={!ready}>Review request</button>
           </div>
         </fieldset>
       </form>
+      {review && (
+        <ConfirmDialog
+          title="Review document request"
+          confirm={busy ? "Sending…" : review.dry_run ? "Run dry run" : "Approve & request"}
+          busy={busy}
+          onCancel={() => {
+            if (!busy) setReview(null);
+          }}
+          onConfirm={() => void approveRequest()}
+        >
+          <div className="space-y-4">
+            <div>
+              <h3 className="font-medium text-ink">What is requested</h3>
+              <p>
+                Supporting records from the {review.dataset} dataset for{" "}
+                {review.request.tx_ids.length === 1 ? "ledger entry" : "ledger entries"}{" "}
+                <span className="num">{review.request.tx_ids.join(", ")}</span>.
+              </p>
+            </div>
+            <RequestReason request={review.request} fallback={review.request.reason} enabled={llmEnabled} />
+            <p className="text-[13px] text-muted">
+              {review.dry_run
+                ? "Dry run. No units will be spent."
+                : `This request can spend up to ${review.max_units} ${review.max_units === 1 ? "unit" : "units"}.`}
+            </p>
+          </div>
+        </ConfirmDialog>
+      )}
       {typeof result === "string" && (
         <p role="alert" className="error mt-3">
           {result}

@@ -264,6 +264,7 @@ export function ConfirmDialog({
   confirm,
   danger = false,
   busy = false,
+  confirmDisabled = false,
   onConfirm,
   onCancel,
 }: {
@@ -272,6 +273,7 @@ export function ConfirmDialog({
   confirm: string;
   danger?: boolean;
   busy?: boolean;
+  confirmDisabled?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -301,7 +303,7 @@ export function ConfirmDialog({
           <Btn kind="secondary" data-cancel onClick={onCancel} disabled={busy}>
             Cancel
           </Btn>
-          <Btn kind={danger ? "danger" : "primary"} onClick={onConfirm} disabled={busy}>
+          <Btn kind={danger ? "danger" : "primary"} onClick={onConfirm} disabled={busy || confirmDisabled}>
             {confirm}
           </Btn>
         </div>
