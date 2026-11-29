@@ -43,21 +43,34 @@ test("two red flags that measure the same thing count once, under one short tag"
       criterion: "off-list-payee",
       tag: "Off-list payee",
       counts: true,
+      standalone: true,
       titles: [
         "Payments by journal to payees missing from the supplier list",
         "Manual journal wire payments to undisclosed payees",
       ],
     },
   ]);
-  expect(detectedCases([card("p-1")], flags)).toEqual([]);
+  expect(countedFlags(flags.get("p-1"))).toBe(1);
+  // A specific fraud-pattern criterion lists on its own without needing a second warning sign.
+  expect(detectedCases([card("p-1")], flags).map((c) => c.person_id)).toEqual(["p-1"]);
 });
 
-test("revenue booked early is one criterion, whichever rule saw it", () => {
-  const flags = flagsByPerson([
+test("revenue booked early is one criterion; broad screening stays secondary while specific cut-off detectors list alone", () => {
+  const broad = flagsByPerson([
     redFlag("no_shipment", "Sales invoices with no shipment", [ann]),
     redFlag("det_year_end_credit", "Sales reversed right after the year-end close", [ann]),
   ]);
-  expect(flags.get("p-1")?.map((f) => f.tag)).toEqual(["Revenue timing"]);
+  expect(broad.get("p-1")?.map((f) => f.tag)).toEqual(["Revenue timing"]);
+  expect(broad.get("p-1")?.[0]?.standalone).toBe(false);
+  expect(detectedCases([card("p-1")], broad)).toEqual([]);
+
+  const specific = flagsByPerson([
+    redFlag("no_shipment", "Sales invoices with no shipment", [ann]),
+    redFlag("det_revenue_cutoff_cn", "Year-end revenue cut-off reversals", [ann]),
+  ]);
+  expect(specific.get("p-1")?.map((f) => f.tag)).toEqual(["Revenue timing"]);
+  expect(specific.get("p-1")?.[0]?.standalone).toBe(true);
+  expect(detectedCases([card("p-1")], specific).map((c) => c.person_id)).toEqual(["p-1"]);
 });
 
 test("whoever only keyed the entry is not flagged; context criteria show but never count", () => {
@@ -75,15 +88,30 @@ test("whoever only keyed the entry is not flagged; context criteria show but nev
   expect(detectedCases([card("p-1"), card("p-2")], flags)).toEqual([]);
 });
 
-test("two independent criteria put a person on the Detected page; a new rule is its own criterion", () => {
+test("a specific fraud-pattern hit or two broad control exceptions put a person on the Detected page", () => {
   expect(criterionOf({ test_id: "det_round_wires", title: "Round-amount wires" })).toEqual({
     id: "det_round_wires",
     tag: "Round-amount wires",
     counts: true,
+    standalone: true,
   });
-  const flags = flagsByPerson([
-    redFlag("self_approval", "Entries approved by the person who prepared them", [ann]),
-    redFlag("det_round_wires", "Round-amount wires", [ann]),
+  expect(criterionOf({ test_id: "custom_check", title: "Custom check" })).toEqual({
+    id: "custom_check",
+    tag: "Custom check",
+    counts: true,
+    standalone: false,
+  });
+  const singlePattern = flagsByPerson([
+    redFlag("expense_near_limit", "Expense claims just under the second-approval limit", [ann]),
   ]);
-  expect(detectedCases([card("p-1")], flags).map((c) => c.person_id)).toEqual(["p-1"]);
+  expect(detectedCases([card("p-1")], singlePattern).map((c) => c.person_id)).toEqual(["p-1"]);
+
+  const twoBroad = flagsByPerson([
+    redFlag("self_approval", "Entries approved by the person who prepared them", [ann]),
+    redFlag("over_limit", "Approvals over role limit", [ann]),
+  ]);
+  expect(detectedCases([card("p-1")], twoBroad).map((c) => c.person_id)).toEqual(["p-1"]);
+
+  const oneBroad = flagsByPerson([redFlag("over_limit", "Approvals over role limit", [ann])]);
+  expect(detectedCases([card("p-1")], oneBroad)).toEqual([]);
 });
