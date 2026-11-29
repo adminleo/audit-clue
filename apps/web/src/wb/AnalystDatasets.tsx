@@ -1,6 +1,6 @@
 import { type ReactNode, useState } from "react";
 import { useSearchParams } from "react-router";
-import { ConfigResponse, SyntheticDataset, SyntheticEvaluation } from "@audit-clue/contracts";
+import { ConfigResponse, SyntheticDataset, SyntheticEvaluation, WbProgress } from "@audit-clue/contracts";
 import { useApi } from "../api.ts";
 import { n, when } from "./format.ts";
 import { ProofScorecard } from "./ProofScorecard.tsx";
@@ -10,6 +10,23 @@ import { ErrorLine, PageWorking } from "./ui.tsx";
 import { PAGE } from "../page.ts";
 
 const catalog = SyntheticDataset.array();
+
+/**
+ * The one line under the heading, from the live investigation only: what was read, what was spent of the request
+ * budget, and how many people a proof check has proven (with requests per proven person once there is one).
+ */
+function LiveSubline() {
+  const { data: p } = useApi("/api/wb/progress", WbProgress);
+  if (!p) return null;
+  const per = p.proven_people ? p.requests_used / p.proven_people : null;
+  return (
+    <p className="mt-1 text-[14px] text-muted">
+      Read {n(p.ledger_lines)} ledger lines and {n(p.record_files)} record files · {n(p.requests_used)} of{" "}
+      {n(p.request_budget)} requests used · {n(p.proven_people)} {p.proven_people === 1 ? "person" : "people"} proven
+      {per !== null && <> · {per.toFixed(per % 1 ? 1 : 0)} requests per proven person</>}
+    </p>
+  );
+}
 
 export function AnalystDatasets({ children }: { children: (dataset: string | undefined) => ReactNode }) {
   const [params, setParams] = useSearchParams();
@@ -34,7 +51,10 @@ export function AnalystDatasets({ children }: { children: (dataset: string | und
   return (
     <div className={PAGE}>
       <header className="mb-7 flex flex-wrap items-end justify-between gap-4 border-b border-line pb-5">
-        <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Analyst</h1>
+        <div className="min-w-0">
+          <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Analyst</h1>
+          {!id && <LiveSubline />}
+        </div>
         {/* One control like the app's buttons, as wide as its value: "Dataset", the value and a chevron are drawn; the
             native select lies transparent over all of it, so any click opens it and keyboard and screen readers get the
             real control. Focus darkens the border with a faint halo (like the text fields), no heavy ring: Chrome counts

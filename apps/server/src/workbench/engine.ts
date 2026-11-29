@@ -783,6 +783,7 @@ export class Workbench {
           status: done ? ("sent" as const) : skip ? ("skipped" as const) : ("suggested" as const),
           decided: decided(skip),
           source: { source_id: `tx:${s.tx_ids[0]}`, label: "ledger" },
+          test_id: s.test_id || null,
         };
       });
     return {
