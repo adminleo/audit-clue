@@ -58,7 +58,12 @@ export async function analyse(cfg: Config, db: Db, leads: Lead[] = []): Promise<
   const byActor = new Map<string, { run: TestRun; hit: Hit }[]>();
   for (const run of runs)
     for (const hit of run.hits)
-      if (!hit.explained) for (const p of hit.actors) byActor.set(p, [...(byActor.get(p) ?? []), { run, hit }]);
+      if (!hit.explained)
+        for (const p of hit.actors) {
+          const list = byActor.get(p);
+          if (list) list.push({ run, hit });
+          else byActor.set(p, [{ run, hit }]);
+        }
   return {
     facts,
     runs,

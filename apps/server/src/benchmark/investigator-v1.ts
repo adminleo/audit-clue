@@ -12,8 +12,15 @@ import { readBundle } from "../evidence/index.ts";
 import { checkProof, type ProofVerdict } from "../evidence/proof.ts";
 import type { DocFacts } from "../evidence/types.ts";
 import { runPeerAnomalyDetection } from "../detectors/anomaly.ts";
+import { buildLongestMatcher } from "../detectors/memo.ts";
 import { pmiHits, pmiWeight } from "../detectors/run.ts";
 import { runDetectorsV1OnFree } from "../detectors/v1.ts";
+
+function pushMap<K, V>(map: Map<K, V[]>, key: K, val: V): void {
+  const list = map.get(key);
+  if (list) list.push(val);
+  else map.set(key, [val]);
+}
 import { type CandidateLead, type Investigator, parsePolicyExpenseLimit, runBaselineV0Detectors } from "./runner.ts";
 import type { BenchmarkOracle, FreeRecords, InvestigatorResult, ProposedAccusation, RequestTrace } from "./types.ts";
 
@@ -39,15 +46,14 @@ type Entry = {
  * Ledger entries with the parts detectors need, read without relying on memo wording: document numbers from their
  * column, employee numbers and supplier names by lookup against the free directories, payments by account.
  */
-function entries(free: FreeRecords): Entry[] {
+function entries(free: FreeRecords, matchSuppliers = true): Entry[] {
   const empNos = new Set(free.staff.map((p) => p.employeeNo));
-  const supplierNames = free.suppliers.map((s) => s.name).sort((a, b) => b.length - a.length);
+  const matchSupplier = matchSuppliers ? buildLongestMatcher(free.suppliers.map((s) => s.name)) : null;
   const byId = new Map<string, Entry>();
   for (const l of free.ledger) {
     let e = byId.get(l.entryNumber);
     if (!e) {
       const tokens = l.memo.match(/\d{4,}/g) ?? [];
-      const lower = l.memo.toLowerCase();
       e = {
         id: l.entryNumber,
         day: l.postingDate,
@@ -61,7 +67,7 @@ function entries(free: FreeRecords): Entry[] {
         prepId: l.preparerId,
         apprId: l.approverId,
         empNo: tokens.find((t) => empNos.has(t)) ?? null,
-        supplier: supplierNames.find((n) => lower.includes(n.toLowerCase())) ?? null,
+        supplier: matchSupplier ? matchSupplier(l.memo) : null,
       };
       byId.set(l.entryNumber, e);
     }
@@ -98,7 +104,7 @@ function delegationWindows(free: FreeRecords) {
   const out = new Map<string, [string, string][]>();
   for (const d of free.delegations) {
     const p = d.to.match(PERSON_IN_LABEL)?.[1];
-    if (p) out.set(p, [...(out.get(p) ?? []), [d.validFrom, d.validTo]]);
+    if (p) pushMap(out, p, [d.validFrom, d.validTo]);
   }
   return out;
 }
@@ -125,7 +131,7 @@ function expenseNearLimit(free: FreeRecords, all: Entry[], personByEmp: Map<stri
   const near = (amt: number) => amt >= 0.9 * limit && amt < limit && Math.round(amt * 100) % 100 !== 0;
   const base = claims.filter((c) => near(c.amt)).length / Math.max(claims.length, 1);
   const byEmp = new Map<string, typeof claims>();
-  for (const c of claims) byEmp.set(c.emp, [...(byEmp.get(c.emp) ?? []), c]);
+  for (const c of claims) pushMap(byEmp, c.emp, c);
   return [...byEmp].flatMap(([emp, cs]) => {
     const hits = cs.filter((c) => near(c.amt)).sort((a, b) => b.amt - a.amt);
     const z = zScore(hits.length, cs.length, base);
@@ -161,7 +167,7 @@ function offBookPayments(all: Entry[], windows: Map<string, [string, string][]>)
       !is.sales(e),
   );
   const byPrep = new Map<string, Entry[]>();
-  for (const e of manual) byPrep.set(e.prepId!, [...(byPrep.get(e.prepId!) ?? []), e]);
+  for (const e of manual) pushMap(byPrep, e.prepId!, e);
   return [...byPrep].flatMap(([p, ws]) => {
     const hits = ws
       .filter((e) => outsideWindows(windows, p, e.day))
@@ -188,14 +194,14 @@ function duplicateInvoices(all: Entry[]): CandidateLead[] {
   const bySupAmt = new Map<string, Entry[]>();
   for (const e of ap) {
     const k = `${e.supplier}|${e.credit.toFixed(2)}`;
-    bySupAmt.set(k, [...(bySupAmt.get(k) ?? []), e]);
+    pushMap(bySupAmt, k, e);
   }
   const bySup = new Map<string, Entry[]>();
   for (const group of bySupAmt.values())
     for (const a of group)
       for (const b of group)
         if (a !== b && b.docNo !== a.docNo && b.docNo.includes(a.docNo) && !reversed.has(b.docNo))
-          bySup.set(b.supplier!, [...(bySup.get(b.supplier!) ?? []), b]);
+          pushMap(bySup, b.supplier!, b);
   // The keyer is usually the trap; the lead only decides which entry to request (the actor is in its bundle).
   return [...bySup].map(([sup, es]) => ({
     leadId: `v1-dup-${sup}`,
@@ -212,7 +218,7 @@ function payrollOutliers(free: FreeRecords, all: Entry[], personByEmp: Map<strin
   const pay = all.filter((e) => is.payroll(e) && e.empNo);
   const firstPeriod = pay.map((p) => p.day).sort()[0] ?? "";
   const byEmp = new Map<string, Entry[]>();
-  for (const e of pay) byEmp.set(e.empNo!, [...(byEmp.get(e.empNo!) ?? []), e]);
+  for (const e of pay) pushMap(byEmp, e.empNo!, e);
   const title = new Map(free.staff.map((s) => [s.personId, s.title]));
   const avg = new Map([...byEmp].map(([emp, ps]) => [emp, ps.reduce((s, p) => s + p.debit, 0) / ps.length]));
   const peersMedian = new Map<string, number>();
@@ -257,7 +263,7 @@ function fastPaidSuppliers(all: Entry[]): CandidateLead[] {
   }
   const overall = median(lags.map((l) => l.days));
   const bySup = new Map<string, typeof lags>();
-  for (const l of lags) bySup.set(l.sup, [...(bySup.get(l.sup) ?? []), l]);
+  for (const l of lags) pushMap(bySup, l.sup, l);
   return [...bySup].flatMap(([sup, ls]) => {
     const m = median(ls.map((l) => l.days));
     if (ls.length < 2 || m > overall / 4) return [];
@@ -291,8 +297,7 @@ function revenueBeforeShipment(free: FreeRecords, all: Entry[], personByEmp: Map
   });
   // Lead on whoever keyed them and on the sales rep named in the memo; the documents decide who acted.
   const byPerson = new Map<string, Entry[]>();
-  for (const e of early)
-    for (const p of [e.prepId, personByEmp.get(e.empNo ?? "")]) if (p) byPerson.set(p, [...(byPerson.get(p) ?? []), e]);
+  for (const e of early) for (const p of [e.prepId, personByEmp.get(e.empNo ?? "")]) if (p) pushMap(byPerson, p, e);
   return [...byPerson].map(([personId, es]) => ({
     leadId: `v1-cut-${personId}`,
     personId,
@@ -317,7 +322,7 @@ function splitUnderLimit(free: FreeRecords, all: Entry[]): CandidateLead[] {
     return is.payable(e) && e.supplier && !!l && e.credit >= 0.9 * l && e.credit < l;
   });
   const byKey = new Map<string, Entry[]>();
-  for (const e of near) byKey.set(`${e.apprId}|${e.supplier}`, [...(byKey.get(`${e.apprId}|${e.supplier}`) ?? []), e]);
+  for (const e of near) pushMap(byKey, `${e.apprId}|${e.supplier}`, e);
   return [...byKey].flatMap(([key, es]) => {
     // Neighbours within a week per invoice; the densest week is requested first.
     const near7 = (e: Entry) =>
@@ -354,7 +359,7 @@ function windowDressing(free: FreeRecords, all: Entry[], windows: Map<string, [s
       outsideWindows(windows, e.prepId, e.day),
   );
   const byPrep = new Map<string, Entry[]>();
-  for (const e of hits) byPrep.set(e.prepId!, [...(byPrep.get(e.prepId!) ?? []), e]);
+  for (const e of hits) pushMap(byPrep, e.prepId!, e);
   return [...byPrep].map(([p, es]) => ({
     leadId: `v1-dress-${p}`,
     personId: p,
@@ -399,7 +404,7 @@ export function pipelineFamilies(
   pmi: PmiMode = "corroborate",
 ): { families: CandidateLead[][]; dressing: CandidateLead[] } {
   const byDetector = new Map<string, CandidateLead[]>();
-  const add = (k: string, l: CandidateLead) => byDetector.set(k, [...(byDetector.get(k) ?? []), l]);
+  const add = (k: string, l: CandidateLead) => pushMap(byDetector, k, l);
   for (const l of runBaselineV0Detectors(free)) add("v0", l);
   for (const r of runDetectorsV1OnFree(free))
     for (const f of r.findings)
@@ -486,17 +491,14 @@ export function familiesFromLeads(leads: Lead[]): { families: CandidateLead[][];
   const byDetector = new Map<string, CandidateLead[]>();
   for (const l of leads) {
     const d = l.signals[0]?.detector_id ?? l.lead_id;
-    byDetector.set(d, [
-      ...(byDetector.get(d) ?? []),
-      {
-        leadId: l.lead_id,
-        personId: l.person_id,
-        patternId: l.pattern_id,
-        score: l.suspicion_score,
-        reason: l.hypothesis,
-        candidateTxIds: l.candidate_tx.map((c) => c.tx_id),
-      },
-    ]);
+    pushMap(byDetector, d, {
+      leadId: l.lead_id,
+      personId: l.person_id,
+      patternId: l.pattern_id,
+      score: l.suspicion_score,
+      reason: l.hypothesis,
+      candidateTxIds: l.candidate_tx.map((c) => c.tx_id),
+    });
   }
   return {
     families: [...byDetector.values()],
@@ -588,7 +590,8 @@ export function makeInvestigator(
           ? `detect-pipeline (${gate})`
           : `detect leads (${gate})`,
     async run(free: FreeRecords, oracle: BenchmarkOracle, budget: number): Promise<InvestigatorResult> {
-      const all = entries(free);
+      const all = entries(free, source === "families");
+      const entryDate = new Map(all.map((e) => [e.id, e.day]));
       const personByEmp = new Map(free.staff.map((p) => [p.employeeNo, p.personId]));
       const windows = delegationWindows(free);
       const { families, dressing } =
@@ -647,7 +650,7 @@ export function makeInvestigator(
         if (planned && proved.has(who(lead)) && ![...(wanters.get(txId) ?? [])].some((p) => !proved.has(p))) continue;
         const leadKey = lead.leadId;
         if (planned && emptyLeads.has(leadKey)) continue;
-        if (!lead.personId) askedFor.set(lead.leadId, [...(askedFor.get(lead.leadId) ?? []), txId]);
+        if (!lead.personId) pushMap(askedFor, lead.leadId, txId);
         proposedTxIds.push(txId);
         const res = oracle.request(txId, lead.reason, lead.leadId);
         const { docs: read } = res.docs.length
@@ -689,7 +692,7 @@ export function makeInvestigator(
         if (planned && read.length) {
           const sofar = buildEvidence(docs, { dataset: "practice", directory, entryOwners });
           const cited = new Set<string>();
-          for (const v of proveEveryone(sofar.evidence, sofar, docs, txOfDoc, all, windows)) {
+          for (const v of proveEveryone(sofar.evidence, sofar, docs, txOfDoc, entryDate, windows)) {
             const hasConcealment = v.verdict.checks.find((c) => c.id === "concealment")?.ok === true;
             const settledMisstatement =
               v.verdict.verdict === "strong" && hasConcealment && dressingWho.has(v.personId) && v.txIds.includes(txId);
@@ -703,7 +706,7 @@ export function makeInvestigator(
       }
 
       const built = buildEvidence(docs, { dataset: "practice", directory, entryOwners });
-      const verdicts = proveEveryone(built.evidence, built, docs, txOfDoc, all, windows);
+      const verdicts = proveEveryone(built.evidence, built, docs, txOfDoc, entryDate, windows);
       // Acting together: concealment shown in the same request bundle as a proven case. A person record created
       // without an HR action by someone accused (a ghost) or a terminated employee whose payroll account was
       // redirected by someone else is an instrument/victim, never a culprit or partner.
@@ -765,7 +768,7 @@ export function makeInvestigator(
             {
               received: new Set(documentIds),
               docText: new Map(docs.map((d) => [d.ref.document_id ?? "", d.text])),
-              entryDate: new Map(all.map((e) => [e.id, e.day])),
+              entryDate,
               delegations: windows,
             },
           );
@@ -817,10 +820,9 @@ function proveEveryone(
   built: ReturnType<typeof buildEvidence>,
   docs: DocFacts[],
   txOfDoc: Map<string, Set<string>>,
-  all: Entry[],
+  entryDate: Map<string, string>,
   windows: Map<string, [string, string][]>,
 ): { personId: string; txIds: string[]; documentIds: string[]; verdict: ProofVerdict }[] {
-  const entryDate = new Map(all.map((e) => [e.id, e.day]));
   const people = [...new Set(evidence.filter((e) => e.stance === "supports" && e.person_id).map((e) => e.person_id!))];
   return people.map((personId) => {
     const mine = evidence.filter((e) => e.person_id === personId && e.stance === "supports" && e.document_id);

@@ -2819,3 +2819,165 @@ test("Round 9 detectors: P2 invoice_overpayment and P8 deferred_revenue_release 
     world.oracle.cleanup();
   }
 });
+
+test("Round 10 post_termination_payroll (P5) catches final_marker with trailing expense before postRows[0] while suppressing active/rehired staff on/after postRows[0]", () => {
+  const world = generateSyntheticCompany({
+    ...DEFAULT_PROFILES[0]!,
+    seed: 95201,
+    companyName: "Round Ten PostTerm Test Corp",
+  });
+  try {
+    const free = structuredClone(world.freeRecords);
+    const clerk = free.staff[0]!;
+    const victim = free.staff[4]!;
+    const activeDecoy = free.staff[5]!;
+    const testEmps = new Set([victim.employeeNo, activeDecoy.employeeNo]);
+    const testPids = new Set([victim.personId, activeDecoy.personId]);
+    free.ledger = free.ledger.filter((l) => {
+      if (l.preparerId && testPids.has(l.preparerId)) return false;
+      if (l.approverId && testPids.has(l.approverId)) return false;
+      for (const emp of testEmps) if (l.memo.includes(emp)) return false;
+      return true;
+    });
+
+    const pushPair = (
+      txId: string,
+      date: string,
+      source: string,
+      docNo: string,
+      memo: string,
+      drAcct: string,
+      crAcct: string,
+      amt: number,
+    ) => {
+      free.ledger.push(
+        {
+          entryNumber: txId,
+          line: 1,
+          lineId: `${txId}-1`,
+          parentLineId: `${txId}-1`,
+          postingDate: date,
+          source,
+          documentNumber: docNo,
+          memo,
+          account: drAcct,
+          debit: amt,
+          credit: 0,
+          preparer: clerk.name,
+          approver: null,
+          preparerId: clerk.personId,
+          approverId: null,
+        },
+        {
+          entryNumber: txId,
+          line: 2,
+          lineId: `${txId}-2`,
+          parentLineId: `${txId}-1`,
+          postingDate: date,
+          source,
+          documentNumber: docNo,
+          memo,
+          account: crAcct,
+          debit: 0,
+          credit: amt,
+          preparer: clerk.name,
+          approver: null,
+          preparerId: clerk.personId,
+          approverId: null,
+        },
+      );
+    };
+
+    // Victim: regular Jan-Jun pay, final paycheck on Jun 25, trailing travel claim settles Jun 29 (between finalRow and Jul 25 postRows[0]),
+    // followed by 3 flat post-termination payroll runs (Jul-Sep) with zero activity on/after Jul 25.
+    for (const [idx, m] of ["01", "02", "03", "04", "05", "06", "07", "08", "09"].entries()) {
+      const isFinal = m === "06";
+      const amt = m >= "07" ? 4_200 : isFinal ? 5_150 : 4_200 + (idx % 2) * 35;
+      pushPair(
+        `GJ-2025-00910${m}`,
+        `2025-${m}-25`,
+        "Payroll",
+        `PAY-${victim.employeeNo}-${m}`,
+        isFinal
+          ? `Final paycheck 2025-${m} employee ${victim.employeeNo}`
+          : `Payroll 2025-${m} employee ${victim.employeeNo}`,
+        "6100 Wages and salaries",
+        "1000 Cash",
+        amt,
+      );
+    }
+    pushPair(
+      "GJ-2025-0091099",
+      "2025-06-29",
+      "Expense Claims",
+      "EC-FINAL-TRAIL",
+      `Expense claim EC-FINAL-TRAIL employee ${victim.employeeNo}`,
+      "6300 Travel expenses",
+      "1000 Cash",
+      184.5,
+    );
+
+    // Counter-decoy: same final paycheck wording in Jun, followed by Jul-Sep payroll, BUT genuinely active with an expense claim ON/AFTER Jul 25 (rehired/continued).
+    for (const [idx, m] of ["01", "02", "03", "04", "05", "06", "07", "08", "09"].entries()) {
+      const isFinal = m === "06";
+      const amt = m >= "07" ? 4_200 : isFinal ? 5_150 : 4_200 + (idx % 2) * 35;
+      pushPair(
+        `GJ-2025-00920${m}`,
+        `2025-${m}-25`,
+        "Payroll",
+        `PAY-${activeDecoy.employeeNo}-${m}`,
+        isFinal
+          ? `Final paycheck 2025-${m} employee ${activeDecoy.employeeNo}`
+          : `Payroll 2025-${m} employee ${activeDecoy.employeeNo}`,
+        "6100 Wages and salaries",
+        "1000 Cash",
+        amt,
+      );
+    }
+    pushPair(
+      "GJ-2025-0092099",
+      "2025-08-12",
+      "Expense Claims",
+      "EC-REHIRED-ACT",
+      `Expense claim EC-REHIRED-ACT employee ${activeDecoy.employeeNo}`,
+      "6300 Travel expenses",
+      "1000 Cash",
+      210.4,
+    );
+
+    const res = runDetectorsV1OnFree(free, {
+      switches: {
+        ghost_payroll: false,
+        duplicate_ap_altered: false,
+        manual_wires: false,
+        goods_3way_bypass_fast_pay: false,
+        revenue_cutoff_cn: false,
+        price_drift: false,
+        split_po: false,
+        capitalized_opex: false,
+        stock_count_outliers: false,
+        parent_line_splits: false,
+        expense_near_limit: false,
+        payroll_peer_outlier: false,
+        year_end_reclass: false,
+        shell_service_supplier: false,
+        roundtrip_sales_funding: false,
+        duplicate_expense_claim: false,
+        post_termination_payroll: true,
+        year_end_reserve_release: false,
+        split_expense_claim: false,
+        supplier_velocity_shift: false,
+        offcycle_payroll: false,
+        invoice_overpayment: false,
+        deferred_revenue_release: false,
+      },
+    });
+    const pt = res.find((r) => r.detectorId === "post_termination_payroll")!.findings as SchemeFinding[];
+    expect(pt).toHaveLength(1);
+    expect(pt[0]!.subject).toMatchObject({ kind: "employee_record", id: victim.personId });
+    expect(pt[0]!.txId).toBe("GJ-2025-0091007");
+    expect(pt.some((f) => f.subject?.id === activeDecoy.personId)).toBe(false);
+  } finally {
+    world.oracle.cleanup();
+  }
+});

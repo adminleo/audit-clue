@@ -148,7 +148,12 @@ export async function clusters(db: Db, suspects: string[]): Promise<Cluster[]> {
   }
 
   const groups = new Map<string, string[]>();
-  for (const s of ids) groups.set(find(s), [...(groups.get(find(s)) ?? []), s]);
+  for (const s of ids) {
+    const root = find(s);
+    const list = groups.get(root);
+    if (list) list.push(s);
+    else groups.set(root, [s]);
+  }
   const out: Cluster[] = [];
   for (const members of groups.values()) {
     if (members.length < 2) continue;
@@ -186,7 +191,11 @@ export async function neighbourhood(db: Db, id: string, perRelation = PER_RELATI
   if (!g.hasNode(id)) return null;
   const incident = g.edges(id).map((e) => g.getEdgeAttributes(e));
   const byRelation = new Map<string, StoredEdge[]>();
-  for (const e of incident) byRelation.set(e.relation, [...(byRelation.get(e.relation) ?? []), e]);
+  for (const e of incident) {
+    const list = byRelation.get(e.relation);
+    if (list) list.push(e);
+    else byRelation.set(e.relation, [e]);
+  }
   const kept: StoredEdge[] = [];
   for (const group of byRelation.values()) {
     const strong = group.filter((e) => e.origin === "document" || e.origin === "human");

@@ -1,6 +1,7 @@
 /** Detector leads become red flags: one per detector, hits from the lead's entries, covered detectors left out. */
 import { expect, test } from "bun:test";
 import { Lead } from "@audit-clue/contracts";
+import { DETECTOR_V1_IDS } from "../detectors/v1.ts";
 import { detectorRuns, detectorTitle } from "./detectors.ts";
 import type { Facts } from "./facts.ts";
 
@@ -43,11 +44,23 @@ test("each new detector is one red flag; covered detectors stay with the workben
   expect(runs.find((r) => r.test_id === "det_ghost_employee")!.hits).toHaveLength(1);
 });
 
-test("unknown detector ids are turned into words and v1/analytics detectors get plain red-flag titles", () => {
+test("unknown detector ids are turned into words and all v1/analytics detectors get plain red-flag titles", () => {
   expect(detectorTitle("v1_round_amount_wires")).toBe("Round amount wires");
   expect(detectorTitle("ghost_payroll")).toContain("ghost payroll");
   expect(detectorTitle("goods_3way_bypass_fast_pay")).toContain("three-way match");
   expect(detectorTitle("duplicate_ap_altered")).toContain("altered invoice");
   expect(detectorTitle("peer_anomaly")).toContain("Isolation Forest");
   expect(detectorTitle("graph_pmi")).toContain("PMI");
+  const fallbackWords = (id: string) => {
+    const s = id
+      .replace(/^v\d+[_-]/, "")
+      .replace(/[_-]+/g, " ")
+      .trim();
+    return s.charAt(0).toUpperCase() + s.slice(1);
+  };
+  for (const id of DETECTOR_V1_IDS) {
+    const title = detectorTitle(id);
+    expect(title).not.toBe(fallbackWords(id));
+    expect(title.length).toBeGreaterThan(15);
+  }
 });

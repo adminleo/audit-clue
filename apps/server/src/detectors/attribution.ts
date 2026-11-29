@@ -36,7 +36,11 @@ export function attributeLeads(leads: Lead[], evidence: EvidenceItem[], docs: Re
         ACTED.test(e.field),
     );
     const byPerson = new Map<string, EvidenceItem[]>();
-    for (const e of acted) byPerson.set(e.person_id!, [...(byPerson.get(e.person_id!) ?? []), e]);
+    for (const e of acted) {
+      const arr = byPerson.get(e.person_id!);
+      if (arr) arr.push(e);
+      else byPerson.set(e.person_id!, [e]);
+    }
     const ranked = [...byPerson].sort((a, b) => b[1].length - a[1].length);
     const [actor, items] = ranked[0] ?? [];
     const instructed = docs.some((d) => ownDocs.has(d.document_id) && ON_INSTRUCTION.test(d.text));

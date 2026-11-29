@@ -289,7 +289,9 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
     const kids = holdingChildren.get(hn) ?? new Set<string>();
     kids.add(dr.subject);
     holdingChildren.set(hn, kids);
-    holdingOwnerDrafts.set(hn, [...(holdingOwnerDrafts.get(hn) ?? []), dr]);
+    const list = holdingOwnerDrafts.get(hn);
+    if (list) list.push(dr);
+    else holdingOwnerDrafts.set(hn, [dr]);
   }
   const childSubjectsOf = (sid: string | null): string[] => {
     const hn = holdingNormOfSubject(sid);
