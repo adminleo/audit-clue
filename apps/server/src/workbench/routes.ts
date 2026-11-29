@@ -21,19 +21,23 @@ export { WbError };
 
 const ProposedFlagBody = z.object({ title: z.string(), description: z.string() });
 
-export function workbenchRoutes(
-  context: (req: Request) => Promise<WbCtx>,
-  requireUser: (req: Request, role?: "admin") => Actor,
-  opinion: OpinionRunner | null = null,
-  narrative: NarrativeRunner | null = null,
-) {
+export function workbenchFor(context: (req: Request) => Promise<WbCtx>) {
   const benches = new Map<string, Workbench>();
-  const bench = async (req: Request) => {
+  return async (req: Request) => {
     const ctx = await context(req);
     let wb = benches.get(ctx.cfg.dataset);
     if (!wb) benches.set(ctx.cfg.dataset, (wb = new Workbench(ctx.cfg, ctx.db, ctx.pbc, ctx.store)));
     return wb;
   };
+}
+
+export function workbenchRoutes(
+  context: (req: Request) => Promise<WbCtx>,
+  requireUser: (req: Request, role?: "admin") => Actor,
+  opinion: OpinionRunner | null = null,
+  narrative: NarrativeRunner | null = null,
+  bench = workbenchFor(context),
+) {
   const actor = (req: Request): Actor => {
     const u = requireUser(req);
     return { user_id: u.user_id, name: u.name };
@@ -130,8 +134,8 @@ export function workbenchRoutes(
     "/api/wb/requests/:suggestion_id/send": {
       // Sending spends units: the body must carry the explicit confirmation the dialog collects.
       POST: async (req: Req) => {
-        WbSendBody.parse(await req.json());
-        return json(await (await bench(req)).send(req.params.suggestion_id ?? "", actor(req)));
+        const approval = WbSendBody.parse(await req.json());
+        return json(await (await bench(req)).send(req.params.suggestion_id ?? "", actor(req), approval));
       },
     },
     "/api/wb/requests/returned/:key": async (req: Req) => json(await (await bench(req)).returned(req.params.key ?? "")),

@@ -24,7 +24,7 @@ import { ensureGraph, entries, personCase } from "../graph/index.ts";
 import { graphRoutes } from "../graph/routes.ts";
 import { readReceived } from "../evidence/index.ts";
 import { ingest } from "../ingest/index.ts";
-import { PbcClient, type PbcDocument } from "../pbc/client.ts";
+import { PbcClient, type PbcDocument, RequestReviewChanged } from "../pbc/client.ts";
 import { nextRequest, settledTargetsFromStore } from "../planner/index.ts";
 import { Store } from "../store.ts";
 import { indexExpense } from "../review/expense.ts";
@@ -37,7 +37,7 @@ import { narrativeRunner } from "../llm/narrative.ts";
 import { loadLlmConfig } from "../llm/model.ts";
 import { opinionRunner } from "../llm/second_opinion.ts";
 import type { PreviewRuntime } from "../preview/runtime.ts";
-import { WbError, workbenchRoutes } from "../workbench/routes.ts";
+import { WbError, workbenchFor, workbenchRoutes } from "../workbench/routes.ts";
 
 type Ctx = { cfg: Config; db: Db; pbc: PbcClient; store: Store; figures: FigureStore };
 
@@ -175,6 +175,7 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
   const espresso = new EspressoClient(espressoCfg.apiKey, espressoCfg.baseUrl);
   let espressoStatus: { at: number; status: EspressoStatus } | null = null;
   const context = makeContext(espresso, preview);
+  const bench = workbenchFor(context);
   const auth =
     preview?.auth ??
     createAuth(new AuthStore(join(ROOT, "state")), Bun.env, {
@@ -279,7 +280,7 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
       POST: async (req) => {
         const { cfg, db, pbc } = await context(req);
         const body = PbcRequestBody.parse(await req.json());
-        const result = await pbc.request(body.tx_ids, body.reason, body.lead_id);
+        const result = await pbc.request(body.tx_ids, body.reason, body.lead_id, body);
         if (result.mode === "live") {
           await readReceived(cfg, db, pbc, { download: true }).catch((err) =>
             console.warn(`[pbc] reading returned documents failed: ${err instanceof Error ? err.message : err}`),
@@ -450,7 +451,11 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
     ...llmRoutes(
       async (req) => {
         const ctx = await context(req);
-        return { ...ctx, docIds: documentIdsByTx(ctx.pbc) };
+        return {
+          ...ctx,
+          docIds: documentIdsByTx(ctx.pbc),
+          suggestions: async () => (await (await bench(req)).requests()).suggestions,
+        };
       },
       { llm: loadLlmConfig(preview ? {} : Bun.env) },
     ),
@@ -462,6 +467,7 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
       auth.requireUser,
       opinionRunner(loadLlmConfig(preview ? {} : Bun.env)),
       narrativeRunner(loadLlmConfig(preview ? {} : Bun.env)),
+      bench,
     ),
 
     "/api/*": () => {
@@ -498,7 +504,10 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
 
     error(err) {
       const status =
-        err instanceof HttpError || err instanceof AuthError || err instanceof WbError
+        err instanceof HttpError ||
+        err instanceof AuthError ||
+        err instanceof WbError ||
+        err instanceof RequestReviewChanged
           ? err.status
           : err instanceof z.ZodError
             ? 400

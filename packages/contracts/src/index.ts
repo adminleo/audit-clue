@@ -3,6 +3,7 @@
  * See CONTRACTS.md. Changes go through the lead (CONTRACT-ISSUES.md).
  */
 import { z } from "zod";
+import { WbSendBody } from "./workbench.ts";
 
 const now = () => new Date().toISOString();
 const timestamp = () => z.iso.datetime({ offset: true });
@@ -359,7 +360,7 @@ export const PlannerNext = z.object({
 });
 
 export const PLANNER_BATCH_LIMIT = 3;
-export const PbcRequestBody = z.object({
+export const PbcRequestBody = WbSendBody.extend({
   tx_ids: z.array(TxId).min(1).max(PLANNER_BATCH_LIMIT),
   reason: z.string().min(10),
   lead_id: z.string().nullable().default(null),
