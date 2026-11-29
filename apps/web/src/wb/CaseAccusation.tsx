@@ -9,10 +9,10 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation } from "react-router";
 import { z } from "zod";
 import { ReleaseGate } from "../components/ReleaseGate.tsx";
-import { AccusationDraft, ProofVerdict, WbAround, WbProgress, WbSourceView } from "@audit-clue/contracts";
+import { AccusationDraft, ProofVerdict, WbAround, WbCaseCard, WbProgress, WbSourceView } from "@audit-clue/contracts";
 import { api } from "../api.ts";
 import { useWb, useWbCtx } from "./data.tsx";
-import { Btn, SourceChip } from "./ui.tsx";
+import { Btn, ReasonPrompt, SourceChip, STRENGTH_LABEL } from "./ui.tsx";
 
 const Drafts = z.array(AccusationDraft);
 type Verdict = z.infer<typeof ProofVerdict>;
@@ -105,9 +105,15 @@ function OneAccusation({ draft, last }: { draft: AccusationDraft; last: Verdict[
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-[17px] font-semibold">Accusation</h2>
         <span
-          className={`rounded-full px-2.5 py-0.5 text-[12px] font-medium ${verdict ? VERDICT[verdict].tone : "bg-bg text-muted"}`}
+          className={`rounded-full px-2.5 py-0.5 text-[12px] font-medium ${draft.status === "withdrawn" ? "bg-bg text-muted line-through" : verdict ? VERDICT[verdict].tone : "bg-bg text-muted"}`}
         >
-          {busy && !proof ? "Checking the proof…" : verdict ? VERDICT[verdict].word : "Proof not checked"}
+          {draft.status === "withdrawn"
+            ? "Withdrawn"
+            : busy && !proof
+              ? "Checking the proof…"
+              : verdict
+                ? VERDICT[verdict].word
+                : "Proof not checked"}
         </span>
         <span className="ml-auto">
           <button
@@ -214,8 +220,126 @@ export function SendVerdict({ personId }: { personId: string }) {
     if (draft && hash === "#send-verdict") document.getElementById("send-verdict")?.scrollIntoView({ block: "start" });
   }, [draft, hash]);
   if (!draft) return null;
+  if (draft.status === "withdrawn") return <Withdrawn draft={draft} />;
   const verdict = progress.data?.proof.find((p) => p.draft_id === draft.draft_id)?.verdict ?? null;
-  return <ReleaseGate key={draft.draft_id} draft={draft} verdict={verdict} />;
+  return (
+    <div className="space-y-3">
+      <ReleaseGate key={draft.draft_id} draft={draft} verdict={verdict} />
+      <Withdraw draft={draft} />
+    </div>
+  );
+}
+
+/** Sets a draft withdrawn (with the reason) or back; the server shares it with the team (ClickHouse Cloud). */
+function useWithdrawal(draft: AccusationDraft) {
+  const { refresh, showToast } = useWbCtx();
+  const [error, setError] = useState<string | null>(null);
+  async function set(withdrawn: boolean, reason: string) {
+    setError(null);
+    try {
+      await api(`/api/drafts/${encodeURIComponent(draft.draft_id)}/withdraw`, z.unknown(), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ withdrawn, reason }),
+      });
+      showToast({
+        text: withdrawn ? `Accusation of ${draft.name} withdrawn.` : "Accusation restored.",
+        decision_id: null,
+      });
+      refresh();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+  return { set, error };
+}
+
+/**
+ * Withdrawing the accusation, with a reason. Leads with stronger evidence that nobody has accused yet are listed,
+ * the usual reason to withdraw one in favour of another.
+ */
+function Withdraw({ draft }: { draft: AccusationDraft }) {
+  const [open, setOpen] = useState(false);
+  const { set, error } = useWithdrawal(draft);
+  const cases = useWb("/api/wb/cases", z.array(WbCaseCard));
+  const accused = useAccusationStates();
+  const RANK = { proven: 2, supported: 1, indication: 0 } as const;
+  const mine = cases.data?.find((c) => c.person_id === draft.person_id);
+  const stronger = (cases.data ?? [])
+    .filter(
+      (c) =>
+        c.person_id !== draft.person_id &&
+        c.state !== "cleared" &&
+        !accused.has(c.person_id) &&
+        RANK[c.strength] >= RANK[mine?.strength ?? "indication"] &&
+        c.strength !== "indication",
+    )
+    .sort((a, b) => RANK[b.strength] - RANK[a.strength] || Number(b.amount) - Number(a.amount))
+    .slice(0, 3);
+  return (
+    <div className="px-1">
+      {!open ? (
+        <Btn kind="ghost" size="sm" onClick={() => setOpen(true)}>
+          Withdraw accusation…
+        </Btn>
+      ) : (
+        <div className="rounded-xl border border-line bg-panel p-4 text-[14px]">
+          {stronger.length > 0 && (
+            <p className="mb-2 text-ink-2">
+              <span className="text-muted">Not accused yet, with evidence as strong or stronger:</span>{" "}
+              {stronger.map((c, i) => (
+                <span key={c.case_id}>
+                  {i > 0 && ", "}
+                  <Link to={`/app/cases/${c.case_id}`} className="underline decoration-line-2 underline-offset-2">
+                    {c.name}
+                  </Link>{" "}
+                  <span className="text-muted">({STRENGTH_LABEL[c.strength].toLowerCase()})</span>
+                </span>
+              ))}
+            </p>
+          )}
+          <ReasonPrompt
+            label={`Why withdraw the accusation of ${draft.name}?`}
+            placeholder="e.g. Another lead looks more suspicious; the proof no longer holds"
+            confirm="Withdraw accusation"
+            onCancel={() => setOpen(false)}
+            onSubmit={(reason) => {
+              setOpen(false);
+              void set(true, reason);
+            }}
+          />
+          {error && <p className="mt-2 text-[13px] text-fraud">{error}</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A withdrawn accusation: who, when and why, and the way back. It cannot be sent in while withdrawn. */
+function Withdrawn({ draft }: { draft: AccusationDraft }) {
+  const { set, error } = useWithdrawal(draft);
+  const w = draft.withdrawal;
+  return (
+    <section id="send-verdict" aria-label="Accusation withdrawn" className="rounded-xl border border-line bg-panel p-5">
+      <h2 className="text-[17px] font-semibold">Accusation withdrawn</h2>
+      <p className="mt-1.5 text-[14px] text-ink-2">
+        {w ? (
+          <>
+            Withdrawn by {w.by} on {new Date(w.at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}: “
+            {w.reason}”. It is not sent in.
+          </>
+        ) : (
+          "This accusation is withdrawn and is not sent in."
+        )}
+      </p>
+      <div className="mt-3">
+        <Btn size="sm" onClick={() => void set(false, "Restored on the case page")}>
+          Restore the accusation
+        </Btn>
+      </div>
+      {error && <p className="mt-2 text-[13px] text-fraud">{error}</p>}
+    </section>
+  );
 }
 
 /**
@@ -229,6 +353,7 @@ export function useAccusationStates(): Map<string, Verdict["verdict"] | "drafted
     const out = new Map<string, Verdict["verdict"] | "drafted">();
     const rank = { proven: 3, strong: 2, insufficient: 1, drafted: 0 } as const;
     for (const d of drafts.data ?? []) {
+      if (d.status === "withdrawn") continue;
       const v = progress.data?.proof.find((p) => p.draft_id === d.draft_id)?.verdict ?? "drafted";
       const had = out.get(d.person_id);
       if (!had || rank[v] > rank[had]) out.set(d.person_id, v);

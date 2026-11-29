@@ -85,6 +85,28 @@
       "type": "string",
       "enum": ["draft", "ready", "approved", "sent", "rejected", "withdrawn"]
     },
+    "withdrawal": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "by": {
+              "type": "string"
+            },
+            "at": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": ["by", "at", "reason"]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "approval": {
       "default": null,
       "anyOf": [
