@@ -11,6 +11,7 @@ import { Workbench, WbError } from "./engine.ts";
 import { readPracticeResults } from "./practice-results.ts";
 import { LlmError } from "../llm/model.ts";
 import type { OpinionRunner } from "../llm/second_opinion.ts";
+import type { NarrativeRunner } from "../llm/narrative.ts";
 
 type WbCtx = { cfg: Config; db: Db; pbc: PbcClient; store: Store };
 type Req = Request & { params: Record<string, string> };
@@ -34,6 +35,7 @@ export function workbenchRoutes(
   context: (req: Request) => Promise<WbCtx>,
   requireUser: (req: Request, role?: "admin") => Actor,
   opinion: OpinionRunner | null = null,
+  narrative: NarrativeRunner | null = null,
   bench = workbenchFor(context),
 ) {
   const actor = (req: Request): Actor => {
@@ -102,6 +104,16 @@ export function workbenchRoutes(
       POST: (req: Req) => practiceResults(req, true),
     },
     "/api/wb/cases/:case_id": async (req: Req) => json(await (await bench(req)).caseFile(req.params.case_id ?? "")),
+    // The case in brief: GET is the saved wording or the facts as they are (fast, no model call); POST asks Gemini to
+    // word the facts (cached per facts hash, daily cap). Without GEMINI_API_KEY, POST also returns the facts.
+    "/api/wb/cases/:case_id/narrative": {
+      GET: async (req: Req) => json(await (await bench(req)).narrative(req.params.case_id ?? "", Boolean(narrative))),
+      POST: async (req: Req) => {
+        const wb = await bench(req);
+        const id = req.params.case_id ?? "";
+        return json(narrative ? await wb.wordNarrative(id, narrative) : await wb.narrative(id, false));
+      },
+    },
     // Second opinion (advisory): GET the last one, POST asks Gemini again. 503 without GEMINI_API_KEY.
     "/api/wb/cases/:case_id/second-opinion": {
       GET: async (req: Req) =>

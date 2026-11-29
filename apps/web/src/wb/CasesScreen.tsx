@@ -20,6 +20,7 @@ import { MOVE, Reveal, rowExit } from "../motion.tsx";
 import { useWb } from "./data.tsx";
 import { DrawerContent, useDrawer } from "./drawer.tsx";
 import { AuditReplay } from "./replay.tsx";
+import { CaseNarrative } from "./CaseNarrative.tsx";
 import { AccusationsLine, CaseAccusation, CaseAround, useAccusationStates } from "./CaseAccusation.tsx";
 import { caseShown, leaveCase } from "./morph.ts";
 import { AnalystDatasets } from "./AnalystDatasets.tsx";
@@ -269,6 +270,7 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
       <div className={`grid min-h-0 flex-1 ${wide ? "grid-cols-[minmax(0,1fr)_minmax(380px,40%)]" : "grid-cols-1"}`}>
         <div className="min-h-0 overflow-y-auto bg-panel px-4 py-5 md:px-10 md:py-7">
           <div className="mx-auto max-w-[760px]">
+            {i >= 0 && <CaseNarrative caseId={caseId} />}
             {i >= 0 && <AuditReplay caseId={caseId} />}
             <div className={i >= 0 ? "mt-10" : ""}>
               <CaseAccusation personId={personId} />
