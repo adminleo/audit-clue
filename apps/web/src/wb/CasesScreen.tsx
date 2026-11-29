@@ -43,6 +43,43 @@ const KEY =
   "min-w-[22px] rounded-md border border-line-2 border-b-2 bg-panel px-1.5 py-0.5 text-center font-sans text-[11px] font-medium text-ink-2";
 
 /** Ranked investigation leads and checker evidence share one row per person. */
+/**
+ * The efficiency line under the Analyst heading (a judging criterion): requests spent of the budget, people proven,
+ * requests per proven person, and the way to the requests.
+ */
+function Efficiency({ progress: p }: { progress: WbProgress }) {
+  const per = p.proven_people ? p.requests_used / p.proven_people : null;
+  return (
+    <p className="-mt-3 mb-6 flex flex-wrap items-center gap-x-2 gap-y-1 text-[14px] text-ink-2">
+      <span>
+        <span className="num font-medium text-ink">{n(p.requests_used)}</span> of{" "}
+        <span className="num">{n(p.request_budget)}</span> requests used
+      </span>
+      <span aria-hidden className="text-faint">
+        ·
+      </span>
+      <span>
+        <span className="num font-medium text-ink">{n(p.proven_people)}</span>{" "}
+        {p.proven_people === 1 ? "person" : "people"} proven
+      </span>
+      {per !== null && (
+        <>
+          <span aria-hidden className="text-faint">
+            ·
+          </span>
+          <span>
+            <span className="num font-medium text-ink">{per.toFixed(per % 1 ? 1 : 0)}</span>{" "}
+            {per === 1 ? "request" : "requests"} per proven person
+          </span>
+        </>
+      )}
+      <Link to="/app/requests" className="ml-1 font-medium text-accent hover:underline">
+        Requests →
+      </Link>
+    </p>
+  );
+}
+
 function CasesOverview({ dataset }: { dataset?: string }) {
   const navigate = useNavigate();
   const cards = useWb("/api/wb/cases", Cards);
@@ -99,6 +136,7 @@ function CasesOverview({ dataset }: { dataset?: string }) {
   );
   return (
     <>
+      {p && <Efficiency progress={p} />}
       {isPractice && (
         <PracticeEvaluation
           result={practice.data}
