@@ -21,6 +21,7 @@ import { Signup } from "./pages/Signup.tsx";
 import { Account } from "./pages/Account.tsx";
 import { DesktopSettings } from "./pages/DesktopSettings.tsx";
 import { AccusationScreen, OldAccusationLink } from "./wb/AccusationsScreen.tsx";
+import { AccuseScreen } from "./wb/AccuseScreen.tsx";
 import { CasesScreen } from "./wb/CasesScreen.tsx";
 import { IntakeScreen } from "./wb/IntakeScreen.tsx";
 import { RulesScreen } from "./wb/RulesScreen.tsx";
@@ -105,7 +106,7 @@ createRoot(document.getElementById("root")!).render(
             }
           />
           {/* Chat and Report are gone: a case page explains itself, from the conclusion back to the records. */}
-          <Route path="accuse" element={<Navigate to="/app/cases" replace />} />
+          <Route path="accuse" element={<AccuseScreen />} />
           <Route path="accuse/:draftId" element={<OldAccusationLink />} />
           <Route path="chat" element={<Navigate to="/app/cases" replace />} />
           {/* Requests live on the case, on the step they settle: old links land on the cases. */}
