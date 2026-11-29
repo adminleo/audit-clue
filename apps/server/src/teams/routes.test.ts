@@ -130,7 +130,7 @@ function upload(over: { meta?: unknown; ledger?: Uint8Array | string | null } = 
   return f;
 }
 
-const sent = (calls: Call[]) => calls.filter((c) => !c.sql.startsWith("CREATE"));
+const sent = (calls: Call[]) => calls.filter((c) => !/^(CREATE|ALTER)\b/.test(c.sql));
 const events = (server: Server) => server.store.events().map((e) => e.event);
 const mine = (team: string, table: string) => (fake.tables[table] ?? []).filter((r) => r.team_id === team);
 const datasetTables = [TABLE.ledger, TABLE.tables, TABLE.documents, TABLE.datasets];
@@ -180,8 +180,10 @@ describe("login and ClickHouse", () => {
 });
 
 describe("create, show, join", () => {
-  test("GET is null without a team; POST creates one (201) and GET shows it with its code and members", async () => {
-    expect(await call(a, "ada", "GET", "/api/team")).toEqual({ status: 200, json: { team: null } });
+  test("GET gives someone in no team a personal team; POST makes a named one (201) and GET shows it", async () => {
+    const personal = need((await call(a, "ada", "GET", "/api/team")).json.team);
+    expect(personal).toMatchObject({ name: "Ada Tester's team", owner_email: email("ada") });
+    expect((await call(a, "ada", "GET", "/api/team")).json.team).toEqual(personal);
     const r = await call(a, "ada", "POST", "/api/team", { name: "  Audit Crew " });
     expect(r.status).toBe(201);
     const team = need(r.json.team);
@@ -195,15 +197,17 @@ describe("create, show, join", () => {
     expect((await call(a, "ada", "GET", "/api/team")).json).toEqual({ team });
   });
 
-  test("a team name is 2 to 60 characters after trimming; one team per person (409)", async () => {
+  test("a team name is 2 to 60 characters after trimming; in a team with others another is refused (409)", async () => {
     for (const name of ["", " a ", "x".repeat(61)])
       expect((await call(a, "ada", "POST", "/api/team", { name })).status).toBe(400);
     expect((await call(a, "ada", "POST", "/api/team", {})).status).toBe(400);
     expect((await call(a, "ada", "POST", "/api/team", "{not json")).status).toBe(400);
-    expect((await call(a, "ada", "POST", "/api/team", { name: "ab" })).status).toBe(201);
+    const made = await call(a, "ada", "POST", "/api/team", { name: "ab" });
+    expect(made.status).toBe(201);
+    await join(a, "bob", need(made.json.team).code);
     expect((await call(a, "ada", "POST", "/api/team", { name: "x".repeat(60) })).status).toBe(409);
     const again = await call(a, "ada", "POST", "/api/team", { name: "Other" });
-    expect(again.json.error).toMatch(/already in a team/);
+    expect(again.json.error).toMatch(/other members/);
   });
 
   test("joining by code: case, spaces and dashes do not matter; a second team is refused (409)", async () => {
@@ -232,8 +236,9 @@ describe("create, show, join", () => {
     const loud = startServer(fake, { shout: true });
     const team = await makeTeam(loud, "ada");
     expect(team.members[0]!.email).toBe(email("ada"));
-    // Ada on the normal server is the same person: the team is hers, and she cannot start another.
+    // Ada on the normal server is the same person: the team is hers.
     expect(need((await call(a, "ada", "GET", "/api/team")).json.team).team_id).toBe(team.team_id);
+    await join(a, "bob", team.code);
     expect((await call(a, "ada", "POST", "/api/team", { name: "Again" })).status).toBe(409);
   });
 
@@ -242,7 +247,7 @@ describe("create, show, join", () => {
     for (let i = 0; i < JOIN_LIMIT.limit; i++) expect((await join(a, "bob", `WRONG${i}`)).status).toBe(404);
     expect((await join(a, "bob", "ZZZZZZ")).status).toBe(429);
     expect((await join(a, "bob", team.code)).status).toBe(429);
-    expect((await call(a, "bob", "GET", "/api/team")).json.team).toBeNull();
+    expect(need((await call(a, "bob", "GET", "/api/team")).json.team).team_id).not.toBe(team.team_id);
     expect((await join(a, "cy", "ZZZZZZ")).status).toBe(404);
     expect((await join(a, "cy", team.code)).status).toBe(200);
     expect(events(a)).toContain("team_join_limited");
@@ -272,8 +277,8 @@ describe("two servers, one ClickHouse", () => {
     // Ada has a different local account on B (other user id); only her email is the same.
     expect(b.ids.ada).not.toBe(a.ids.ada);
     expect(need((await call(b, "ada", "GET", "/api/team")).json.team).team_id).toBe(team.team_id);
-    expect((await call(b, "ada", "POST", "/api/team", { name: "Second" })).status).toBe(409);
     const joined = await join(b, "bob", team.code);
+    expect((await call(b, "ada", "POST", "/api/team", { name: "Second" })).status).toBe(409);
     expect(joined.status).toBe(200);
     expect(need(joined.json.team).members.map((m) => m.email)).toEqual([email("ada"), email("bob")]);
     expect(need((await call(a, "bob", "GET", "/api/team")).json.team).members).toHaveLength(2);
@@ -303,7 +308,7 @@ describe("two servers, one ClickHouse", () => {
     const team = await makeTeam(a, "ada");
     await call(b, "ada", "POST", "/api/team/datasets", upload());
     expect((await call(b, "ada", "POST", "/api/team/leave")).status).toBe(200);
-    expect((await call(a, "ada", "GET", "/api/team")).json.team).toBeNull();
+    expect(need((await call(a, "ada", "GET", "/api/team")).json.team)).toMatchObject({ name: "Ada Tester's team" });
     expect((await join(b, "cy", team.code)).status).toBe(404);
     for (const table of Object.values(TABLE)) expect(mine(team.team_id, table)).toEqual([]);
   });
@@ -316,8 +321,10 @@ describe("leave", () => {
     await join(a, "bob", team.code);
     await call(a, "cy", "POST", "/api/team/datasets", upload());
     fake.calls.length = 0;
-    expect(await call(a, "bob", "POST", "/api/team/leave")).toEqual({ status: 200, json: { team: null } });
-    expect((await call(a, "ada", "POST", "/api/team/leave")).json).toEqual({ team: null });
+    // Whoever leaves is back in a personal team.
+    const bobs = await call(a, "bob", "POST", "/api/team/leave");
+    expect([bobs.status, need(bobs.json.team).name]).toEqual([200, "Bob Tester's team"]);
+    expect(need((await call(a, "ada", "POST", "/api/team/leave")).json.team).name).toBe("Ada Tester's team");
     const left = need((await call(a, "cy", "GET", "/api/team")).json.team);
     expect(left.owner_email).toBe(email("cy"));
     expect(left.members.map((m) => m.email)).toEqual([email("cy")]);
@@ -339,7 +346,7 @@ describe("leave", () => {
     await call(a, "ada", "POST", "/api/team/leave");
     expect(mine(team.team_id, TABLE.datasets)).toHaveLength(1);
     fake.calls.length = 0;
-    expect(await call(a, "bob", "POST", "/api/team/leave")).toEqual({ status: 200, json: { team: null } });
+    expect(need((await call(a, "bob", "POST", "/api/team/leave")).json.team).name).toBe("Bob Tester's team");
     expect(labels(sent(fake.calls).filter((c) => c.sql.startsWith("DELETE")))).toEqual([
       `DELETE ${TABLE.ledger}`,
       `DELETE ${TABLE.tables}`,
@@ -349,7 +356,7 @@ describe("leave", () => {
       `DELETE ${TABLE.members}`,
     ]);
     for (const table of Object.values(TABLE)) expect(mine(team.team_id, table)).toEqual([]);
-    expect((await call(a, "bob", "GET", "/api/team")).json.team).toBeNull();
+    expect(need((await call(a, "bob", "GET", "/api/team")).json.team).team_id).not.toBe(team.team_id);
     // The code is dead.
     expect((await join(a, "cy", team.code)).status).toBe(404);
     expect(events(a)).toContain("team_dissolved");
@@ -366,29 +373,21 @@ describe("leave", () => {
     expect(need((await call(a, "ada", "GET", "/api/team")).json.team).team_id).toBe(team.team_id);
     broken = false;
     expect((await call(a, "ada", "POST", "/api/team/leave")).status).toBe(200);
-    expect((await call(a, "ada", "GET", "/api/team")).json.team).toBeNull();
-  });
-
-  test("leaving without a team does nothing", async () => {
-    expect(await call(a, "ada", "POST", "/api/team/leave")).toEqual({ status: 200, json: { team: null } });
-    expect(labels(sent(fake.calls)).filter((l) => l.startsWith("DELETE"))).toEqual([]);
+    expect(need((await call(a, "ada", "GET", "/api/team")).json.team).team_id).not.toBe(team.team_id);
   });
 });
 
-describe("datasets: access", () => {
-  test("without a team: 403 'Join a team first.'", async () => {
-    for (const [method, body] of [
-      ["GET", undefined],
-      ["POST", upload()],
-      ["DELETE", undefined],
-    ] as const) {
-      const route = method === "DELETE" ? "/api/team/datasets/:dataset_id" : "/api/team/datasets";
-      expect(await call(a, "ada", method, route, body, { dataset_id: "d-1" })).toEqual({
-        status: 403,
-        json: { error: "Join a team first." },
-      });
-    }
-    expect(labels(sent(fake.calls)).every((l) => l === "SELECT")).toBe(true);
+describe("datasets: someone in no team", () => {
+  test("gets a personal team on first use: the list is empty, an upload goes there, an unknown dataset is 404", async () => {
+    expect(await call(a, "ada", "GET", "/api/team/datasets")).toEqual({ status: 200, json: { datasets: [] } });
+    const team = need((await call(a, "ada", "GET", "/api/team")).json.team);
+    expect(team.name).toBe("Ada Tester's team");
+    expect((await call(a, "ada", "POST", "/api/team/datasets", upload())).status).toBe(201);
+    expect(mine(team.team_id, TABLE.datasets)).toHaveLength(1);
+    expect(
+      (await call(a, "ada", "DELETE", "/api/team/datasets/:dataset_id", undefined, { dataset_id: "d-1" })).status,
+    ).toBe(404);
+    expect(fake.tables[TABLE.teams]).toHaveLength(1);
   });
 });
 

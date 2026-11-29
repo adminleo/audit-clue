@@ -1,6 +1,7 @@
 /**
- * Account → Team: create a team (it gets a 6-letter code) or join one with a teammate's code; one team per person.
- * In a team: its code to share, who is in it, and Leave. Datasets saved by anyone in the team are shared with all.
+ * Account → Team. Everyone is in a team: someone in none gets a personal one ("Ann Lee's team") from the server. It
+ * shows the team's code to share, who is in it, and Leave. Alone in your team you can start a named team or join one
+ * with a teammate's code; what you shared moves with you. Datasets saved by anyone in the team are shared with all.
  */
 import { type FormEvent, type ReactNode, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
@@ -45,12 +46,15 @@ export function TeamSection({ section }: { section: (title: string, note: string
     ) : team ? (
       <TeamView team={team} />
     ) : (
-      <NoTeam />
+      <p className="px-5 py-4 text-[14px] text-muted">
+        Teams are not available: this server has no ClickHouse configured.
+      </p>
     ),
   );
 }
 
-function NoTeam() {
+/** Alone in your team: start a named team or join one by code. What your team shared moves along. */
+function MoveForms() {
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState<"create" | "join" | null>(null);
@@ -72,10 +76,10 @@ function NoTeam() {
   }
 
   return (
-    <div className="grid divide-y divide-line md:grid-cols-2 md:divide-x md:divide-y-0">
+    <div className="grid divide-y divide-line border-t border-line md:grid-cols-2 md:divide-x md:divide-y-0">
       <form className="p-5" onSubmit={(e) => void run("create", e)}>
         <label className={label}>
-          Create a team
+          Start a named team
           <input
             className={field}
             value={name}
@@ -84,7 +88,7 @@ function NoTeam() {
             maxLength={60}
           />
         </label>
-        <p className="mt-1.5 text-[12px] text-muted">You get a code to give your teammates.</p>
+        <p className="mt-1.5 text-[12px] text-muted">It gets a new code; your datasets move to it.</p>
         <Btn className="mt-3" type="submit" disabled={name.trim().length < 2 || busy !== null}>
           {busy === "create" ? "Creating…" : "Create team"}
         </Btn>
@@ -106,7 +110,7 @@ function NoTeam() {
           />
         </label>
         <p id="join-hint" className="mt-1.5 text-[12px] text-muted">
-          Six letters, from a teammate's Account page.
+          Six letters, from a teammate's Account page. Your datasets move with you.
         </p>
         <Btn className="mt-3" type="submit" disabled={code.length !== 6 || busy !== null}>
           {busy === "join" ? "Joining…" : "Join team"}
@@ -195,31 +199,37 @@ function TeamView({ team }: { team: Team }) {
           ))}
         </AnimatePresence>
       </ul>
-      <div className="border-t border-line px-5 py-3">
-        {!leaving ? (
-          <Btn size="sm" kind="ghost" onClick={() => setLeaving(true)}>
-            Leave team
-          </Btn>
-        ) : null}
-        <Reveal show={leaving}>
-          <div className="flex flex-wrap items-center gap-3">
-            <p className="text-[13px] text-ink-2">
-              {last
-                ? "You are the last member: the team and every dataset shared with it are deleted."
-                : owner && isMe(owner.email)
-                  ? `Leave the team? ${heir?.name ?? "The next member"} becomes its owner; its datasets stay with the team.`
-                  : "Leave the team? Its datasets stay with the team."}
-            </p>
-            <Btn size="sm" kind="danger" onClick={() => void leave()} disabled={busy}>
-              {busy ? "Leaving…" : last ? "Delete team and leave" : "Leave"}
+      {last ? (
+        <MoveForms />
+      ) : (
+        <div className="border-t border-line px-5 py-3">
+          {!leaving ? (
+            <Btn size="sm" kind="ghost" onClick={() => setLeaving(true)}>
+              Leave team
             </Btn>
-            <Btn size="sm" kind="ghost" onClick={() => setLeaving(false)} disabled={busy}>
-              Stay
-            </Btn>
-          </div>
-        </Reveal>
-        <Note error={error} />
-      </div>
+          ) : null}
+          <Reveal show={leaving}>
+            <div className="flex flex-wrap items-center gap-3">
+              <p className="text-[13px] text-ink-2">
+                {owner && isMe(owner.email)
+                  ? `Leave the team? ${heir?.name ?? "The next member"} becomes its owner; its datasets stay with the team. You get a team of your own.`
+                  : "Leave the team? Its datasets stay with the team. You get a team of your own."}
+              </p>
+              <Btn size="sm" kind="danger" onClick={() => void leave()} disabled={busy}>
+                {busy ? "Leaving…" : "Leave"}
+              </Btn>
+              <Btn size="sm" kind="ghost" onClick={() => setLeaving(false)} disabled={busy}>
+                Stay
+              </Btn>
+            </div>
+          </Reveal>
+        </div>
+      )}
+      {error && (
+        <div className="px-5 pb-3">
+          <Note error={error} />
+        </div>
+      )}
     </div>
   );
 }

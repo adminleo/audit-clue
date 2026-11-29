@@ -13,7 +13,19 @@ import type { Config } from "../config.ts";
 const MIN_CALL_GAP_MS = 1000;
 const RETRIES = 5;
 
-export type GateId = "production" | "switch" | "token" | "proven" | "stepup" | "documents" | "payload" | "staff";
+export type GateId =
+  | "production"
+  | "challenge"
+  | "switch"
+  | "token"
+  | "proven"
+  | "stepup"
+  | "documents"
+  | "payload"
+  | "staff";
+
+/** Only the challenge's own datasets have an /accuse; a local or team dataset never sends. */
+const isChallenge = (dataset: string) => dataset === "practice" || dataset === "final";
 export type Gate = { id: GateId; ok: boolean; detail: string };
 export type StaffEntry = { person_id: string; name: string; employee_no: string };
 
@@ -61,6 +73,13 @@ export function accuseGates(i: GateInput): Gate[] {
         i.cfg.env === "production"
           ? "running in production"
           : "AUDIT_CLUE_ENV is local: this machine only previews the accusation, it never sends one",
+    },
+    {
+      id: "challenge",
+      ok: isChallenge(i.cfg.dataset),
+      detail: isChallenge(i.cfg.dataset)
+        ? `the challenge's ${i.cfg.dataset} dataset`
+        : "this dataset is not one of the challenge's: its accusations are previews only, never sent",
     },
     {
       id: "switch",
@@ -125,7 +144,7 @@ export function accuseGates(i: GateInput): Gate[] {
 export function gateStatus(gates: Gate[]): 403 | 409 | null {
   const failed = gates.filter((g) => !g.ok).map((g) => g.id);
   if (!failed.length) return null;
-  return failed.some((f) => f === "production" || f === "switch" || f === "token") ||
+  return failed.some((f) => f === "production" || f === "challenge" || f === "switch" || f === "token") ||
     gates.some((g) => g.id === "stepup" && !g.ok && g.detail.startsWith("only admins"))
     ? 403
     : 409;
@@ -203,6 +222,8 @@ export class AccuseClient {
       throw new Error(
         "accusations are switched off here (needs AUDIT_CLUE_ENV=production, AUDIT_CLUE_ACCUSE=on and a token)",
       );
+    if (!isChallenge(this.cfg.dataset))
+      throw new Error(`${this.cfg.dataset} is not a challenge dataset: it has no /accuse`);
   }
 
   private async paced(url: string, init: RequestInit): Promise<Response> {

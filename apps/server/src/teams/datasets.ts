@@ -13,6 +13,25 @@ import { chTime, ensureSchema, TABLE, viaCloud } from "./schema.ts";
 // --- what the browser sends -------------------------------------------------------------------------------------
 
 const Check = z.object({ level: z.enum(["ok", "warn", "error"]), text: z.string() });
+/**
+ * Which normalised column the browser's ledger reader found each role under (web datasets/ledger.ts), so the server
+ * reads the ledger the same way when it opens the dataset in the Analyst (open.ts).
+ */
+export const LedgerRoles = z
+  .object({
+    entry: z.string(),
+    date: z.string(),
+    account: z.string(),
+    debit: z.string(),
+    credit: z.string(),
+    line: z.string(),
+    preparer: z.string(),
+    approver: z.string(),
+    company: z.string(),
+    memo: z.string(),
+  })
+  .partial();
+export type LedgerRoles = z.infer<typeof LedgerRoles>;
 const Source = z.object({ name: z.string(), size: z.number().nonnegative(), kind: z.string() });
 export type TeamCheck = z.infer<typeof Check>;
 export type TeamSource = z.infer<typeof Source>;
@@ -28,6 +47,7 @@ const UploadMeta = z.object({
   ledger: z
     .object({
       sourceColumns: z.array(z.string()).max(1000),
+      roles: LedgerRoles.default({}),
       columns: z.array(z.string()).min(1, "The ledger has no columns.").max(MAX_LEDGER_COLUMNS),
       stats: z.record(z.string(), z.unknown()),
       checks: z.array(Check),
@@ -217,6 +237,7 @@ export function storeDataset(
           sources: JSON.stringify(meta.sources),
           ledger_columns: meta.ledger?.columns ?? [],
           ledger_source_columns: meta.ledger?.sourceColumns ?? [],
+          ledger_roles: JSON.stringify(meta.ledger?.roles ?? {}),
           stats: JSON.stringify(meta.ledger?.stats ?? {}),
           checks: JSON.stringify(checks),
           skipped: JSON.stringify(meta.skipped),

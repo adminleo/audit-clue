@@ -3,14 +3,39 @@
  * in ClickHouse for everyone in the team. The ledger travels as the gzip CSV the reader already made; nothing is
  * re-encoded. The upload reports its progress (XHR: `fetch` cannot report a request body's progress).
  */
+import { useEffect, useState } from "react";
 import { api } from "../api.ts";
-import { TeamDatasetResponse, type TeamDataset, TeamDatasetsResponse } from "../team.ts";
+import { TeamDatasetResponse, type TeamDataset, TeamDatasetsResponse, useTeam } from "../team.ts";
 import type { StoredDataset } from "./protocol.ts";
 
 export type Draft = Omit<StoredDataset, "id" | "createdAt">;
 
 export function listTeamDatasets(): Promise<TeamDataset[]> {
   return api("/api/team/datasets", TeamDatasetsResponse).then((r) => r.datasets);
+}
+
+/**
+ * Your team's shared datasets, newest first: `undefined` while loading, `[]` when you are in no team (or this server
+ * has no ClickHouse). The Analyst can open only these.
+ */
+export function useSharedDatasets(): { list: TeamDataset[] | undefined; error?: string } {
+  const team = useTeam();
+  const teamId = team?.team_id;
+  const [state, setState] = useState<{ list?: TeamDataset[]; error?: string; team?: string }>({});
+  useEffect(() => {
+    if (!teamId) return;
+    let live = true;
+    listTeamDatasets().then(
+      (list) => live && setState({ list, team: teamId }),
+      (e: Error) => live && setState({ error: e.message, team: teamId }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [teamId]);
+  if (team === undefined) return { list: undefined };
+  if (team === null) return { list: [] };
+  return state.team === teamId ? { list: state.list, error: state.error } : { list: undefined };
 }
 
 export async function deleteTeamDataset(id: string): Promise<void> {
@@ -31,6 +56,7 @@ export function shareDataset(d: Draft, onProgress: (sent: number) => void, signa
         ? {
             sourceColumns: d.ledger.sourceColumns,
             columns: d.ledger.columns,
+            roles: d.ledger.roles ?? {},
             stats: d.ledger.stats,
             checks: d.ledger.checks,
           }

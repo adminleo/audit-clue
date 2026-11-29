@@ -5,6 +5,7 @@ import { type User, UserResponse } from "@audit-clue/contracts";
 import { api } from "./api.ts";
 import { renewDesktopSession } from "./desktop.ts";
 import { forgetTeam } from "./team.ts";
+import { openDataset } from "./dataset.ts";
 
 const SessionCtx = createContext<{
   user: User;
@@ -77,6 +78,8 @@ export function RequireSession({ children }: { children: ReactNode }) {
   async function logout() {
     await fetch("/api/auth/logout", { method: "POST" }).catch(() => undefined);
     forgetTeam();
+    // The next person in this tab starts on the server's dataset, not on a team dataset of this one.
+    openDataset(null);
     void navigate("/login", { replace: true });
   }
 

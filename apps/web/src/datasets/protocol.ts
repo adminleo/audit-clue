@@ -34,6 +34,11 @@ export type LedgerResult = {
   sourceColumns: string[];
   /** The normalised column names, in the stored CSV's order. */
   columns: string[];
+  /**
+   * Which normalised column each role was found under (entry, date, account, debit, credit, line, preparer, …), so
+   * the server reads a shared ledger the same way. Missing on datasets saved before it was recorded.
+   */
+  roles?: Partial<Record<string, string>>;
   stats: LedgerStats;
   checks: Check[];
   /** The normalised ledger as gzip-compressed CSV (header line first). */
