@@ -847,7 +847,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
             "",
           )
           .split(
-            /\s+(?:retainer|advisory|consulting|management|arrangement|facility|valuation|brokerage|escrow|deposit|fee|fees|settlement|rent|lease|dues|purchase\s+of|invoice|inv\b|ref\b|per\b|#\d|\d{4}-\d{2}|Q[1-4]\b)/i,
+            /\s+(?:monthly\s+retainer|membership\s+dues|service\s+fees?|retainer|advisory|consulting|management|arrangement|facility|valuation|brokerage|escrow|deposit|fee|fees|settlement|rent|lease|dues|purchase\s+of|invoice|inv\b|ref\b|per\b|#\d|\d{4}-\d{2}|Q[1-4]\b)/i,
           )[0]!
           .trim();
       // First evaluate payee-level Property recurring rent/lease schedules across ALL preparers
@@ -897,8 +897,19 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         }
       }
 
+      const preparersByGeneralPayee = new Map<string, Set<string>>();
+      const generalWirePreparers = new Set<string>();
       for (const { e, payee, srcLower } of prepPayeeEntries) {
         if (srcLower === "property" && exemptPropertyPayees.has(payee)) continue;
+        if (srcLower === "general" && e.preparerId) {
+          generalWirePreparers.add(e.preparerId);
+          let set = preparersByGeneralPayee.get(payee);
+          if (!set) {
+            set = new Set<string>();
+            preparersByGeneralPayee.set(payee, set);
+          }
+          set.add(e.preparerId);
+        }
         pushMap(byPrepPayee, `${e.preparerId}|${srcLower}|${payee}`, e);
       }
       const findings: DetectorFinding[] = [];
@@ -911,8 +922,21 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         );
         const isTreasOrProp = srcLower === "treasury" || srcLower === "property";
         const unusualAcc = rows.filter((r) => r.lines.some((l) => /FREIGHT|GENERAL/i.test(l.account)));
+        const totalWireAmt = rows.reduce((s, r) => s + (r.totalCredit || r.totalDebit), 0);
+        const perAgreementCount = rows.filter((r) => /\bper\s+agreement\b/i.test(`${r.rawMemo} ${r.memo}`)).length;
+        // Exclusive single-preparer recurring off-list General wires (non-"per agreement") when >= 3 GL staff wire:
+        // routine recurring payees rotate across preparers, whereas an off-list payee monopolized by 1 preparer is anomalous.
+        const singlePrepExclusiveGeneral =
+          srcLower === "general" &&
+          generalWirePreparers.size >= 3 &&
+          (preparersByGeneralPayee.get(payee)?.size ?? 0) === 1 &&
+          rows.length >= 5 &&
+          totalWireAmt >= 20_000 &&
+          perAgreementCount / rows.length < 0.5;
         const triggersGeneral =
-          selfOpen.length > 0 || (rows.length >= 3 && rows.length <= 10 && unusualAcc.length >= 3);
+          selfOpen.length > 0 ||
+          (rows.length >= 3 && rows.length <= 10 && unusualAcc.length >= 3) ||
+          singlePrepExclusiveGeneral;
         const triggersTreasOrProp = isTreasOrProp && (selfOpen.length > 0 || rows.length >= 2);
         if (triggersGeneral || triggersTreasOrProp) {
           flaggedPids.add(pid);
@@ -931,10 +955,17 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
             personId: pid,
             txId: sample.txId,
             additionalTxIds: others.map((r) => r.txId),
-            reason: `${rows.length} off-list ${sample.source} wire journal(s) to unlisted payee "${payee}" (${selfOpen.length} self-approved outside delegation)`,
+            reason: `${rows.length} off-list ${sample.source} wire journal(s) to unlisted payee "${payee}" (${selfOpen.length} self-approved outside delegation${singlePrepExclusiveGeneral ? `, exclusive single preparer totaling USD ${totalWireAmt.toFixed(2)}` : ""})`,
             settlingDocument: "payee_setup + account_holder + entry_change_history + personnel_file",
             zipPaths: ["delegations/all.csv", "policy/POL-DOA.html", "company/supplier-list.csv"],
-            weight: selfOpen.length > 0 ? 0.95 : isTreasOrProp ? 0.82 : 0.72,
+            weight:
+              selfOpen.length > 0
+                ? 0.95
+                : singlePrepExclusiveGeneral
+                  ? round3(clamp(0.76 + Math.min(0.16, rows.length * 0.005)))
+                  : isTreasOrProp
+                    ? 0.82
+                    : 0.72,
             baseRate: round3(base),
           });
         }
@@ -1164,9 +1195,69 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         pushMapAll(qualifiedCnByActor, top.actor, ordered);
       }
 
-      const flagged = new Set([...earlyByActor.keys(), ...qualifiedCnByActor.keys()]);
+      // Path C: Sales staff (Account Executives / Sales Managers) directly preparing Sales invoices (SoD bypass),
+      // when sales invoicing is normally performed by SYSTEM or AR/Billing staff (<15% of sales staff prepare Sales).
+      const isSalesRole = (title: string) =>
+        /\b(account\s+executive|sales\s+rep(?:resentative)?|sales\s+manager|regional\s+sales|sales\s+director)\b/i.test(
+          title,
+        ) && !/\b(receivable|billing|accountant|controller|cfo|clerk)\b/i.test(title);
+      const salesRoleCount = free.staff.filter((p) => isSalesRole(p.title)).length;
+      const empNoByPerson = new Map(free.staff.map((p) => [p.personId, p.employeeNo]));
+      const selfPrepRaw = new Map<string, EntryAgg[]>();
+      for (const e of salesEntries) {
+        if (!e.preparerId) continue;
+        const role = titles.get(e.preparerId) ?? "";
+        if (!isSalesRole(role)) continue;
+        pushMap(selfPrepRaw, e.preparerId, e);
+      }
+      const selfPrepByActor = new Map<string, EntryAgg[]>();
+      const selfPrepRare =
+        salesRoleCount > 0 &&
+        (selfPrepRaw.size / salesRoleCount < 0.15 || (salesRoleCount >= 30 && selfPrepRaw.size <= 10));
+      if (selfPrepRare) {
+        for (const [pid, rows] of selfPrepRaw) {
+          if (rows.length < 2) continue;
+          const ownEmp = empNoByPerson.get(pid) ?? "";
+          const selfAttributed = rows.filter(
+            (e) => ownEmp !== "" && (extractEmpNo(e.memo) === ownEmp || extractEmpNo(e.rawMemo) === ownEmp),
+          ).length;
+          const unshipped = rows.filter((e) => !e.docNo || !shipDateByInv.has(e.docNo)).length;
+          const hasPostCloseCn = qualifiedCnByActor.has(pid);
+          if (selfAttributed >= 2 || unshipped >= 2 || hasPostCloseCn) {
+            selfPrepByActor.set(
+              pid,
+              [...rows].sort((a, b) => saleRevAmt(b) - saleRevAmt(a)),
+            );
+          }
+        }
+      }
+
+      const flagged = new Set([...earlyByActor.keys(), ...qualifiedCnByActor.keys(), ...selfPrepByActor.keys()]);
       const findings: DetectorFinding[] = [];
+      for (const [pid, rows] of selfPrepByActor) {
+        const total = rows.reduce((s, e) => s + saleRevAmt(e), 0);
+        const unshipped = rows.filter((e) => !e.docNo || !shipDateByInv.has(e.docNo)).length;
+        const cnCount = qualifiedCnByActor.get(pid)?.length ?? 0;
+        const base = peerRate(flagged, salesPeerPop, titles, pid);
+        const cands = [rows[0]!.txId, ...(rows[1] ? [rows[1]!.txId] : [])];
+        const cnTx = qualifiedCnByActor.get(pid)?.[0]?.cn.txId;
+        if (cnTx && !cands.includes(cnTx)) cands.push(cnTx);
+        else if (rows[2]) cands.push(rows[2]!.txId);
+        findings.push({
+          detectorId: "revenue_cutoff_cn",
+          patternId: "P8",
+          personId: pid,
+          txId: cands[0]!,
+          additionalTxIds: cands.slice(1, 3),
+          reason: `Sales staff (${titles.get(pid) ?? "sales"}) directly prepared ${rows.length} Sales invoice(s) totaling USD ${total.toFixed(2)} (${unshipped} without COGS shipment${cnCount ? `, ${cnCount} reversed by post-close CN` : ""})`,
+          settlingDocument: "contract_file + entry_change_history + correspondence + dispatch_record",
+          zipPaths: ["policy/POL-REV.html", "company/access-rights.csv"],
+          weight: round3(clamp(0.86 + 0.02 * Math.min(rows.length, 5))),
+          baseRate: round3(base),
+        });
+      }
       for (const [pid, rows] of earlyByActor) {
+        if (selfPrepByActor.has(pid)) continue;
         const base = peerRate(flagged, salesPeerPop, titles, pid);
         findings.push({
           detectorId: "revenue_cutoff_cn",
@@ -1182,7 +1273,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         });
       }
       for (const [pid, pairs] of qualifiedCnByActor) {
-        if (earlyByActor.has(pid)) continue;
+        if (selfPrepByActor.has(pid) || earlyByActor.has(pid)) continue;
         const ordered = [...pairs].sort((a, b) => b.amt - a.amt);
         const best = ordered[0]!;
         const cands = [best.sale.txId, best.cn.txId, ...(ordered[1] ? [ordered[1]!.sale.txId] : [])];
@@ -1694,13 +1785,14 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
   if (isEnabled("stock_count_outliers", switches)) {
     const isEligibleAdj = (e: EntryAgg) =>
       !reversedEntries.has(e.txId) && !/\b(reversal|void|correction)\b/i.test(e.rawMemo);
+    // Cover both stock-count write-offs (debit INVENTORY ADJ) and inventory write-ups / inflation (credit INVENTORY ADJ).
     const stockEntries = allEntries.filter(
-      (e) => isEligibleAdj(e) && e.lines.some((l) => isInventoryAdjAcct(l.account) && l.debit > 0),
+      (e) => isEligibleAdj(e) && e.lines.some((l) => isInventoryAdjAcct(l.account) && (l.debit > 0 || l.credit > 0)),
     );
     const disposalEntries = allEntries.filter(
       (e) =>
         isEligibleAdj(e) &&
-        !e.lines.some((l) => isInventoryAdjAcct(l.account) && l.debit > 0) &&
+        !e.lines.some((l) => isInventoryAdjAcct(l.account) && (l.debit > 0 || l.credit > 0)) &&
         e.lines.some((l) => isDisposalScrapAcct(l.account) && l.debit > 0),
     );
 
@@ -1710,13 +1802,18 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         "fewer than 3 stock-count adjustment or asset disposal entries in ledger",
       );
     } else {
-      const findings: DetectorFinding[] = [];
+      const findings: SchemeFinding[] = [];
+      const stockAmtOf = (e: EntryAgg) =>
+        e.lines.filter((l) => isInventoryAdjAcct(l.account)).reduce((s, l) => s + Math.max(l.debit, l.credit), 0) ||
+        e.totalDebit ||
+        e.totalCredit;
       const scanAdjFamily = (
         entries: EntryAgg[],
         label: string,
         patternId: PatternId,
         amtOf: (e: EntryAgg) => number,
         emitBothPairActors: boolean,
+        enableSiteScan: boolean,
       ) => {
         if (entries.length < 3) return;
         const amts = entries.map(amtOf);
@@ -1789,6 +1886,92 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
           emitCluster(pairEntries, actors, byPair.size);
         }
 
+        // Site-level stock-count outlier scan (e.g. SC-2025-Q*-SITE-05) when entries rotate across GL preparers:
+        // emits scheme-first findings on any extreme outlier site not already covered by a repeated pair cluster.
+        let siteOutliers = 0;
+        if (enableSiteScan) {
+          const bySite = new Map<string, EntryAgg[]>();
+          for (const e of entries) {
+            const m = `${e.rawMemo} ${e.memo}`.match(/\b((?:SITE|PLANT|WAREHOUSE|WH|DEPOT)-\d+)\b/i);
+            if (!m) continue;
+            pushMap(bySite, m[1]!.toUpperCase(), e);
+          }
+          if (bySite.size >= 4) {
+            const siteStats = [...bySite.entries()].map(([siteCode, rows]) => {
+              const ordered = [...rows].sort((a, b) => amtOf(b) - amtOf(a));
+              const maxAmt = amtOf(ordered[0]!);
+              const totalAmt = rows.reduce((s, e) => s + amtOf(e), 0);
+              return { siteCode, ordered, maxAmt, totalAmt };
+            });
+            const sortedMax = siteStats.map((s) => s.maxAmt).sort((a, b) => a - b);
+            const siteLower = sortedMax.slice(0, Math.max(2, Math.floor(sortedMax.length / 2)));
+            const siteBaseMed = median(siteLower);
+            const siteBaseScale = Math.max(1.4826 * mad(siteLower, siteBaseMed), siteBaseMed * 0.35, 1);
+            const stockRightsRe = /amend\s+stock\s+count|accept\s+goods|stock\s+count/i;
+            const rightsByTitle = new Map<string, string[]>();
+            for (const r of free.accessRights) pushMap(rightsByTitle, r.title, r.right);
+            const whoCould = [
+              ...new Set(free.accessRights.filter((r) => stockRightsRe.test(r.right)).map((r) => r.title)),
+            ];
+
+            const flaggedSites = siteStats
+              .filter(
+                (s) =>
+                  !flaggedClusterTx.has(s.ordered[0]!.txId) &&
+                  s.maxAmt >= Math.max(50_000, siteBaseMed * 4) &&
+                  (s.maxAmt - siteBaseMed) / siteBaseScale >= 3.0,
+              )
+              .sort((a, b) => b.totalAmt - a.totalAmt);
+
+            for (const s of flaggedSites) {
+              siteOutliers += 1;
+              for (const r of s.ordered) flaggedClusterTx.add(r.txId);
+              const topRows = s.ordered.slice(0, 3);
+              const actors = new Set<string>();
+              for (const r of topRows) {
+                if (r.preparerId) actors.add(r.preparerId);
+                if (r.approverId) actors.add(r.approverId);
+              }
+              const neighbours = [...actors].flatMap((pid) => {
+                const title = titles.get(pid) ?? "";
+                const right = (rightsByTitle.get(title) ?? []).find((x) => stockRightsRe.test(x));
+                return [
+                  right
+                    ? {
+                        person_id: pid,
+                        relation: "could have acted",
+                        why_not_to_blame: `${title} holds the right "${right}", but the journal does not identify who amended ${s.siteCode}'s count`,
+                      }
+                    : {
+                        person_id: pid,
+                        relation: "processor",
+                        why_not_to_blame: `${title}: keyed or approved the GL adjustment; stock count sheet names who amended ${s.siteCode}`,
+                      },
+                ];
+              });
+              const ratio = s.maxAmt / Math.max(siteBaseMed, 1);
+              findings.push({
+                detectorId: "stock_count_outliers",
+                patternId,
+                personId: "",
+                subject: {
+                  kind: "account",
+                  id: `stock:${s.siteCode.toLowerCase()}`,
+                  label: `Stock count ${s.siteCode}`,
+                },
+                neighbours,
+                txId: topRows[0]!.txId,
+                additionalTxIds: topRows.slice(1).map((r) => r.txId),
+                reason: `${s.siteCode} stock-count variance totals USD ${s.totalAmt.toFixed(2)} (peak USD ${s.maxAmt.toFixed(2)}, ${ratio.toFixed(1)}x lower-half site baseline USD ${siteBaseMed.toFixed(2)}). Who amended the count is not in the ledger${whoCould.length ? ` (roles that could: ${whoCould.join(", ")})` : ""}; the stock count sheet names them`,
+                settlingDocument: "stock_count_sheet + approval_record + entry_change_history + entry_correspondence",
+                zipPaths: ["policy/POL-PROC.html"],
+                weight: round3(clamp(0.8 + Math.min(0.16, ratio / 100))),
+                baseRate: round3(flaggedSites.length / Math.max(bySite.size, 1)),
+              });
+            }
+          }
+        }
+
         // For asset/scrap disposals, also check per-preparer clusters in case a solo actor forged multiple approvers' IDs.
         if (!emitBothPairActors && repeatedClusters === 0) {
           const byPrep = new Map<string, EntryAgg[]>();
@@ -1802,8 +1985,8 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
           }
         }
 
-        // Isolated 1-off extreme write-offs only when no repeated cluster dominates (avoids approved 1-off decoys).
-        if (repeatedClusters === 0) {
+        // Isolated 1-off extreme write-offs only when no repeated or site cluster dominates (avoids approved 1-off decoys).
+        if (repeatedClusters === 0 && siteOutliers === 0) {
           for (const e of entries) {
             if (flaggedClusterTx.has(e.txId)) continue;
             const amt = amtOf(e);
@@ -1825,7 +2008,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         }
       };
 
-      scanAdjFamily(stockEntries, "stock-count write-offs", "P10", (e) => e.totalDebit, true);
+      scanAdjFamily(stockEntries, "stock-count write-offs", "P10", stockAmtOf, true, true);
       scanAdjFamily(
         disposalEntries,
         "asset/scrap disposal write-offs",
@@ -1833,6 +2016,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         (e) =>
           e.lines.filter((l) => isDisposalScrapAcct(l.account) && l.debit > 0).reduce((s, l) => s + l.debit, 0) ||
           e.totalDebit,
+        false,
         false,
       );
 
@@ -2017,10 +2201,48 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       const byEmp = new Map<string, EntryAgg[]>();
       for (const p of pay) pushMap(byEmp, p.emp, p.e);
       const avg = new Map([...byEmp].map(([emp, es]) => [emp, es.reduce((s, e) => s + e.totalDebit, 0) / es.length]));
+      const baseMedByEmp = new Map([...byEmp].map(([emp, es]) => [emp, median(es.map((e) => e.totalDebit))]));
+      const maxPayByEmp = new Map(
+        [...byEmp].map(([emp, es]) => {
+          let mx = 0;
+          for (const e of es) if (e.totalDebit > mx) mx = e.totalDebit;
+          return [emp, mx] as const;
+        }),
+      );
       const titleOf = (emp: string) => titles.get(empToPerson.get(emp)!) ?? "";
       const titleMedian = new Map<string, number>();
-      for (const t of new Set([...byEmp.keys()].map(titleOf)))
+      const titleBaseMedian = new Map<string, number>();
+      for (const t of new Set([...byEmp.keys()].map(titleOf))) {
         titleMedian.set(t, median([...avg].filter(([emp]) => titleOf(emp) === t).map(([, v]) => v)));
+        titleBaseMedian.set(t, median([...baseMedByEmp].filter(([emp]) => titleOf(emp) === t).map(([, v]) => v)));
+      }
+      // Attributed fiscal-year net sales per employee (for normalizing legitimate sales commissions vs bogus bonuses).
+      const salesByEmp = new Map<string, number>();
+      for (const e of allEntries) {
+        if (!/^sales/i.test(e.source) || e.date > fyEnd) continue;
+        const sr = extractEmpNo(e.memo) ?? extractEmpNo(e.rawMemo);
+        if (!sr || !empToPerson.has(sr)) continue;
+        let netRev = 0;
+        for (const l of e.lines) {
+          if (isRevenueAcct(l.account)) netRev += l.credit - l.debit;
+        }
+        if (netRev !== 0) salesByEmp.set(sr, (salesByEmp.get(sr) ?? 0) + netRev);
+      }
+      const commRatesByTitle = new Map<string, number[]>();
+      for (const [emp, es] of byEmp) {
+        if (es.length < 6) continue;
+        const sales = salesByEmp.get(emp) ?? 0;
+        const baseM = baseMedByEmp.get(emp) ?? 0;
+        const maxM = maxPayByEmp.get(emp) ?? 0;
+        const bonusEst = maxM - baseM;
+        if (sales > 0 && bonusEst > baseM) {
+          pushMap(commRatesByTitle, titleOf(emp), bonusEst / sales);
+        }
+      }
+      const titleCommRateMedian = new Map<string, number>();
+      for (const [t, rates] of commRatesByTitle) {
+        if (rates.length >= 3) titleCommRateMedian.set(t, median(rates));
+      }
       const active = new Set(allEntries.flatMap((e) => [e.preparerId, e.approverId]).filter(Boolean));
       const claimants = new Set(
         allEntries.filter((e) => e.source === "Expense Claims").map((e) => e.memo.match(/employee\s+(\d+)/i)?.[1]),
@@ -2028,17 +2250,28 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       const findings: DetectorFinding[] = [];
       for (const [emp, es] of byEmp) {
         const pid = empToPerson.get(emp)!;
-        const ratio = avg.get(emp)! / Math.max(titleMedian.get(titleOf(emp)) ?? 0, 1);
+        const t = titleOf(emp);
+        const ratio = avg.get(emp)! / Math.max(titleMedian.get(t) ?? 0, 1);
         const sorted = [...es].sort((a, b) => a.date.localeCompare(b.date));
         const lateHire = sorted[0]!.date.slice(0, 7) > firstPeriod;
         const noFootprint = !active.has(pid) && !claimants.has(emp);
         if (!(ratio >= 1.5 || (lateHire && noFootprint && ratio >= 1.2))) continue;
+        // Suppress legitimate high-selling reps whose annual commission matches their attributed sales at peer rates.
+        const sales = salesByEmp.get(emp) ?? 0;
+        const medComm = titleCommRateMedian.get(t) ?? 0;
+        const baseM = baseMedByEmp.get(emp) ?? 0;
+        const maxM = maxPayByEmp.get(emp) ?? 0;
+        const baseRatio = baseM / Math.max(titleBaseMedian.get(t) ?? 1, 1);
+        if (!lateHire && es.length >= 6 && sales > 0 && medComm > 0 && baseRatio < 1.4 && maxM > baseM) {
+          const commRate = (maxM - baseM) / sales;
+          if (commRate <= medComm * 1.8 && commRate <= 0.05) continue;
+        }
         findings.push({
           detectorId: "payroll_peer_outlier",
           patternId: "P5",
           personId: pid,
           txId: sorted[0]!.txId,
-          reason: `Pay ${ratio.toFixed(2)}x the ${titleOf(emp) || "title"} median${lateHire ? ", mid-year hire" : ""}${noFootprint ? ", no other footprint" : ""}`,
+          reason: `Pay ${ratio.toFixed(2)}x the ${t || "title"} median${lateHire ? ", mid-year hire" : ""}${noFootprint ? ", no other footprint" : ""}`,
           settlingDocument: "personnel file (hire record, bank details) + HR action",
           zipPaths: [],
           weight: round3(clamp(0.3 + (ratio - 1) / 3 + (lateHire && noFootprint ? 0.2 : 0))),
@@ -2444,6 +2677,18 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         return best;
       };
 
+      let minDayNum = Infinity;
+      let maxDayNum = -Infinity;
+      for (const r of receipts) {
+        if (r.dayNum < minDayNum) minDayNum = r.dayNum;
+        if (r.dayNum > maxDayNum) maxDayNum = r.dayNum;
+      }
+      for (const o of outflows) {
+        if (o.dayNum < minDayNum) minDayNum = o.dayNum;
+        if (o.dayNum > maxDayNum) maxDayNum = o.dayNum;
+      }
+      const spanDays = Math.max(30, Number.isFinite(maxDayNum - minDayNum) ? maxDayNum - minDayNum + 1 : 365);
+
       const flaggedPairs: Array<{ cust: string; conduit: string; matches: CycleMatch[]; sale: SaleRec | null }> = [];
       for (const [pk, cands] of pairCands) {
         const sorted = [...cands].sort((a, b) => a.rel - b.rel || a.gap - b.gap || b.r.amt - a.r.amt);
@@ -2456,7 +2701,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
           usedO.add(m.o.txId);
           matched.push(m);
         }
-        if (matched.length < 2) continue;
+        if (matched.length < 3) continue;
         const [cust, conduit] = pk.split("|") as [string, string];
         if (!(salesByCust.get(cust)?.length ?? 0)) continue;
 
@@ -2469,22 +2714,31 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         const exactMatches = matched.filter((m) => m.diff <= 0.01);
         const nonRoundExact = exactMatches.filter((m) => Math.abs(m.r.amt - Math.round(m.r.amt)) >= 0.005).length;
 
+        // Poisson collision expectation prevents high-volume counterparties from triggering via birthday-paradox ±3% hits.
+        const windowPairs = (nV * nC * (MAX_GAP_DAYS + 1)) / spanDays;
+        const expectedNear = windowPairs * 0.04;
+        const expectedExact = windowPairs * 0.0001;
+
+        const exactShareC = exactMatches.length / nC;
+        const exactShareV = exactMatches.length / nV;
+        const exactMinShare = Math.min(exactShareC, exactShareV);
+        const exactMaxShare = Math.max(exactShareC, exactShareV);
         const passesExact =
-          exactMatches.length >= 2 &&
-          minShare >= 0.02 &&
-          (maxShare >= 0.25 || nonRoundExact >= 2 || (exactMatches.length >= 3 && minShare >= 0.05));
+          exactMatches.length >= Math.max(3, expectedExact * 10) &&
+          exactMinShare >= 0.02 &&
+          (exactMaxShare >= 0.25 || nonRoundExact >= 3 || exactMinShare >= 0.05);
         const passesNear =
-          matched.length >= 2 &&
+          expectedNear <= 2.5 &&
+          matched.length >= Math.max(3, expectedNear * 5) &&
           (minShare >= 0.25 ||
             (maxShare >= 0.6 && minShare >= 0.1) ||
             (matched.length >= 3 && maxShare >= 0.5 && minShare >= 0.15));
         if (!passesExact && !passesNear) continue;
-        // Two matching amounts in a large ledger happen by chance: a round trip needs a third cycle.
-        if (matched.length < 3) continue;
 
-        const bestCycle = matched[0]!;
+        const reportMatches = passesExact ? exactMatches : matched;
+        const bestCycle = reportMatches[0]!;
         const sale = findMatchingSale(bestCycle.r);
-        flaggedPairs.push({ cust, conduit, matches: matched, sale });
+        flaggedPairs.push({ cust, conduit, matches: reportMatches, sale });
       }
 
       const base = flaggedPairs.length / Math.max(custReceiptCount.size, 1);

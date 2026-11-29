@@ -197,7 +197,10 @@ export const AccusationDraft = z.object({
   employee_id: z.string(),
   person_id: z.string(),
   transaction_ids: z.array(z.string()).min(1).max(100),
-  document_ids: z.array(z.string()).min(1).max(20),
+  /** Empty only while a prepared case still waits for its documents (`needs`); sending requires 1–20. */
+  document_ids: z.array(z.string()).max(20),
+  /** Prepared cases: the request(s) that must come back before the proof check can say proven. */
+  needs: z.array(z.object({ tx_id: z.string(), reason: z.string() })).default([]),
   zip_paths: z.array(z.string()).default([]),
   evidence_ids: z.array(z.string()).default([]),
   neighbours_cleared: z.array(NeighbourCleared).default([]),
@@ -676,3 +679,39 @@ export const SCHEMAS = {
   accusation: AccusationDraft,
   llm_call: LlmCall,
 } as const;
+
+/** GET/POST /api/wb/drafts/:draft_id/accuse: every gate a send needs, and the exact JSON /accuse would receive. */
+export const AccuseGateId = z.enum([
+  "production",
+  "challenge",
+  "switch",
+  "token",
+  "proven",
+  "stepup",
+  "documents",
+  "payload",
+  "staff",
+]);
+export const AccuseStatus = z.object({
+  draft_id: z.string(),
+  can_send: z.boolean(),
+  /** True on a laptop (AUDIT_CLUE_ENV=local): the payload is a preview, nothing is ever sent from here. */
+  preview_only: z.boolean(),
+  gates: z.array(z.object({ id: AccuseGateId, ok: z.boolean(), detail: z.string() })),
+  payload: z.object({
+    name: z.string(),
+    employee_id: z.string(),
+    transaction_ids: z.array(z.string()),
+    document_ids: z.array(z.string()),
+    reasoning: z.string(),
+  }),
+  needs: z.array(z.object({ tx_id: z.string(), reason: z.string() })),
+});
+export type AccuseStatus = z.infer<typeof AccuseStatus>;
+export const AccuseResult = z.object({
+  draft_id: z.string(),
+  http_status: z.number(),
+  accusation_id: z.string().nullable(),
+  sent: z.boolean(),
+});
+export type AccuseResult = z.infer<typeof AccuseResult>;

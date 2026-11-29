@@ -94,13 +94,14 @@ export function SourceChip({ source, className = "" }: { source: WbSourceRef | n
         launchFlight(e.currentTarget, { instant: docked });
         open(source.source_id);
       }}
-      className={`inline-flex shrink-0 select-none items-center gap-1 rounded-md border px-2 py-0.5 text-[12px] transition-colors ${showing ? "border-ink bg-ink text-white" : "border-line-2 bg-panel text-ink-2 hover:border-ink-2"} ${className}`}
-      title={showing ? "Showing beside" : "Open the source"}
+      className={`inline-flex max-w-full shrink-0 select-none items-center gap-1 rounded-md border px-2 py-0.5 text-[12px] transition-colors ${showing ? "border-ink bg-ink text-white" : "border-line-2 bg-panel text-ink-2 hover:border-ink-2"} ${className}`}
+      title={showing ? `Showing beside: ${source.label}` : `Open the source: ${source.label}`}
     >
-      <svg viewBox="0 0 12 12" className={`h-3 w-3 ${showing ? "text-white/70" : "text-muted"}`} aria-hidden>
+      <svg viewBox="0 0 12 12" className={`h-3 w-3 shrink-0 ${showing ? "text-white/70" : "text-muted"}`} aria-hidden>
         <path d="M2 2.5h8M2 6h8M2 9.5h5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
       </svg>
-      {source.label}
+      {/* A long document name ends in "…" at the screen's edge; the full name is in the tooltip. */}
+      <span className="min-w-0 truncate">{source.label}</span>
     </button>
   );
 }

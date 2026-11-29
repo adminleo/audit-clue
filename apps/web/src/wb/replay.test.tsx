@@ -48,6 +48,14 @@ const BASE_CASE: WbCaseFile = {
 };
 
 const TESTS: WbTest[] = [];
+const SIGN = {
+  test_id: "split",
+  title: "Purchases split under the approval limit",
+  unexplained: 3,
+  status: "open",
+  people: [{ person_id: "p-00010", name: "Mina Lind", role: "actor" }],
+  source: { source_id: "test:split", label: "ledger" },
+} as unknown as WbTest;
 
 function requestsWith(status: "suggested" | "sent" | "skipped"): WbRequests {
   return {
@@ -71,6 +79,7 @@ function requestsWith(status: "suggested" | "sent" | "skipped"): WbRequests {
         status,
         decided: null,
         source: { source_id: "tx:GJ-2025-0000401", label: "ledger" },
+        test_id: "split",
       },
     ],
     sent:
@@ -94,16 +103,19 @@ function requestsWith(status: "suggested" | "sent" | "skipped"): WbRequests {
   };
 }
 
-test("audit trail points an open document request to the Requests page, then updates after it is sent or skipped", () => {
-  // 1. Open suggestion -> amber step that points to the Requests page (no request from the trail)
+test("an open document request sits on the step it settles, then the trail updates after it is sent or skipped", () => {
+  // 1. Open suggestion -> on the warning sign it asks about; without that sign shown, on "Did they do it?"
   const openPlan = requestsWith("suggested");
   expect(caseRequestState("c-p-00010", openPlan).openSuggestion?.suggestion_id).toBe("s-split-p-00010");
+  const onSign = buildAuditTrailSteps({ file: BASE_CASE, tests: [SIGN], requests: openPlan });
+  const signs = onSign.steps.find((s) => s.kind === "signs");
+  expect(signs?.items?.[0]?.requests?.map((r) => r.suggestion_id)).toEqual(["s-split-p-00010"]);
+  expect(onSign.steps.find((s) => s.kind === "did")?.requests).toEqual([]);
   const before = buildAuditTrailSteps({ file: BASE_CASE, tests: TESTS, requests: openPlan });
-  const reqIdx = before.steps.findIndex((s) => s.kind === "document_request");
-  expect(reqIdx).toBeGreaterThan(-1);
-  expect(before.steps[reqIdx]?.title).toBe("Document request suggested");
-  expect(before.steps[reqIdx]?.contrast).toContain("Requests page");
-  expect(before.lanes[reqIdx]).toBe("open");
+  expect(before.steps.find((s) => s.kind === "did")?.requests?.map((r) => r.suggestion_id)).toEqual([
+    "s-split-p-00010",
+  ]);
+  expect(before.steps.some((s) => s.kind === "document_request")).toBe(false);
 
   // 2. Auditor clicked Yes -> documents returned and case file updated with proof -> trail updates dynamically!
   const updatedCase: WbCaseFile = {

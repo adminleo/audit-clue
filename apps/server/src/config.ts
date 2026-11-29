@@ -22,6 +22,8 @@ export type Config = {
   baseUrl: string;
   token: string | null;
   dryRun: boolean;
+  /** AUDIT_CLUE_ACCUSE=on: this process may send accusations (production only, see pbc/accuse.ts). Default off. */
+  accuse: boolean;
   budget: number;
   dataDir: string;
   cacheDir: string;
@@ -61,6 +63,7 @@ export function loadConfig(
     baseUrl: (env.AUDIT_CLUE_BASE_URL ?? "https://audit-clue.exe.xyz").replace(/\/+$/, ""),
     token: env.AUDIT_CLUE_TOKEN || null,
     dryRun: env.AUDIT_CLUE_DRY_RUN !== "0",
+    accuse: env.AUDIT_CLUE_ACCUSE === "on",
     // Env names cannot hold a dash: local-acme reads AUDIT_CLUE_BUDGET_LOCAL_ACME. Local files cost nothing real.
     budget: Number(
       env[`AUDIT_CLUE_BUDGET_${ds.toUpperCase().replaceAll("-", "_")}`] ?? (ds.startsWith("local-") ? 1000 : 0),
