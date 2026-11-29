@@ -31,8 +31,11 @@ COPY packages/contracts packages/contracts
 COPY contracts contracts
 COPY apps/server apps/server
 COPY --from=build /app/apps/web/dist apps/web/dist
-# data/, cache/, state/ and logs/ are written at runtime; mount them as volumes (deploy/compose.yaml).
-RUN mkdir -p data cache state logs && chown -R bun:bun data cache state logs
+# unzip unpacks the company records zip on first ingest; without it the records (staff, suppliers,
+# policies) would be missing. data/, cache/, state/ and logs/ are written at runtime; mount them as
+# volumes (deploy/compose.yaml).
+RUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/* \
+  && mkdir -p data cache state logs && chown -R bun:bun data cache state logs
 USER bun
 EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
