@@ -105,7 +105,20 @@ test("actions are checked: a dismissal needs a reason and fraud is a valid concl
 });
 
 test("sending a suggested request in dry run logs it and spends nothing; sending can't be undone", async () => {
-  const sent = await wb.send("s-pay_spike", AUDITOR);
+  const plan = await wb.requests();
+  const suggestion = plan.suggestions.find((s) => s.suggestion_id === "s-pay_spike")!;
+  const approval = {
+    confirm: true as const,
+    dataset: plan.dataset!,
+    tx_ids: suggestion.tx_ids,
+    max_units: 0,
+    dry_run: true,
+  };
+  const stale = await wb
+    .send(suggestion.suggestion_id, AUDITOR, { ...approval, tx_ids: ["GJ-2025-0999999"] })
+    .catch((err: Error) => err.message);
+  expect(stale).toContain("Review the entries");
+  const sent = await wb.send(suggestion.suggestion_id, AUDITOR, approval);
   expect(sent).toMatchObject({ mode: "dry_run", units: 0 });
   const decision = wb.decisions.all().find((d) => d.action === "send")!;
   expect(() => wb.undo(decision.decision_id, AUDITOR, null)).toThrow("cannot be undone");

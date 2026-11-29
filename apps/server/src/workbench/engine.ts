@@ -19,6 +19,7 @@ import {
   type WbRulebook,
   type WbSearchHit,
   type WbSent,
+  type WbSendBody,
   type WbSourceView,
   type WbTest,
   type WbStep,
@@ -739,11 +740,14 @@ export class Workbench {
 
   // ---- requests -------------------------------------------------------------------------------
 
-  private sentList(): WbSent[] {
+  private sentList(includeCacheHits = false): WbSent[] {
+    const filenames = new Map(
+      this.pbc.cachedResponses().flatMap((r) => (r.documents ?? []).map((d) => [d.document_id, d.filename] as const)),
+    );
     return this.pbc
       .log()
       .map((e, i) => ({ e, i }))
-      .filter(({ e }) => e.mode !== "cache_hit")
+      .filter(({ e }) => includeCacheHits || e.mode !== "cache_hit")
       .map(({ e, i }) => ({
         request_key: String(i),
         ts: e.ts,
@@ -751,13 +755,7 @@ export class Workbench {
         reason: e.reason,
         mode: e.mode,
         units: e.units_charged,
-        documents: e.document_ids.map((id) => {
-          const doc = this.pbc
-            .cachedResponses()
-            .flatMap((r) => r.documents ?? [])
-            .find((d) => d.document_id === id);
-          return { document_id: id, filename: doc?.filename ?? id };
-        }),
+        documents: e.document_ids.map((id) => ({ document_id: id, filename: filenames.get(id) ?? id })),
         error: e.error,
       }))
       .reverse();
@@ -788,6 +786,7 @@ export class Workbench {
         };
       });
     return {
+      dataset: this.cfg.dataset,
       used: this.pbc.unitsUsed(),
       budget: this.cfg.budget,
       dry_run: this.cfg.dryRun,
@@ -796,11 +795,13 @@ export class Workbench {
     };
   }
 
-  async send(suggestionId: string, actor: Actor): Promise<WbSent> {
-    const a = await this.analysis();
-    const s = this.suggestions(a).find((x) => x.suggestion_id === suggestionId);
+  async send(suggestionId: string, actor: Actor, approval: WbSendBody): Promise<WbSent> {
+    const current = (await this.requests()).suggestions.find((x) => x.suggestion_id === suggestionId);
+    if (current?.status !== "suggested")
+      throw new WbError(409, "This suggestion is no longer open. Review the current requests.");
+    const s = this.suggestions(await this.analysis()).find((x) => x.suggestion_id === suggestionId);
     if (!s) throw new WbError(404, `no suggestion ${suggestionId}`);
-    const entry = await this.pbc.request(s.tx_ids, s.purpose, s.lead_id ?? s.settles[0] ?? null);
+    const entry = await this.pbc.request(s.tx_ids, s.purpose, s.lead_id ?? s.settles[0] ?? null, approval);
     this.decisions.add(
       { target: { kind: "suggestion", id: suggestionId }, action: "send", reason: s.purpose, value: entry.mode },
       actor,
@@ -813,11 +814,17 @@ export class Workbench {
       // The documents may name who acted on a scheme (leads.json) or prove a case: weigh the cases again.
       this.analysisP = null;
     }
-    return this.sentList()[0]!;
+    return this.sentList(true).find(
+      (r) =>
+        r.ts === entry.ts &&
+        r.mode === entry.mode &&
+        r.tx_ids.length === entry.tx_ids.length &&
+        r.tx_ids.every((id, i) => id === entry.tx_ids[i]),
+    )!;
   }
 
   async returned(key: string): Promise<WbReturned> {
-    const request = this.sentList().find((r) => r.request_key === key);
+    const request = this.sentList(true).find((r) => r.request_key === key);
     if (!request) throw new WbError(404, `no request ${key}`);
     const docs = this.pbc
       .cachedResponses()

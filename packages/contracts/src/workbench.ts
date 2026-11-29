@@ -457,6 +457,7 @@ export const WbSent = z.object({
 });
 
 export const WbRequests = z.object({
+  dataset: z.string().optional(),
   used: z.int(),
   budget: z.int(),
   dry_run: z.boolean(),
@@ -464,7 +465,15 @@ export const WbRequests = z.object({
   sent: z.array(WbSent),
 });
 
-export const WbSendBody = z.object({ confirm: z.literal(true) });
+/** Scope displayed to the auditor before approving a document request. */
+export const WbSendBody = z.object({
+  confirm: z.literal(true),
+  dataset: z.string().min(1),
+  tx_ids: z.array(z.string().min(1)).min(1),
+  dry_run: z.boolean(),
+  max_units: z.int().nonnegative(),
+});
+export type WbSendBody = z.infer<typeof WbSendBody>;
 
 export const WbReturned = z.object({
   request: WbSent,

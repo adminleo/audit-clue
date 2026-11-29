@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../config.ts";
 import { PbcClient } from "./client.ts";
+import { PbcRequestBody, WbSendBody } from "@audit-clue/contracts";
 
 function make({ dryRun = false, budget = 3, teamUnits = 0 as number | null } = {}) {
   const root = mkdtempSync(join(tmpdir(), "pbc-"));
@@ -56,6 +57,28 @@ test("concurrent requests for the same ID spend one unit", async () => {
     client.request(["GJ-2025-0000007"], "parallel request b"),
   ]);
   expect(modes.map((m) => m.mode)).toEqual(["live", "cache_hit"]);
+  expect(calls).toHaveLength(1);
+});
+
+test("both send routes require explicit approval and enforce the reviewed dataset, mode, entries and cost", async () => {
+  const tx_ids = ["GJ-2025-0000001"];
+  const approval = { confirm: true as const, dataset: "practice", dry_run: false, tx_ids, max_units: 1 };
+  const reason = "Identify who approved the payment";
+  expect(PbcRequestBody.safeParse({ tx_ids, reason }).success).toBe(false);
+  expect(WbSendBody.safeParse({ confirm: true }).success).toBe(false);
+  const { client, calls } = make();
+  for (const change of [{ dataset: "final" }, { dry_run: true }, { tx_ids: ["GJ-2025-0000002"] }, { max_units: 0 }]) {
+    const rejected = await client
+      .request(tx_ids, reason, null, { ...approval, ...change })
+      .catch((err: Error) => err.message);
+    expect(rejected).toContain("Review the entries");
+  }
+  expect(calls).toHaveLength(0);
+  const attempts = await Promise.all([
+    client.request(tx_ids, reason, null, approval),
+    client.request(tx_ids, reason, null, approval),
+  ]);
+  expect(attempts.map((entry) => entry.mode)).toEqual(["live", "cache_hit"]);
   expect(calls).toHaveLength(1);
 });
 
