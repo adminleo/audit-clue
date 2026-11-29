@@ -15,7 +15,7 @@ import {
   normName,
 } from "./build.ts";
 import { readBundle, readReceived } from "./index.ts";
-import { readFacts } from "./facts.ts";
+import { money, readFacts } from "./facts.ts";
 import { parseFile } from "./parse/index.ts";
 import { verifyQuote } from "./quote.ts";
 import type { DocRef } from "./types.ts";
@@ -1315,4 +1315,163 @@ test("invariant 4b post-termination bank redirect links change_history perpetrat
   expect(
     evidence.find((e) => e.document_id === "D-PS-VIC" && e.field === "payee_setup.first_payment")?.stance,
   ).not.toBe("supports");
+});
+
+test("Round 5 evidence: co-resident spouse with different surname (commercial lockbox) links employee while disclosed spouse vendor stays strictly clear; side-letter & multi-currency parsing", async () => {
+  // Multi-currency money() helper (EUR/GBP/CHF/symbols + European comma decimal).
+  expect(money("USD 2,524.28")).toBe("2524.28");
+  expect(money("EUR 2.524,28")).toBe("2524.28");
+  expect(money("€ 450,00")).toBe("450.00");
+  expect(money("£495.50")).toBe("495.50");
+  expect(money("CHF 1'234.50")).toBe("1234.50");
+
+  // 1. Undisclosed co-resident spouse with different surname owning supplier at a commercial lockbox address.
+  const undisclosed = await runSyntheticBundle(
+    [
+      {
+        id: "D-PF-SPOUSE",
+        filename: "personnel_file-p-00990.html",
+        tx_ids: ["GJ-2025-0009901"],
+        content: `<!doctype html><html><head><title>Personnel file 990001</title></head><body>
+          <table><tr><th>Employee</th><td>Marcus D. Thorne</td></tr>
+          <tr><th>Person ID</th><td>p-00990</td></tr>
+          <tr><th>Home address</th><td>14 Cedar Lane; Brookhaven</td></tr></table>
+          <h3>Emergency contacts and household</h3>
+          <table><thead><tr><th>Name</th><th>Relationship</th><th>Address</th></tr></thead>
+          <tbody><tr><td>Elena R. Vance</td><td>Spouse</td><td>14 Cedar Lane; Brookhaven</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-REG-SPOUSE",
+        filename: "registry_extract-supplier-00990.html",
+        tx_ids: ["GJ-2025-0009901"],
+        content: `<!doctype html><html><head><title>Registry extract</title></head><body>
+          <table><tr><th>Entity</th><td>Vance Precision Supply LLC</td></tr>
+          <tr><th>Supplier ID</th><td>supplier-00990</td></tr>
+          <tr><th>Registered address</th><td>PO Box 8840 Commercial Lockbox; Metro Park</td></tr></table>
+          <h3>Members</h3>
+          <table><thead><tr><th>Name</th><th>Holding</th></tr></thead>
+          <tbody><tr><td>Elena R. Vance</td><td>100%</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-DISC-NONE",
+        filename: "disclosures-p-00990.html",
+        tx_ids: ["GJ-2025-0009901"],
+        content: `<!doctype html><html><head><title>Outside interest disclosures</title></head><body>
+          <table><tr><th>Person ID</th><td>p-00990</td></tr></table>
+          <table><thead><tr><th>Employee</th><th>Supplier</th><th>Nature</th></tr></thead>
+          <tbody><tr><td>None recorded</td><td>-</td><td>-</td></tr></tbody></table></body></html>`,
+      },
+    ],
+    {
+      persons: [{ person_id: "p-00990", name: "Marcus D. Thorne" }],
+      suppliers: [{ supplier_id: "supplier-00990", name: "Vance Precision Supply LLC" }],
+    },
+  );
+  expect(
+    undisclosed.evidence.find((e) => e.document_id === "D-REG-SPOUSE" && e.field === "registry.owner"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00990" });
+  expect(
+    undisclosed.evidence.find((e) => e.document_id === "D-PF-SPOUSE" && e.field === "personnel.household_member"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00990" });
+  expect(
+    undisclosed.evidence.find((e) => e.document_id === "D-DISC-NONE" && e.field === "disclosure.none"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00990" });
+
+  // 2. Counter-decoy (decoy_disclosed_spouse_vendor): disclosed spouse vendor across registry + supplier + account_holder stays 0 supports!
+  const disclosed = await runSyntheticBundle(
+    [
+      {
+        id: "D-PF-DEC",
+        filename: "personnel_file-p-00991.html",
+        tx_ids: ["GJ-2025-0009911"],
+        content: `<!doctype html><html><head><title>Personnel file 991001</title></head><body>
+          <table><tr><th>Employee</th><td>Claire B. Hollis</td></tr>
+          <tr><th>Person ID</th><td>p-00991</td></tr>
+          <tr><th>Home address</th><td>88 Birch Way; Oakridge</td></tr></table>
+          <h3>Emergency contacts and household</h3>
+          <table><thead><tr><th>Name</th><th>Relationship</th><th>Address</th></tr></thead>
+          <tbody><tr><td>Devon K. Alvarez</td><td>Spouse</td><td>88 Birch Way; Oakridge</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-SUP-DEC",
+        filename: "supplier_master-supplier-00991.html",
+        tx_ids: ["GJ-2025-0009911"],
+        content: `<!doctype html><html><head><title>Supplier master</title></head><body>
+          <table><tr><th>Supplier</th><td>Alvarez Calibration Co</td></tr>
+          <tr><th>Supplier ID</th><td>supplier-00991</td></tr>
+          <tr><th>Remittance account</th><td>ACCT-991000222333</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-REG-DEC",
+        filename: "registry_extract-supplier-00991.html",
+        tx_ids: ["GJ-2025-0009911"],
+        content: `<!doctype html><html><head><title>Registry extract</title></head><body>
+          <table><tr><th>Entity</th><td>Alvarez Calibration Co</td></tr>
+          <tr><th>Supplier ID</th><td>supplier-00991</td></tr></table>
+          <h3>Members</h3>
+          <table><thead><tr><th>Name</th><th>Holding</th></tr></thead>
+          <tbody><tr><td>Devon K. Alvarez</td><td>100%</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-AH-DEC",
+        filename: "account_holder-ACCT-991000222333.html",
+        tx_ids: ["GJ-2025-0009911"],
+        content: `<!doctype html><html><head><title>Account holder ACCT-991000222333</title></head><body>
+          <table><tr><th>Account holder</th><td>Devon K. Alvarez</td></tr>
+          <tr><th>Holder address</th><td>88 Birch Way; Oakridge</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-DISC-DEC",
+        filename: "disclosures-p-00991.html",
+        tx_ids: ["GJ-2025-0009911"],
+        content: `<!doctype html><html><head><title>Outside interest disclosures</title></head><body>
+          <table><thead><tr><th>Employee</th><th>Supplier</th><th>Supplier ID</th><th>Nature</th></tr></thead>
+          <tbody><tr><td>Claire B. Hollis (p-00991)</td><td>Alvarez Calibration Co</td><td>supplier-00991</td><td>Spouse owned</td></tr></tbody></table></body></html>`,
+      },
+    ],
+    {
+      persons: [{ person_id: "p-00991", name: "Claire B. Hollis" }],
+      suppliers: [{ supplier_id: "supplier-00991", name: "Alvarez Calibration Co" }],
+    },
+  );
+  expect(disclosed.evidence.filter((e) => e.person_id === "p-00991" && e.stance === "supports")).toEqual([]);
+  expect(disclosed.evidence.find((e) => e.field === "disclosure.interest")?.stance).toBe("refutes");
+
+  // 3. P8 off-contract side-letter email supports concealment while routine warranty defect email stays neutral.
+  const mail = await runSyntheticBundle(
+    [
+      {
+        id: "D-MAIL-SL",
+        filename: "correspondence-sl.html",
+        tx_ids: ["GJ-2025-0009921"],
+        content: `<!doctype html><html><head><title>Correspondence</title></head><body>
+          <div class="msg"><table>
+            <tr><th>From</th><td>Victor R. Lane (p-00992)</td></tr>
+            <tr><th>To</th><td>Buyer Contact</td></tr>
+            <tr><th>Sent</th><td>2025-12-27 17:00</td></tr>
+            <tr><th>Subject</th><td>Year-end order side letter</td></tr>
+          </table><div class="body"><p>Per our side letter, please accept the invoice before December 31 and we will issue a credit note in January.</p></div></div>
+          <div class="msg"><table>
+            <tr><th>From</th><td>Hannah G. Park (p-00993)</td></tr>
+            <tr><th>To</th><td>Customer Support</td></tr>
+            <tr><th>Sent</th><td>2026-01-05 10:00</td></tr>
+            <tr><th>Subject</th><td>Warranty RMA</td></tr>
+          </table><div class="body"><p>Unit failed inspection under warranty from the June shipment; issuing replacement credit.</p></div></div>
+        </body></html>`,
+      },
+    ],
+    {
+      persons: [
+        { person_id: "p-00992", name: "Victor R. Lane" },
+        { person_id: "p-00993", name: "Hannah G. Park" },
+      ],
+      suppliers: [],
+    },
+  );
+  expect(mail.evidence.find((e) => e.person_id === "p-00992" && e.field === "correspondence.message")?.stance).toBe(
+    "supports",
+  );
+  expect(mail.evidence.find((e) => e.person_id === "p-00993" && e.field === "correspondence.message")?.stance).toBe(
+    "neutral",
+  );
 });

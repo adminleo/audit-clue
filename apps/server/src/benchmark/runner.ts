@@ -32,7 +32,7 @@ const PERSON_ID_RE = /\((p-\d+)\)/;
 /** Reads the company's POL-EXP second-approval threshold dynamically from free policy HTML. */
 export function parsePolicyExpenseLimit(policies: Record<string, string>, fallback = 500): number {
   const html = policies["policy/POL-EXP.html"] ?? "";
-  const m = html.match(/Second approval[\s\S]{0,120}?(?:USD|EUR|GBP|[$€£])\s*([\d,]+(?:\.\d+)?)/i);
+  const m = html.match(/Second approval[\s\S]{0,120}?(?:USD|EUR|GBP|CHF|CAD|AUD|[$€£])\s*([\d,]+(?:\.\d+)?)/i);
   if (!m) return fallback;
   const parsed = Number(m[1]!.replaceAll(",", ""));
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;

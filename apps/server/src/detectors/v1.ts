@@ -135,22 +135,47 @@ function isAlteredInvoiceRef(a: string, b: string): boolean {
   return da.length >= 4 && da === db;
 }
 
-/** Parses POL-PROC three-way match threshold dynamically from policy HTML if present. */
+/** Parses POL-PROC three-way match threshold dynamically from policy HTML if present (multi-currency). */
 export function parseGoodsThreeWayLimit(policies: Record<string, string>, fallback = 25_000): number {
   const html = policies["policy/POL-PROC.html"] ?? "";
-  const m = html.match(/below\s+USD\s*([\d,]+(?:\.\d+)?)/i);
+  const m = html.match(/below\s+(?:(?:USD|EUR|GBP|CHF|CAD|AUD)\s*|[€£$]\s*)([\d,]+(?:\.\d+)?)/i);
   if (!m) return fallback;
   const parsed = Number(m[1]!.replaceAll(",", ""));
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-/** Expense second-approval limit from the expense policy HTML ("Second approval from … USD n"). */
+/** Expense second-approval limit from the expense policy HTML ("Second approval from … <CCY> n"). */
 export function parseExpenseLimit(policies: Record<string, string>, fallback = 500): number {
   const html = Object.entries(policies).find(([k]) => /POL-EXP/i.test(k))?.[1] ?? "";
-  const m = html.match(/Second approval from[\s\S]{0,80}?USD\s*([\d,]+(?:\.\d+)?)/i);
+  const m = html.match(
+    /Second approval from[\s\S]{0,80}?(?:(?:USD|EUR|GBP|CHF|CAD|AUD)\s*|[€£$]\s*)([\d,]+(?:\.\d+)?)/i,
+  );
   const parsed = Number(m?.[1]?.replaceAll(",", ""));
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
+
+// General Chart-of-Accounts predicates (format-free across Practice codes & numbered/descriptive CoAs).
+const isCashAcct = (a: string) =>
+  /\b(?:cash|bank|checking|operating\s+bank|petty\s+cash)\b/i.test(a) &&
+  !/\b(?:bank\s+(?:fee|charge|loan|debt|interest)|charges|fee|fees|interest|loan|payable|receivable)\b/i.test(a);
+const isApAcct = (a: string) =>
+  /\b(?:ap\s*\d+|accounts?\s+payable|trade\s+payables?|vendor\s+payables?|creditors)\b/i.test(a);
+const isArAcct = (a: string) =>
+  /\b(?:ar\s*\d+|accounts?\s+receivable|trade\s+receivables?|customer\s+receivables?|debtors|receivables?)\b/i.test(a);
+const isRevenueAcct = (a: string) =>
+  /\b(?:revenue|product\s+sales|service\s+sales|sales\s+revenue|turnover|sales\s+income|sales\s+returns?|returns?\s+and\s+allowances?)\b/i.test(
+    a,
+  ) && !/\b(?:deferred|unearned|tax|payable|receivable|cost\s+of)\b/i.test(a);
+const isCogsAcct = (a: string) => /\b(?:cogs|cost\s+of\s+(?:goods\s+sold|sales|revenue|services))\b/i.test(a);
+const isFixedAssetAcct = (a: string) =>
+  /\b(?:fixed\s+assets?|buildings?|land|equipment|machinery|pp&e|property,?\s+plant|capital\s+assets?|leasehold\s+improvements?)\b/i.test(
+    a,
+  );
+const isInventoryAdjAcct = (a: string) =>
+  /\b(?:inventory\s+adj\w*|stock\s+count|inventory\s+(?:shrinkage|write-?off|variance|loss)|shrinkage)\b/i.test(a);
+const isWagesAcct = (a: string) =>
+  /\b(?:wages?|salar\w*|payroll\s+(?:exp|cost)|staff\s+costs?|compensation)\b/i.test(a) &&
+  !/\b(?:payable|accrued|tax|withholding)\b/i.test(a);
 
 /** Default payment terms (days) from the payments policy HTML ("payment terms … n days"). */
 export function parsePaymentTermsDays(policies: Record<string, string>, fallback = 30): number {
@@ -465,9 +490,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         if (e.date < earliestPay) earliestPay = e.date;
         const emp = extractEmpNo(e.memo);
         if (!emp) continue;
-        const wage = e.lines
-          .filter((l) => /WAGES|SALAR/i.test(l.account) && l.debit > 0)
-          .reduce((s, l) => s + l.debit, 0);
+        const wage = e.lines.filter((l) => isWagesAcct(l.account) && l.debit > 0).reduce((s, l) => s + l.debit, 0);
         if (wage > 0) payByEmp.set(emp, [...(payByEmp.get(emp) ?? []), { date: e.date, amt: wage, txId: e.txId }]);
       }
       const hourlyPop: string[] = [];
@@ -541,7 +564,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
     if (e.source !== "Cash Disbursements") continue;
     const sup = extractSupName(e.memo);
     if (!sup) continue;
-    const cashCr = e.lines.filter((l) => /\bcash\b/i.test(l.account) && l.credit > 0).reduce((s, l) => s + l.credit, 0);
+    const cashCr = e.lines.filter((l) => isCashAcct(l.account) && l.credit > 0).reduce((s, l) => s + l.credit, 0);
     const amt = Math.round((cashCr || e.totalCredit) * 100) / 100;
     if (amt > 0) {
       const ak = `${sup}|${amt.toFixed(2)}`;
@@ -564,9 +587,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
   for (const e of allEntries) {
     if (e.source !== "Accounts Payable" || reversedEntries.has(e.txId)) continue;
     if (/\b(reversal|void|credit note|correction)\b/i.test(e.memo)) continue;
-    const apCr = e.lines
-      .filter((l) => /AP 001|accounts payable/i.test(l.account) && l.credit > 0)
-      .reduce((s, l) => s + l.credit, 0);
+    const apCr = e.lines.filter((l) => isApAcct(l.account) && l.credit > 0).reduce((s, l) => s + l.credit, 0);
     if (apCr <= 0) continue;
     const sup = extractSupName(e.memo);
     const inv = e.docNo || e.memo.match(/\binv\s+(\S+)/i)?.[1] || "";
@@ -672,57 +693,140 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
 
   // ---- 3. manual_wires ----
   if (isEnabled("manual_wires", switches)) {
-    const wireEntries = allEntries.filter(
-      (e) =>
-        e.source === "General" &&
-        (/^WIRE-/i.test(e.docNo) ||
-          (e.lines.some((l) => /\bcash\b/i.test(l.account) && l.credit > 0) &&
-            !extractSupName(e.memo) &&
-            !/\b(revenue|tax|treasury|customs|irs)\b/i.test(e.memo))),
-    );
+    const isWireSource = (src: string) => /^(?:general|treasury|property)$/i.test(src.trim());
+    const isTaxOrGovMemo = (memo: string) =>
+      /\b(revenue\s+authority|tax\b|property\s+tax|customs|irs|hmrc|county\s+treasurer|city\s+treasurer|municipality|payroll\s+tax|social\s+security)\b/i.test(
+        memo,
+      );
+    const isTreasuryDebtAcct = (acct: string) =>
+      /\b(interest|accrued\s+interest|loan|debt|credit\s+facility|notes?\s+payable|bonds?\s+payable|dividend|bank\s+(?:fee|charge)|lease\s+liab)/i.test(
+        acct,
+      );
+    const isTreasuryDebtMemo = (memo: string) =>
+      /\b(interest|loan|rcf|tl-\d+|principal|instal?ment|drawdown|repayment|facility|commitment\s+fee|arrangement\s+fee|dividend|lender|bank\b)\b/i.test(
+        memo,
+      );
+    const wireEntries = allEntries.filter((e) => {
+      if (!isWireSource(e.source) || reversedEntries.has(e.txId)) return false;
+      const creditsCash = e.lines.some((l) => isCashAcct(l.account) && l.credit > 0);
+      if (!creditsCash && !/^WIRE-/i.test(e.docNo)) return false;
+      // Approved suppliers in master list are handled by AP/procurement detectors, not off-list wires.
+      if (matchSupName(e.rawMemo) || matchSupName(e.memo)) return false;
+      const memoAll = `${e.rawMemo} ${e.memo}`;
+      if (isTaxOrGovMemo(memoAll) || e.lines.some((l) => /\bproperty\s+tax\b/i.test(l.account) && l.debit > 0)) {
+        return false;
+      }
+      if (e.source === "General" && /\b(revenue|treasury)\b/i.test(e.memo) && !/^WIRE-/i.test(e.docNo)) return false;
+      // Legitimate Treasury debt-service, bank-facility, and dividend payments carry both financing accounts and memos.
+      if (
+        /^treasury$/i.test(e.source) &&
+        e.lines.some((l) => l.debit > 0 && isTreasuryDebtAcct(l.account)) &&
+        isTreasuryDebtMemo(memoAll)
+      ) {
+        return false;
+      }
+      return true;
+    });
     if (!wireEntries.length) {
-      pushUnavailable("manual_wires", "no manual General ledger cash wire entries present");
+      pushUnavailable("manual_wires", "no off-list General/Treasury/Property cash wire entries present");
     } else {
       const byPrepPayee = new Map<string, EntryAgg[]>();
       const wirePeerPop = new Set<string>(
         free.staff
-          .filter((p) => /finance|accounting|treasury|controller/i.test(`${p.department} ${p.title}`))
+          .filter((p) =>
+            /finance|accounting|treasury|controller|property|facilities/i.test(`${p.department} ${p.title}`),
+          )
           .map((p) => p.personId),
       );
       for (const e of allEntries) {
-        if (e.source === "General" && e.preparerId) wirePeerPop.add(e.preparerId);
+        if (isWireSource(e.source) && e.preparerId) wirePeerPop.add(e.preparerId);
       }
+      const extractWirePayee = (memo: string) =>
+        memo
+          .replace(
+            /^(?:Wire\s+payment|Wire\s+transfer|Manual\s+wire|Treasury\s+wire|Property\s+wire|Bank\s+transfer|Wire|Transfer|Payment|ACH|Disbursement)\s*[-:]\s*/i,
+            "",
+          )
+          .split(
+            /\s+(?:retainer|advisory|consulting|management|arrangement|facility|valuation|brokerage|escrow|deposit|fee|fees|settlement|rent|lease|dues|purchase\s+of|invoice|inv\b|ref\b|per\b|#\d|\d{4}-\d{2}|Q[1-4]\b)/i,
+          )[0]!
+          .trim();
+      // First evaluate payee-level Property recurring rent/lease schedules across ALL preparers
+      // (two clerks alternating monthly rent entry must not break the landlord's regular cadence).
+      const propByPayee = new Map<string, EntryAgg[]>();
+      const prepPayeeEntries: Array<{ e: EntryAgg; payee: string; srcLower: string }> = [];
       for (const e of wireEntries) {
         if (!e.preparerId) continue;
         wirePeerPop.add(e.preparerId);
-        const payee = e.memo
-          .replace(/^(?:Wire payment|Transfer|Payment)\s*[-:]\s*/i, "")
-          .split(/\s+(?:retainer|fee|settlement|rent|dues|per\b)/i)[0]!
-          .trim();
+        const payee = extractWirePayee(e.memo) || extractWirePayee(e.rawMemo);
         if (!payee || disclosedSups.has(payee)) continue;
-        const k = `${e.preparerId}|${payee}`;
+        const srcLower = e.source.toLowerCase();
+        prepPayeeEntries.push({ e, payee, srcLower });
+        if (srcLower === "property") {
+          propByPayee.set(payee, [...(propByPayee.get(payee) ?? []), e]);
+        }
+      }
+      const exemptPropertyPayees = new Set<string>();
+      for (const [payee, rawRows] of propByPayee) {
+        const rows = [...rawRows].sort((a, b) => a.date.localeCompare(b.date) || a.txId.localeCompare(b.txId));
+        const anySelfOpen = rows.some(
+          (r) => r.preparerId && r.approverId === r.preparerId && !isDelegated(r.preparerId, r.date),
+        );
+        if (anySelfOpen) continue;
+        const allRent = rows.every(
+          (r) =>
+            r.lines.some((l) => l.debit > 0 && /\b(rent|lease|occupancy)\b/i.test(l.account)) &&
+            /\b(rent|lease|landlord|lessor)\b/i.test(`${r.rawMemo} ${r.memo}`),
+        );
+        const gaps: number[] = [];
+        for (let i = 0; i < rows.length - 1; i++) {
+          const g = daysBetween(rows[i]!.date, rows[i + 1]!.date);
+          if (Number.isFinite(g) && g > 0) gaps.push(g);
+        }
+        const medGap = gaps.length ? median(gaps) : 0;
+        const isRegularMonthlyRent =
+          allRent && rows.length >= 4 && medGap >= 25 && medGap <= 35 && gaps.every((g) => Math.abs(g - medGap) <= 7);
+        const isRegularQuarterlyRent =
+          allRent && rows.length >= 3 && medGap >= 80 && medGap <= 100 && gaps.every((g) => Math.abs(g - medGap) <= 10);
+        const isSingleRealEstateCapex =
+          rows.length === 1 && rows[0]!.lines.some((l) => l.debit > 0 && /\b(land|buildings?)\b/i.test(l.account));
+        if (isRegularMonthlyRent || isRegularQuarterlyRent || isSingleRealEstateCapex) {
+          exemptPropertyPayees.add(payee);
+        }
+      }
+
+      for (const { e, payee, srcLower } of prepPayeeEntries) {
+        if (srcLower === "property" && exemptPropertyPayees.has(payee)) continue;
+        const k = `${e.preparerId}|${srcLower}|${payee}`;
         byPrepPayee.set(k, [...(byPrepPayee.get(k) ?? []), e]);
       }
       const findings: DetectorFinding[] = [];
       const flaggedPids = new Set<string>();
-      for (const [k, rows] of byPrepPayee) {
-        const [pid, payee] = k.split("|");
-        const selfOpen = rows.filter((r) => r.approverId === r.preparerId && !isDelegated(pid!, r.date));
+      for (const [k, rawRows] of byPrepPayee) {
+        const [pid, srcLower, payee] = k.split("|") as [string, string, string];
+        const rows = [...rawRows].sort((a, b) => a.date.localeCompare(b.date) || a.txId.localeCompare(b.txId));
+        const selfOpen = rows.filter((r) => r.approverId === r.preparerId && !isDelegated(pid, r.date));
+        const isTreasOrProp = srcLower === "treasury" || srcLower === "property";
         const unusualAcc = rows.filter((r) => r.lines.some((l) => /FREIGHT|GENERAL/i.test(l.account)));
-        if (selfOpen.length > 0 || (rows.length >= 3 && rows.length <= 10 && unusualAcc.length >= 3)) {
-          flaggedPids.add(pid!);
-          const sample = (selfOpen[0] ?? rows[0])!;
-          const base = peerRate(flaggedPids, [...wirePeerPop], titles, pid!);
+        const triggersGeneral =
+          selfOpen.length > 0 || (rows.length >= 3 && rows.length <= 10 && unusualAcc.length >= 3);
+        const triggersTreasOrProp = isTreasOrProp && (selfOpen.length > 0 || rows.length >= 2);
+        if (triggersGeneral || triggersTreasOrProp) {
+          flaggedPids.add(pid);
+          const byAmt = [...rows].sort((a, b) => b.totalCredit - a.totalCredit);
+          const sample = (selfOpen[0] ?? byAmt[0])!;
+          const others = byAmt.filter((r) => r.txId !== sample.txId).slice(0, 2);
+          const base = peerRate(flaggedPids, [...wirePeerPop], titles, pid);
           findings.push({
             detectorId: "manual_wires",
             patternId: "P13",
-            personId: pid!,
+            personId: pid,
             txId: sample.txId,
-            additionalTxIds: rows.slice(1, 3).map((r) => r.txId),
-            reason: `${rows.length} manual GL wire journals to undisclosed payee "${payee}" (${selfOpen.length} self-approved outside delegation)`,
+            additionalTxIds: others.map((r) => r.txId),
+            reason: `${rows.length} off-list ${sample.source} wire journal(s) to unlisted payee "${payee}" (${selfOpen.length} self-approved outside delegation)`,
             settlingDocument: "payee_setup + account_holder + entry_change_history + personnel_file",
-            zipPaths: ["delegations/all.csv", "policy/POL-DOA.html"],
-            weight: selfOpen.length > 0 ? 0.95 : 0.72,
+            zipPaths: ["delegations/all.csv", "policy/POL-DOA.html", "company/supplier-list.csv"],
+            weight: selfOpen.length > 0 ? 0.95 : isTreasOrProp ? 0.82 : 0.72,
             baseRate: round3(base),
           });
         }
@@ -788,28 +892,74 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
 
   // ---- 5. revenue_cutoff_cn ----
   if (isEnabled("revenue_cutoff_cn", switches)) {
+    const isCreditNoteEntry = (e: EntryAgg) =>
+      /^CN-/i.test(e.docNo) ||
+      /\b(credit\s*note|credit\s*memo|sales\s*return)\b/i.test(`${e.rawMemo} ${e.memo}`) ||
+      (/^sales/i.test(e.source) &&
+        e.lines.some((l) => isArAcct(l.account) && l.credit > 0) &&
+        e.lines.some((l) => isRevenueAcct(l.account) && l.debit > 0));
     const salesEntries = allEntries.filter(
-      (e) => e.source === "Sales" && e.lines.some((l) => /REVENUE/i.test(l.account) && l.credit > 0),
+      (e) =>
+        /^sales/i.test(e.source) &&
+        !isCreditNoteEntry(e) &&
+        e.lines.some((l) => isRevenueAcct(l.account) && l.credit > 0),
     );
-    const salesDocSet = new Set(salesEntries.map((e) => e.docNo).filter(Boolean));
+    const salesByDoc = new Map<string, EntryAgg>();
+    const salesByCust = new Map<string, EntryAgg[]>();
+    const saleRevAmt = (e: EntryAgg) =>
+      Math.round(
+        e.lines.filter((l) => isRevenueAcct(l.account) && l.credit > 0).reduce((s, l) => s + l.credit, 0) * 100,
+      ) / 100 || e.totalDebit;
+    const saleArAmt = (e: EntryAgg) =>
+      Math.round(e.lines.filter((l) => isArAcct(l.account) && l.debit > 0).reduce((s, l) => s + l.debit, 0) * 100) /
+        100 || saleRevAmt(e);
+    for (const e of salesEntries) {
+      if (e.docNo) salesByDoc.set(e.docNo, e);
+      const cust = extractCustName(e.memo) ?? extractCustName(e.rawMemo);
+      if (cust) {
+        const list = salesByCust.get(cust);
+        if (list) list.push(e);
+        else salesByCust.set(cust, [e]);
+      }
+    }
+
     const shipDateByInv = new Map<string, string>();
     for (const e of allEntries) {
-      if (e.source !== "Inventory") continue;
-      if (!e.lines.some((l) => /COGS/i.test(l.account) && l.debit > 0)) continue;
-      for (const inv of extractInvTokens(e.memo)) {
-        if (!salesDocSet.has(inv)) continue;
+      if (!/inventory/i.test(e.source)) continue;
+      if (!e.lines.some((l) => isCogsAcct(l.account) && l.debit > 0)) continue;
+      for (const inv of extractInvTokens(`${e.rawMemo} ${e.memo}`)) {
+        if (!salesByDoc.has(inv)) continue;
         const prev = shipDateByInv.get(inv);
         if (!prev || e.date < prev) shipDateByInv.set(inv, e.date);
       }
     }
-    if (!salesEntries.length || !shipDateByInv.size) {
-      pushUnavailable("revenue_cutoff_cn", "missing Sales revenue or Inventory COGS shipment records");
+
+    const postCloseCns = allEntries.filter((e) => {
+      if (!isCreditNoteEntry(e)) return false;
+      const daysAfter = daysBetween(fyEnd, e.date);
+      return Number.isFinite(daysAfter) && daysAfter >= 1 && daysAfter <= 15;
+    });
+
+    if (!salesEntries.length || (!shipDateByInv.size && !postCloseCns.length)) {
+      pushUnavailable(
+        "revenue_cutoff_cn",
+        "missing Sales revenue, Inventory COGS shipment, or post-close Credit Note records",
+      );
     } else {
+      const salesPeerPop = [
+        ...new Set([
+          ...salesEntries.map((e) => e.preparerId).filter((x): x is string => Boolean(x)),
+          ...free.staff
+            .filter((p) => /sales|billing|finance|account executive/i.test(`${p.department} ${p.title}`))
+            .map((p) => p.personId),
+        ]),
+      ];
+
+      // Path A: Pre-close Sales invoiced <= fyEnd whose Inventory COGS shipment occurred > fyEnd.
       const earlyByActor = new Map<string, Array<{ txId: string; invDate: string; shipDate: string; amt: number }>>();
       for (const e of salesEntries) {
         const shipDate = shipDateByInv.get(e.docNo);
         if (!shipDate || shipDate <= e.date) continue;
-        // Flag entries billed on/before fiscalYearEnd that actually ship AFTER fiscalYearEnd!
         const crossesFy = e.date <= fyEnd && shipDate > fyEnd;
         if (!crossesFy) continue;
         const actor = e.preparerId ?? empToPerson.get(extractEmpNo(e.memo) ?? "") ?? null;
@@ -819,15 +969,91 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
           { txId: e.txId, invDate: e.date, shipDate, amt: e.totalDebit },
         ]);
       }
-      const salesPeerPop = [
-        ...new Set([
-          ...salesEntries.map((e) => e.preparerId).filter((x): x is string => Boolean(x)),
-          ...free.staff
-            .filter((p) => /sales|billing|finance|account executive/i.test(`${p.department} ${p.title}`))
-            .map((p) => p.personId),
-        ]),
-      ];
-      const flagged = new Set(earlyByActor.keys());
+
+      // Path B: Post-close Credit Notes (1..15d after fyEnd) reversing pre-close Sales (0..14d on/before fyEnd)
+      // even without Inventory COGS shipments (e.g. side-letter right-of-return / channel stuffing).
+      // Mid-year invoices reversed after year-end (warranty/defect returns) are strictly excluded!
+      type CnCutoffPair = { sale: EntryAgg; cn: EntryAgg; cust: string; amt: number; actor: string };
+      const cnPairs: CnCutoffPair[] = [];
+      const usedSales = new Set<string>();
+      for (const cn of postCloseCns) {
+        const cnRev =
+          Math.round(
+            cn.lines.filter((l) => isRevenueAcct(l.account) && l.debit > 0).reduce((s, l) => s + l.debit, 0) * 100,
+          ) / 100;
+        const cnAr =
+          Math.round(
+            cn.lines.filter((l) => isArAcct(l.account) && l.credit > 0).reduce((s, l) => s + l.credit, 0) * 100,
+          ) / 100;
+        const cnAmt = cnRev || cnAr || cn.totalDebit;
+        if (cnAmt <= 0) continue;
+
+        let origSale: EntryAgg | null = null;
+        let explicitRefFound = false;
+        for (const tok of extractInvTokens(`${cn.rawMemo} ${cn.memo}`)) {
+          if (tok === cn.docNo) continue;
+          const hit = salesByDoc.get(tok);
+          if (hit) {
+            explicitRefFound = true;
+            origSale = hit;
+            break;
+          }
+        }
+        const cust =
+          extractCustName(cn.memo) ?? extractCustName(cn.rawMemo) ?? (origSale ? extractCustName(origSale.memo) : null);
+        if (!explicitRefFound && cust) {
+          const custSales = (salesByCust.get(cust) ?? []).filter((s) => s.date <= cn.date && !usedSales.has(s.txId));
+          let bestScore = Infinity;
+          for (const s of custSales) {
+            const sRev = saleRevAmt(s);
+            const sAr = saleArAmt(s);
+            const relRev = cnRev > 0 ? Math.abs(sRev - cnRev) / Math.max(sRev, cnRev) : Infinity;
+            const relAr = cnAr > 0 ? Math.abs(sAr - cnAr) / Math.max(sAr, cnAr) : Infinity;
+            const rel = Math.min(relRev, relAr, Math.abs(sRev - cnAmt) / Math.max(sRev, cnAmt));
+            if (rel > 0.03) continue;
+            const age = Math.max(0, daysBetween(s.date, cn.date));
+            const score = rel * 1000 + age;
+            if (score < bestScore) {
+              bestScore = score;
+              origSale = s;
+            }
+          }
+        }
+        if (!origSale || usedSales.has(origSale.txId)) continue;
+        const daysBeforeFye = daysBetween(origSale.date, fyEnd);
+        // Strictly require the reversed sale to be in the pre-close cutoff window (0..14d on/before fyEnd).
+        if (!Number.isFinite(daysBeforeFye) || daysBeforeFye < 0 || daysBeforeFye > 14) continue;
+        usedSales.add(origSale.txId);
+        const srEmp = extractEmpNo(origSale.memo) ?? extractEmpNo(origSale.rawMemo) ?? extractEmpNo(cn.memo);
+        const actor =
+          (srEmp ? empToPerson.get(srEmp) : null) ??
+          cn.preparerId ??
+          origSale.preparerId ??
+          origSale.approverId ??
+          null;
+        if (!actor) continue;
+        cnPairs.push({ sale: origSale, cn, cust: cust ?? "customer", amt: saleRevAmt(origSale), actor });
+      }
+
+      const medSaleAmt = median(salesEntries.map(saleRevAmt));
+      const minMaterialCnSale = Math.max(12_000, medSaleAmt * 0.75);
+      const cnByGroup = new Map<string, CnCutoffPair[]>();
+      for (const p of cnPairs) {
+        const k = `${p.actor}|${p.cust}`;
+        cnByGroup.set(k, [...(cnByGroup.get(k) ?? []), p]);
+      }
+      const qualifiedCnByActor = new Map<string, CnCutoffPair[]>();
+      for (const pairs of cnByGroup.values()) {
+        const ordered = [...pairs].sort((a, b) => b.amt - a.amt);
+        const total = ordered.reduce((s, p) => s + p.amt, 0);
+        const top = ordered[0]!;
+        const isRepeatSameCust = ordered.length >= 2 && total >= 10_000;
+        const isMaterialSingle = top.amt >= minMaterialCnSale;
+        if (!isRepeatSameCust && !isMaterialSingle) continue;
+        qualifiedCnByActor.set(top.actor, [...(qualifiedCnByActor.get(top.actor) ?? []), ...ordered]);
+      }
+
+      const flagged = new Set([...earlyByActor.keys(), ...qualifiedCnByActor.keys()]);
       const findings: DetectorFinding[] = [];
       for (const [pid, rows] of earlyByActor) {
         const base = peerRate(flagged, salesPeerPop, titles, pid);
@@ -841,6 +1067,25 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
           settlingDocument: "contract_file + entry_change_history + dispatch_record",
           zipPaths: ["policy/POL-REV.html"],
           weight: clamp(0.6 + 0.1 * rows.length),
+          baseRate: round3(base),
+        });
+      }
+      for (const [pid, pairs] of qualifiedCnByActor) {
+        if (earlyByActor.has(pid)) continue;
+        const ordered = [...pairs].sort((a, b) => b.amt - a.amt);
+        const best = ordered[0]!;
+        const cands = [best.sale.txId, best.cn.txId, ...(ordered[1] ? [ordered[1]!.sale.txId] : [])];
+        const base = peerRate(flagged, salesPeerPop, titles, pid);
+        findings.push({
+          detectorId: "revenue_cutoff_cn",
+          patternId: "P8",
+          personId: pid,
+          txId: cands[0]!,
+          additionalTxIds: cands.slice(1),
+          reason: `${ordered.length} pre-close sales invoice(s) billed within 14d of ${fyEnd} reversed by post-close credit note(s) within 15d after ${fyEnd} (e.g. ${best.sale.docNo || best.sale.txId} on ${best.sale.date} -> ${best.cn.docNo || best.cn.txId} on ${best.cn.date}, ${best.cust})`,
+          settlingDocument: "entry_change_history + correspondence + credit_note + contract_file",
+          zipPaths: ["policy/POL-REV.html"],
+          weight: round3(clamp(0.75 + 0.08 * ordered.length)),
           baseRate: round3(base),
         });
       }
@@ -870,8 +1115,10 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         }));
       const extractUnitPrice = (memo: string, amt: number): number | null => {
         const direct =
-          memo.match(/(?:@|unit\s*(?:price|cost)\s*[:=]?\s*)(?:USD|\$|EUR|€|GBP|£)?\s*([\d,]+(?:\.\d+)?)/i) ??
-          memo.match(/(?:USD|\$|EUR|€|GBP|£)?\s*([\d,]+(?:\.\d+)?)\s*\/\s*(?:ea|each|unit|pc|pcs|kg|lb|m|box|set)\b/i);
+          memo.match(/(?:@|unit\s*(?:price|cost)\s*[:=]?\s*)(?:USD|\$|EUR|€|GBP|£|CHF)?\s*([\d,]+(?:\.\d+)?)/i) ??
+          memo.match(
+            /(?:USD|\$|EUR|€|GBP|£|CHF)?\s*([\d,]+(?:\.\d+)?)\s*\/\s*(?:ea|each|unit|pc|pcs|kg|lb|m|box|set)\b/i,
+          );
         if (direct) {
           const v = Number(direct[1]!.replaceAll(",", ""));
           if (Number.isFinite(v) && v > 0) return v;
@@ -1066,7 +1313,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         !reversedEntries.has(e.txId) &&
         !/\b(opening|reversal|void|credit note|correction)\b/i.test(e.rawMemo) &&
         !e.lines.some((l) => /\b(retained earnings|share capital|opening)\b/i.test(l.account)) &&
-        e.lines.some((l) => /FIXED ASSET|BUILDINGS|LAND|EQUIPMENT|PP&E/i.test(l.account) && l.debit > 0),
+        e.lines.some((l) => isFixedAssetAcct(l.account) && l.debit > 0),
     );
     if (!capEntries.length) {
       pushUnavailable("capitalized_opex", "no Fixed Asset / Buildings / Land debit entries in ledger");
@@ -1144,7 +1391,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       (e) =>
         !reversedEntries.has(e.txId) &&
         !/\b(reversal|void|correction)\b/i.test(e.rawMemo) &&
-        e.lines.some((l) => /INVENTORY ADJ|stock count/i.test(l.account) && l.debit > 0),
+        e.lines.some((l) => isInventoryAdjAcct(l.account) && l.debit > 0),
     );
     if (adjEntries.length < 3) {
       pushUnavailable("stock_count_outliers", "fewer than 3 INVENTORY ADJ stock-count entries in ledger");
@@ -1401,8 +1648,10 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
           e.preparerId &&
           e.approverId === e.preparerId &&
           Math.abs(daysBetween(fyEnd, e.date)) <= 30 &&
-          e.lines.some((l) => l.debit > 0 && /asset/i.test(l.account)) &&
-          !e.lines.some((l) => l.credit > 0 && /cash|payable/i.test(l.account)) &&
+          e.lines.some((l) => l.debit > 0 && (isFixedAssetAcct(l.account) || /asset/i.test(l.account))) &&
+          !e.lines.some(
+            (l) => l.credit > 0 && (isCashAcct(l.account) || isApAcct(l.account) || /payable/i.test(l.account)),
+          ) &&
           !isDelegated(e.preparerId, e.date),
       );
       const byPrep = new Map<string, EntryAgg[]>();
@@ -1560,14 +1809,10 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       const dayNum = dayNumOf(e.date);
       if (!Number.isFinite(dayNum)) continue;
 
-      const cashDr = e.lines.filter((l) => /\bcash\b/i.test(l.account) && l.debit > 0).reduce((s, l) => s + l.debit, 0);
-      const cashCr = e.lines
-        .filter((l) => /\bcash\b/i.test(l.account) && l.credit > 0)
-        .reduce((s, l) => s + l.credit, 0);
-      const hasArCr = e.lines.some(
-        (l) => /\b(ar\s*\d+|accounts?\s+receivable|receivable)\b/i.test(l.account) && l.credit > 0,
-      );
-      const hasRevCr = e.lines.some((l) => /revenue|product sales/i.test(l.account) && l.credit > 0);
+      const cashDr = e.lines.filter((l) => isCashAcct(l.account) && l.debit > 0).reduce((s, l) => s + l.debit, 0);
+      const cashCr = e.lines.filter((l) => isCashAcct(l.account) && l.credit > 0).reduce((s, l) => s + l.credit, 0);
+      const hasArCr = e.lines.some((l) => isArAcct(l.account) && l.credit > 0);
+      const hasRevCr = e.lines.some((l) => isRevenueAcct(l.account) && l.credit > 0);
 
       if (cashDr > 0 && (/receipt/i.test(e.source) || hasArCr)) {
         const cust = extractCustName(e.memo);
@@ -1642,7 +1887,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         const cust = extractCustName(e.memo);
         if (cust) {
           const revAmt = e.lines
-            .filter((l) => /revenue|product sales/i.test(l.account) && l.credit > 0)
+            .filter((l) => isRevenueAcct(l.account) && l.credit > 0)
             .reduce((s, l) => s + l.credit, 0);
           const amt = Math.round((revAmt || e.totalDebit) * 100) / 100;
           if (amt > 0) {
@@ -1928,9 +2173,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       if (!/payroll/i.test(e.source) || reversedEntries.has(e.txId)) continue;
       const emp = extractEmpNo(e.memo) ?? extractEmpNo(e.rawMemo);
       if (!emp || !empToPerson.has(emp)) continue;
-      const wageDr = e.lines
-        .filter((l) => l.debit > 0 && /wage|salar|payroll/i.test(l.account))
-        .reduce((s, l) => s + l.debit, 0);
+      const wageDr = e.lines.filter((l) => l.debit > 0 && isWagesAcct(l.account)).reduce((s, l) => s + l.debit, 0);
       const amt = Math.round((wageDr > 0 ? wageDr : e.totalDebit) * 100) / 100;
       if (amt <= 0) continue;
       const list = byEmp.get(emp);

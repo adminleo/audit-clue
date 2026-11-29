@@ -307,3 +307,44 @@ test("duplicate expense claim proves across two claim forms; post-termination ba
   expect(victimVerdict.verdict).not.toBe("proven");
   expect(isProvenByEvidence("p-00088", ptItems)).toBe(false);
 });
+
+test("co-resident spouse supplier ownership proves across registry + personnel file; off-contract side-letter satisfies concealment", () => {
+  const spouseItems = [
+    item(
+      "d-reg",
+      "registry.owner",
+      "Elena R. Vance",
+      "supports",
+      "household member (Spouse) of employee p-00010 Marcus D. Thorne",
+    ),
+    item(
+      "d-pf",
+      "personnel.household_member",
+      "Elena R. Vance",
+      "supports",
+      "owns or controls undisclosed counterparty Vance Precision Supply LLC (Elena R. Vance)",
+    ),
+  ];
+  const spouseVerdict = checkProof(
+    draft(["d-reg", "d-pf"]),
+    built(...spouseItems),
+    ctx(["d-reg", "d-pf"], { "GJ-2025-0000500": "2025-05-12" }),
+  );
+  expect(spouseVerdict.verdict).toBe("proven");
+  expect(isProvenByEvidence("p-00010", spouseItems)).toBe(true);
+
+  const sideLetter = checkProof(
+    draft(["d-mail"]),
+    built(
+      item(
+        "d-mail",
+        "correspondence.message",
+        "Year-end side letter",
+        "supports",
+        "directed off-contract side-letter / post-close revenue reversal",
+      ),
+    ),
+    ctx(["d-mail"], { "GJ-2025-0000500": "2025-12-28" }),
+  );
+  expect(sideLetter.checks.find((c) => c.id === "concealment")!.ok).toBe(true);
+});
