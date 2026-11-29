@@ -10,18 +10,6 @@ import { useDrawer } from "./drawer.tsx";
 import { usd } from "./format.ts";
 import { Btn, SourceChip, STATE_LABEL, STRENGTH_LABEL } from "./ui.tsx";
 
-export const AskSource = z.union([
-  z.object({ tx_id: z.string() }),
-  z.object({ document_id: z.string(), quote: z.string() }),
-  z.object({ zip_path: z.string() }),
-]);
-export const sourceOf = (s: z.infer<typeof AskSource>): WbSourceRef =>
-  "tx_id" in s
-    ? { source_id: `tx:${s.tx_id}`, label: s.tx_id }
-    : "zip_path" in s
-      ? { source_id: `zip:${s.zip_path}`, label: s.zip_path }
-      : { source_id: `doc:${s.document_id}`, label: "document" };
-
 /** The case file as a short sequence of steps, each with the source that proves it. */
 export function storySteps(f: WbCaseFile): { title: string; text: string; source: WbSourceRef | null }[] {
   const first = f.card.name.split(" ")[0] ?? f.card.name;

@@ -12,6 +12,7 @@ import type { Store } from "../store.ts";
 import { ask, AskBody, explainNextStep } from "./guide.ts";
 import { chdbLog, type LlmLog, loggedModel } from "./log.ts";
 import { geminiModel, type LlmConfig, LlmError, loadLlmConfig, type Model } from "./model.ts";
+import { TrailBody, wordTrail } from "./trail.ts";
 import { buildTools, type ToolDeps } from "./tools.ts";
 
 export type LlmCtx = {
@@ -125,6 +126,14 @@ export function llmRoutes(resolve: (req: Request) => Promise<LlmCtx>, opts: LlmR
         return withModel(req, null, (model, ctx) =>
           ask(model, llm.modelReason, buildTools(toolDeps(ctx)), body.question, body.person_id),
         );
+      },
+    },
+
+    // The case's audit trail, worded by Gemini; the lanes and evidence stay as code decided them (trail.ts).
+    "/api/llm/trail": {
+      POST: async (req: Request) => {
+        const body = TrailBody.parse(await req.json());
+        return withModel(req, null, (model) => wordTrail(model, llm.modelTrail, body));
       },
     },
   };

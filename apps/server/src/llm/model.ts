@@ -28,6 +28,8 @@ export type LlmConfig = {
   apiKey: string | null;
   modelReason: string;
   modelExtract: string;
+  /** The audit trail's wording (llm/trail.ts): the best-grounded model on FACTS Grounding v2 among those we can call. */
+  modelTrail: string;
   timeoutMs: number;
   baseUrl: string;
 };
@@ -38,6 +40,7 @@ export function loadLlmConfig(env: Record<string, string | undefined> = Bun.env)
     // An alias, not a pinned version: Google retires pinned models for new keys (2.5-flash now 404s).
     modelReason: env.GEMINI_MODEL_REASON || "gemini-flash-latest",
     modelExtract: env.GEMINI_MODEL_EXTRACT || "gemini-flash-latest",
+    modelTrail: env.GEMINI_MODEL_TRAIL || "gemini-4-hydrogen",
     timeoutMs: Number(env.GEMINI_TIMEOUT_MS ?? 30_000),
     baseUrl: "https://generativelanguage.googleapis.com/v1beta",
   };

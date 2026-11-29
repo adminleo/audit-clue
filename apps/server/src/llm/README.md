@@ -21,7 +21,7 @@ curl -b cookies.txt -X POST localhost:8787/api/llm/ask -d '{"question":"Who appr
 - Tools (`tools.ts`): `list_leads, get_person, get_entry, get_evidence, planner_next, get_graph_path, get_shared_nodes` (wired in `routes.ts` to `graph/queries.ts`). `buildTools` refuses any name outside `READ_ONLY_TOOLS`; no dependency can reach `/pbc` or `/accuse`.
 - Policy-to-SQL (`policy_sql.ts`): opt-in in `detectors/run.ts` (`policySql: "live" | "fixture"` or `AUDIT_CLUE_POLICY_SQL=1`); every SQL proposal passes read-only, attribution and ≤10% peer-prevalence gates before becoming a `policy_sql` lead.
 - Every call → chDB `llm_calls` (`purpose: "reasoning"`, tokens, latency, ok/error). Never prompts, never the key (scrubbed from error text too).
-- Env: `GEMINI_API_KEY`, `GEMINI_MODEL_REASON` (default `gemini-flash-latest`, an alias that follows Google's current Flash), `GEMINI_TIMEOUT_MS` (default 30000). Plain `fetch` on `generativelanguage.googleapis.com/v1beta`, no SDK dependency.
+- Env: `GEMINI_API_KEY`, `GEMINI_MODEL_REASON` (default `gemini-flash-latest`, an alias that follows Google's current Flash), `GEMINI_MODEL_TRAIL` (the audit trail's wording, `POST /api/llm/trail`; default `gemini-4-hydrogen`, the best-grounded model we can call on FACTS Grounding v2 and the only one that finished Clara's trail inside the timeout), `GEMINI_TIMEOUT_MS` (default 30000). Plain `fetch` on `generativelanguage.googleapis.com/v1beta`, no SDK dependency.
 
 ## Second opinion (`second_opinion.ts`, served at `/api/wb/cases/:case_id/second-opinion`)
 
