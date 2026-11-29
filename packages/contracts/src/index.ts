@@ -286,7 +286,10 @@ export const LlmCall = z.object({
 // ---- HTTP API shapes (CONTRACTS.md "Backend HTTP API") -------------------
 
 export const ConfigResponse = z.object({
+  /** The dataset this answer is about: the configured one, or the team dataset the browser has open. */
   dataset: Dataset,
+  /** The server's own dataset (AUDIT_CLUE_DATASET), whatever is open. */
+  configured_dataset: Dataset,
   dry_run: z.boolean(),
   budget: z.object({ limit: z.int(), used: z.int(), remaining: z.int() }),
 });
@@ -680,6 +683,7 @@ export const SCHEMAS = {
 /** GET/POST /api/wb/drafts/:draft_id/accuse: every gate a send needs, and the exact JSON /accuse would receive. */
 export const AccuseGateId = z.enum([
   "production",
+  "challenge",
   "switch",
   "token",
   "proven",

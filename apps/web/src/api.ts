@@ -1,6 +1,7 @@
 /** Typed access to the backend HTTP API; every response is validated against the contracts. */
 import { useCallback, useEffect, useState } from "react";
 import type { z } from "zod";
+import { useOpenDataset } from "./dataset.ts";
 
 export async function api<T extends z.ZodType>(path: string, schema: T, init?: RequestInit): Promise<z.infer<T>> {
   const res = await fetch(path, init);
@@ -11,11 +12,16 @@ export async function api<T extends z.ZodType>(path: string, schema: T, init?: R
 
 export type Loaded<T> = { data?: T; error?: string; reload: () => void };
 
-/** Fetches on mount and on `reload()`; keeps the previous data while a reload is in flight. */
-export function useApi<T extends z.ZodType>(path: string, schema: T): Loaded<z.infer<T>> {
+/**
+ * Fetches on mount, on `reload()` and when another dataset is opened; keeps the previous data while a reload is in
+ * flight. A null `path` fetches nothing.
+ */
+export function useApi<T extends z.ZodType>(path: string | null, schema: T): Loaded<z.infer<T>> {
   const [state, setState] = useState<{ data?: z.infer<T>; error?: string }>({});
   const [tick, setTick] = useState(0);
+  const dataset = useOpenDataset();
   useEffect(() => {
+    if (path === null) return;
     let live = true;
     api(path, schema).then(
       (data) => live && setState({ data }),
@@ -24,6 +30,6 @@ export function useApi<T extends z.ZodType>(path: string, schema: T): Loaded<z.i
     return () => {
       live = false;
     };
-  }, [path, schema, tick]);
+  }, [path, schema, tick, dataset]);
   return { ...state, reload: useCallback(() => setTick((t) => t + 1), []) };
 }

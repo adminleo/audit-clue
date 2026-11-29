@@ -4,6 +4,11 @@
  * owner: the owner is the member who joined first (ties: the smallest email), so ownership passes on by itself when
  * the owner leaves. SQL text is constant; every value is a bound query parameter or row data.
  *
+ * Everyone is in a team: someone in none gets a personal one ("Ann Lee's team", `ensureTeam`) the first time their
+ * team is asked for, so there is always somewhere to share a dataset to. Alone in a team, you can still create or
+ * join another: what your team shared moves with you and the old team goes away (`leaveSolo`). In a team with others,
+ * you leave first.
+ *
  * Races are not guarded: "one team per email" and "a code is used once" are checked before the insert, so two people
  * creating or joining in the same instant could slip through. That is accepted for a small trusted team.
  */
@@ -71,6 +76,15 @@ export const SQL = {
   deleteTeam: `DELETE FROM ${TABLE.teams} WHERE team_id = {team_id:String}`,
 } as const;
 
+/**
+ * What a solo team shared, copied to another team (`team_id` is the first column of every dataset table). The
+ * `datasets` rows go last, so a dataset is listed in the new team only once all of it is there.
+ */
+const DATASET_TABLES = [TABLE.ledger, TABLE.tables, TABLE.documents, TABLE.datasets];
+export const MOVE_SQL = DATASET_TABLES.map(
+  (table) => `INSERT INTO ${table} SELECT {to:String}, * EXCEPT (team_id) FROM ${table} WHERE team_id = {from:String}`,
+);
+
 const IdRow = z.object({ team_id: z.string() });
 const HeadRow = z.object({ team_id: z.string(), name: z.string(), code: z.string(), created_ms: z.coerce.number() });
 const MemberRow = z.object({ email: z.string(), name: z.string(), joined_ms: z.coerce.number() });
@@ -132,7 +146,30 @@ async function freshCode(cloud: Cloud, newCode: () => string): Promise<string> {
   throw new Error("no free team code");
 }
 
-/** Creates a team with `who` as its first member (so its owner); refused when they are in a team already. */
+/** Your team when you are its only member; null in no team; "shared" when others are in it too. */
+async function soloTeam(cloud: Cloud, email: string): Promise<Head | null | "shared"> {
+  const head = await myTeam(cloud, email);
+  if (!head) return null;
+  const members = await read(cloud, MemberRow, SQL.members, { team_id: head.team_id });
+  return members.some((m) => m.email !== email) ? "shared" : head;
+}
+
+/**
+ * Leaves a team you were alone in for `to`: what it shared is copied first, then deleted with the team and the old
+ * membership. A failure part way leaves copies, never a loss; the old membership (joined earlier) stays your team
+ * until the last step, so the move can be repeated.
+ */
+async function leaveSolo(cloud: Cloud, email: string, from: string, to: string): Promise<void> {
+  for (const sql of MOVE_SQL) await cloud.exec(sql, { from, to });
+  await deleteTeamData(cloud, from);
+  await cloud.exec(SQL.deleteTeam, { team_id: from });
+  await cloud.exec(SQL.deleteMember, { team_id: from, email });
+}
+
+/**
+ * Creates a team with `who` as its first member (so its owner). Refused in a team with others; from a team you are
+ * alone in, what it shared moves to the new one and the old one goes away.
+ */
 export function createTeam(
   cloud: Cloud,
   who: Who,
@@ -141,7 +178,8 @@ export function createTeam(
 ): Promise<TeamOutcome> {
   return viaCloud("The team was not created", async () => {
     await ensureSchema(cloud);
-    if (await myTeam(cloud, who.email)) return { refused: "in_team" };
+    const current = await soloTeam(cloud, who.email);
+    if (current === "shared") return { refused: "in_team" };
     const head = {
       team_id: "t-" + randomBytes(6).toString("hex"),
       name: name.trim(),
@@ -158,26 +196,49 @@ export function createTeam(
       await cloud.exec(SQL.deleteTeam, { team_id: head.team_id }).catch(() => undefined);
       throw err;
     }
+    if (current) await leaveSolo(cloud, who.email, current.team_id, head.team_id);
     const founder = { email: who.email, name: who.name, joined_at: at.toISOString(), owner: true };
     return { team: { ...head, created_at: at.toISOString(), owner_email: who.email, members: [founder] } };
   });
 }
 
-/** Joins the team with this code (any case, spaces and dashes ignored). A member is refused before the code is read. */
+/**
+ * Joins the team with this code (any case, spaces and dashes ignored). Refused in a team with others (before the code
+ * is read); from a team you are alone in, what it shared moves along and the old one goes away.
+ */
 export function joinTeam(cloud: Cloud, who: Who, code: string): Promise<TeamOutcome> {
   return viaCloud("The team was not joined", async () => {
     await ensureSchema(cloud);
-    if (await myTeam(cloud, who.email)) return { refused: "in_team" };
+    const current = await soloTeam(cloud, who.email);
+    if (current === "shared") return { refused: "in_team" };
     const typed = normaliseTeamCode(code);
     if (!CODE_FORMAT.test(typed)) return { refused: "unknown_code" };
     const [found] = await read(cloud, IdRow, SQL.teamOfCode, { code: typed });
     if (!found) return { refused: "unknown_code" };
-    await cloud.insert(TABLE.members, [
-      { team_id: found.team_id, email: who.email, name: who.name, joined_at: chTime(new Date()) },
-    ]);
+    if (current?.team_id !== found.team_id) {
+      await cloud.insert(TABLE.members, [
+        { team_id: found.team_id, email: who.email, name: who.name, joined_at: chTime(new Date()) },
+      ]);
+      if (current) await leaveSolo(cloud, who.email, current.team_id, found.team_id);
+    }
     const team = await loadTeam(cloud, found.team_id);
     return team ? { team } : { refused: "unknown_code" };
   });
+}
+
+/** The name of the team someone in none gets: "Ann Lee's team" (at most 60 characters, like any team name). */
+export const personalTeamName = (name: string) => (name.trim() ? `${name.trim().slice(0, 53)}'s team` : "My team");
+
+/** The team of `who`, made for them (a personal team) when they are in none. */
+export async function ensureTeam(cloud: Cloud, who: Who): Promise<{ team: Team; created: boolean }> {
+  const team = await teamOf(cloud, who.email);
+  if (team) return { team, created: false };
+  const made = await createTeam(cloud, who, personalTeamName(who.name));
+  if ("team" in made) return { team: made.team, created: true };
+  // Someone else's request made it in the meantime.
+  const again = await teamOf(cloud, who.email);
+  if (!again) throw new Error("no team could be made");
+  return { team: again, created: false };
 }
 
 /**
