@@ -41,6 +41,11 @@ const SCHEMES: Partial<Record<DetectorV1Id, Scheme>> = {
     upstream: /create employee record/i,
     names: "the employee record's change history and onboarding",
   },
+  post_termination_payroll: {
+    subject: "employee_record",
+    upstream: /payroll master|payroll bank|bank details|edit payroll|hr/i,
+    names: "the personnel file, payroll bank change history and change log",
+  },
   shell_service_supplier: {
     subject: "supplier",
     upstream: /supplier onboarding|supplier master|supplier bank|bank details|vendor/i,

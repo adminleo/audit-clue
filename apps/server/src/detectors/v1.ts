@@ -1,7 +1,7 @@
 /**
  * Component 1 — Independently switchable Deterministic ClickHouse Detectors (v1).
  *
- * Implements 15 generic forensic detectors beyond v0:
+ * Implements 17 generic forensic detectors beyond v0:
  *   1. ghost_payroll               — mid-year hourly hires with zero pay variance & zero expenses
  *   2. duplicate_ap_altered        — same (supplier, amount) within 3–30 d under altered invoice numbers (excl. reversals)
  *   3. manual_wires                — manual GL WIRE- journals to undisclosed single payees / self-approved outside delegation
@@ -17,6 +17,8 @@
  *  13. year_end_reclass            — self-approved year-end journals moving expense into assets, outside delegations
  *  14. shell_service_supplier      — sparse round-dollar service AP below authority limit paid far faster than norm
  *  15. roundtrip_sales_funding     — recurring company cash outflows followed within days by matching customer receipts
+ *  16. duplicate_expense_claim     — same employee submitting exact non-round expense claims within a short reuse window
+ *  17. post_termination_payroll    — flat payroll continuing after final/separation pay (or regime shift) with zero activity
  *
  * Every detector:
  *   - Can be switched ON/OFF independently via `DetectorV1Switches`.
@@ -49,6 +51,8 @@ export const DETECTOR_V1_IDS = [
   "year_end_reclass",
   "shell_service_supplier",
   "roundtrip_sales_funding",
+  "duplicate_expense_claim",
+  "post_termination_payroll",
 ] as const;
 
 export type DetectorV1Id = (typeof DETECTOR_V1_IDS)[number];
@@ -207,7 +211,7 @@ function buildEntityMatcher(names: string[]): (memo: string) => string | null {
 const zScore = (k: number, n: number, p: number) =>
   n && p > 0 && p < 1 ? (k - n * p) / Math.sqrt(n * p * (1 - p)) : 0;
 
-/** Reference ClickHouse SQL templates for each of the 15 v1 detectors (all strictly read-only). */
+/** Reference ClickHouse SQL templates for each of the 17 v1 detectors (all strictly read-only). */
 export const DETECTOR_SQL_TEMPLATES: Record<DetectorV1Id, string> = {
   ghost_payroll: `WITH pay AS (
     SELECT extract(memo, 'employee ([0-9]+)') AS emp, count() AS n, min(posting_date) AS first_d,
@@ -322,6 +326,20 @@ export const DETECTOR_SQL_TEMPLATES: Record<DetectorV1Id, string> = {
   )
   SELECT cr.tx_id AS receipt_tx, outf.tx_id AS outflow_tx, outf.dt AS out_d, cr.dt AS rec_d, outf.amt AS out_amt, cr.amt AS rec_amt
   FROM cr JOIN outf ON abs(outf.amt - cr.amt) <= cr.amt * 0.03 AND dateDiff('day', outf.dt, cr.dt) BETWEEN 0 AND 6`,
+
+  duplicate_expense_claim: `WITH ec AS (
+    SELECT tx_id, min(posting_date) AS dt, any(document_number) AS doc_no,
+      extract(memo, 'employee ([0-9]+)') AS emp, round(sum(toFloat64(debit)), 2) AS amt
+    FROM ledger WHERE source = 'Expense Claims' AND debit > 0 GROUP BY tx_id
+  )
+  SELECT a.emp, a.amt, a.tx_id AS tx1, b.tx_id AS tx2, dateDiff('day', a.dt, b.dt) AS gap
+  FROM ec AS a JOIN ec AS b ON a.emp = b.emp AND a.amt = b.amt AND a.tx_id != b.tx_id
+    AND a.doc_no != b.doc_no AND dateDiff('day', a.dt, b.dt) BETWEEN 0 AND 24
+  WHERE round(a.amt * 100) % 100 != 0 AND a.amt >= 20`,
+
+  post_termination_payroll: `SELECT extract(memo, 'employee ([0-9]+)') AS emp, tx_id, min(posting_date) AS dt,
+    any(memo) AS memo, round(sumIf(toFloat64(debit), account ILIKE '%wage%' OR account ILIKE '%salar%'), 2) AS amt
+  FROM ledger WHERE source = 'Payroll' AND debit > 0 GROUP BY emp, tx_id ORDER BY emp, dt`,
 };
 
 function peerRate(flagged: Set<string>, pop: string[], titles: Map<string, string>, pid: string): number {
@@ -1780,6 +1798,245 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         unavailableReason: null,
         findings,
         sqlTemplate: DETECTOR_SQL_TEMPLATES.roundtrip_sales_funding,
+      });
+    }
+  }
+
+  // ---- 16. duplicate_expense_claim ----
+  if (isEnabled("duplicate_expense_claim", switches)) {
+    const byClaim = new Map<string, { e: EntryAgg; emp: string; docNo: string; amt: number }>();
+    for (const e of allEntries) {
+      if (
+        !/expense/i.test(e.source) ||
+        e.totalDebit <= 0 ||
+        reversedEntries.has(e.txId) ||
+        /\b(reversal|void|correction)\b/i.test(e.rawMemo)
+      ) {
+        continue;
+      }
+      const emp = extractEmpNo(e.memo) ?? extractEmpNo(e.rawMemo);
+      if (!emp) continue;
+      const docNo = e.docNo || e.txId;
+      const key = `${emp}|${docNo}`;
+      const prev = byClaim.get(key);
+      if (prev) prev.amt = Math.round((prev.amt + e.totalDebit) * 100) / 100;
+      else byClaim.set(key, { e, emp, docNo, amt: Math.round(e.totalDebit * 100) / 100 });
+    }
+    const claims = [...byClaim.values()];
+    if (!claims.length) {
+      pushUnavailable("duplicate_expense_claim", "no Expense Claims entries naming an employee");
+    } else {
+      const allClaimants = new Set(claims.map((c) => c.emp));
+      type ClaimRec = (typeof claims)[number];
+      type DupPair = { first: ClaimRec; second: ClaimRec; amt: number; gap: number };
+      const byEmpAmt = new Map<string, ClaimRec[]>();
+      for (const c of claims) {
+        // Non-round amounts with cents >= 20 exclude fixed per-diem/parking allowances and trivial charges.
+        if (c.amt < 20 || Math.round(c.amt * 100) % 100 === 0) continue;
+        const k = `${c.emp}|${c.amt.toFixed(2)}`;
+        const list = byEmpAmt.get(k);
+        if (list) list.push(c);
+        else byEmpAmt.set(k, [c]);
+      }
+
+      const pairsByEmp = new Map<string, DupPair[]>();
+      for (const cs of byEmpAmt.values()) {
+        if (cs.length < 2) continue;
+        const sorted = [...cs].sort((a, b) => a.e.date.localeCompare(b.e.date) || a.e.txId.localeCompare(b.e.txId));
+        const gaps: number[] = [];
+        for (let i = 0; i < sorted.length - 1; i++) {
+          const g = daysBetween(sorted[i]!.e.date, sorted[i + 1]!.e.date);
+          if (Number.isFinite(g)) gaps.push(g);
+        }
+        if (gaps.length >= 2) {
+          const med = median(gaps);
+          const isMonthlySub = med >= 25 && med <= 35 && gaps.every((g) => Math.abs(g - med) <= 5);
+          const isRegularPeriodic = gaps.length >= 3 && med >= 6 && gaps.every((g) => Math.abs(g - med) <= 3);
+          if (isMonthlySub || isRegularPeriodic) continue;
+        }
+        // Short reuse window (<= 24 days) strictly excludes monthly subscriptions (~28-31 days apart).
+        for (let i = 0; i < sorted.length - 1; i++) {
+          const a = sorted[i]!;
+          const b = sorted[i + 1]!;
+          if (a.e.txId === b.e.txId || a.docNo === b.docNo) continue;
+          const gap = daysBetween(a.e.date, b.e.date);
+          if (!Number.isFinite(gap) || gap < 0 || gap > 24) continue;
+          const list = pairsByEmp.get(a.emp);
+          const pair: DupPair = { first: a, second: b, amt: a.amt, gap };
+          if (list) list.push(pair);
+          else pairsByEmp.set(a.emp, [pair]);
+          i += 1;
+        }
+      }
+
+      const flagged: Array<{ pid: string; pairs: DupPair[] }> = [];
+      for (const [emp, pairs] of pairsByEmp) {
+        const pid = empToPerson.get(emp);
+        if (!pid) continue;
+        const ordered = [...pairs].sort((a, b) => a.gap - b.gap || b.amt - a.amt);
+        if (ordered.length >= 2 || (ordered.length === 1 && ordered[0]!.amt >= 75 && ordered[0]!.gap <= 20)) {
+          flagged.push({ pid, pairs: ordered });
+        }
+      }
+
+      const base = flagged.length / Math.max(allClaimants.size, 1);
+      const findings: DetectorFinding[] = flagged.map(({ pid, pairs }) => {
+        const best = pairs[0]!;
+        const cands = [
+          best.first.e.txId,
+          best.second.e.txId,
+          ...(pairs[1] ? [pairs[1]!.first.e.txId, pairs[1]!.second.e.txId] : []),
+        ];
+        const maxGap = Math.max(...pairs.map((p) => p.gap));
+        return {
+          detectorId: "duplicate_expense_claim",
+          patternId: "P3",
+          personId: pid,
+          txId: cands[0]!,
+          additionalTxIds: cands.slice(1),
+          reason: `${pairs.length} duplicate non-round expense claim pair(s) within 0-${maxGap} d under distinct claim numbers (e.g. USD ${best.amt.toFixed(2)} on ${best.first.e.date} & ${best.second.e.date})`,
+          settlingDocument: "expense_claim + expense_receipt (both claims of the duplicate pair)",
+          zipPaths: ["policy/POL-EXP.html"],
+          weight: round3(clamp(pairs.length >= 2 ? 0.8 + 0.05 * pairs.length : 0.65)),
+          baseRate: round3(base),
+        };
+      });
+      results.push({
+        detectorId: "duplicate_expense_claim",
+        available: true,
+        unavailableReason: null,
+        findings,
+        sqlTemplate: DETECTOR_SQL_TEMPLATES.duplicate_expense_claim,
+      });
+    }
+  }
+
+  // ---- 17. post_termination_payroll ----
+  if (isEnabled("post_termination_payroll", switches)) {
+    type PayRow = { txId: string; date: string; memo: string; rawMemo: string; amt: number };
+    const byEmp = new Map<string, PayRow[]>();
+    for (const e of allEntries) {
+      if (!/payroll/i.test(e.source) || reversedEntries.has(e.txId)) continue;
+      const emp = extractEmpNo(e.memo) ?? extractEmpNo(e.rawMemo);
+      if (!emp || !empToPerson.has(emp)) continue;
+      const wageDr = e.lines
+        .filter((l) => l.debit > 0 && /wage|salar|payroll/i.test(l.account))
+        .reduce((s, l) => s + l.debit, 0);
+      const amt = Math.round((wageDr > 0 ? wageDr : e.totalDebit) * 100) / 100;
+      if (amt <= 0) continue;
+      const list = byEmp.get(emp);
+      const row: PayRow = { txId: e.txId, date: e.date, memo: e.memo, rawMemo: e.rawMemo, amt };
+      if (list) list.push(row);
+      else byEmp.set(emp, [row]);
+    }
+    if (!byEmp.size) {
+      pushUnavailable("post_termination_payroll", "no Payroll entries naming a staff employee number");
+    } else {
+      const lastOpDateByPid = new Map<string, string>();
+      const bumpOp = (pid: string | null | undefined, dt: string) => {
+        if (!pid) return;
+        const prev = lastOpDateByPid.get(pid);
+        if (!prev || dt > prev) lastOpDateByPid.set(pid, dt);
+      };
+      for (const e of allEntries) {
+        if (/payroll/i.test(e.source)) continue;
+        bumpOp(e.preparerId, e.date);
+        bumpOp(e.approverId, e.date);
+        if (/expense|^sales/i.test(e.source)) {
+          const emp = extractEmpNo(e.memo) ?? extractEmpNo(e.rawMemo);
+          if (emp) bumpOp(empToPerson.get(emp), e.date);
+        }
+      }
+      const stddev = (xs: number[]) => {
+        if (xs.length < 2) return 0;
+        const m = xs.reduce((s, x) => s + x, 0) / xs.length;
+        return Math.sqrt(xs.reduce((s, x) => s + (x - m) ** 2, 0) / xs.length);
+      };
+      const typicalCadence = (rs: PayRow[]) => {
+        const gs: number[] = [];
+        for (let i = 0; i < rs.length - 1; i++) {
+          const g = daysBetween(rs[i]!.date, rs[i + 1]!.date);
+          if (Number.isFinite(g) && g > 0) gs.push(g);
+        }
+        return gs.length ? median(gs) : 30;
+      };
+
+      const matched: Array<{
+        emp: string;
+        pid: string;
+        postRows: PayRow[];
+        cutoffDate: string;
+        mode: "final_marker" | "regime_shift";
+      }> = [];
+      for (const [emp, rawList] of byEmp) {
+        const pid = empToPerson.get(emp)!;
+        const rows = [...rawList].sort((a, b) => a.date.localeCompare(b.date) || a.txId.localeCompare(b.txId));
+        const lastOp = lastOpDateByPid.get(pid) ?? "";
+        const finalIdx = rows.findIndex((r) =>
+          /\b(final|termination|last\s+pay|exit\s+pay|separation)\b/i.test(`${r.rawMemo} ${r.memo}`),
+        );
+        if (finalIdx >= 0 && finalIdx < rows.length - 1) {
+          const finalRow = rows[finalIdx]!;
+          const postRows = rows.slice(finalIdx + 1);
+          const hasRehireMemo = postRows.some((r) => /\b(rehire|re-?instat|return)\b/i.test(`${r.rawMemo} ${r.memo}`));
+          const postStd = stddev(postRows.map((r) => r.amt));
+          const cadence = typicalCadence(rows.slice(0, finalIdx + 1));
+          const firstPostGap = daysBetween(finalRow.date, postRows[0]!.date);
+          if (
+            !hasRehireMemo &&
+            postStd < 0.01 &&
+            postRows.length >= 2 &&
+            (!lastOp || lastOp <= finalRow.date) &&
+            (!Number.isFinite(firstPostGap) || firstPostGap <= Math.max(cadence * 2.2, 65))
+          ) {
+            matched.push({ emp, pid, postRows, cutoffDate: finalRow.date, mode: "final_marker" });
+          }
+          continue;
+        }
+        if (finalIdx < 0 && rows.length >= 6) {
+          for (let k = 2; k <= rows.length - 3; k++) {
+            const pre = rows.slice(0, k);
+            const post = rows.slice(k);
+            if (stddev(pre.map((r) => r.amt)) < 10 || stddev(post.map((r) => r.amt)) >= 0.01) continue;
+            const cadence = typicalCadence(pre);
+            const firstPostGap = daysBetween(pre[pre.length - 1]!.date, post[0]!.date);
+            if (
+              (!lastOp || lastOp < post[0]!.date) &&
+              (!Number.isFinite(firstPostGap) || firstPostGap <= Math.max(cadence * 2.2, 65))
+            ) {
+              matched.push({
+                emp,
+                pid,
+                postRows: post,
+                cutoffDate: pre[pre.length - 1]!.date,
+                mode: "regime_shift",
+              });
+              break;
+            }
+          }
+        }
+      }
+
+      const base = matched.length / Math.max(byEmp.size, 1);
+      const findings: DetectorFinding[] = matched.map(({ emp, pid, postRows, cutoffDate, mode }) => ({
+        detectorId: "post_termination_payroll",
+        patternId: "P5",
+        personId: hrPeople[0] ?? managerByPerson.get(pid) ?? pid,
+        txId: postRows[0]!.txId,
+        additionalTxIds: postRows.slice(1, 3).map((r) => r.txId),
+        reason: `Employee ${pid} (emp ${emp}) received ${postRows.length} flat post-termination payroll run(s) of USD ${postRows[0]!.amt.toFixed(2)} after ${cutoffDate} with zero subsequent activity (${mode === "final_marker" ? "continuing after final pay" : "fluctuating-to-flat regime shift"})`,
+        settlingDocument:
+          "personnel_file (leave date, HR actions) + bank_change_history + entry_change_history + payee_setup",
+        zipPaths: ["company/staff-directory.csv", "company/access-rights.csv"],
+        weight: round3(clamp(0.75 + 0.05 * Math.min(postRows.length, 5))),
+        baseRate: round3(base),
+      }));
+      results.push({
+        detectorId: "post_termination_payroll",
+        available: true,
+        unavailableReason: null,
+        findings,
+        sqlTemplate: DETECTOR_SQL_TEMPLATES.post_termination_payroll,
       });
     }
   }

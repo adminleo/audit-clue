@@ -479,18 +479,22 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
         (a) =>
           a !== dr &&
           !/\.bank_change$/.test(a.item.field) &&
-          a.fact.value === acct &&
+          acctId(a) === acct &&
           !a.subject &&
           a.item.person_id &&
           a.item.person_id === dr.party?.person_id,
       );
-      if (sharedHolder) {
-        set(
-          dr,
-          "supports",
-          docLabel(sharedHolder.doc),
-          `redirected supplier bank account to ${acct} tied to ${who(dr.party!)}`,
-        );
+      const sharedAddrOnAcct = drafts.find(
+        (a) =>
+          a.doc.subject.account === acct &&
+          a.item.stance === "supports" &&
+          a.item.person_id &&
+          a.item.person_id === dr.party?.person_id &&
+          /\.(keyed_address|holder_address)$/.test(a.item.field),
+      );
+      const tiedDoc = sharedHolder?.doc ?? sharedAddrOnAcct?.doc;
+      if (tiedDoc) {
+        set(dr, "supports", docLabel(tiedDoc), `redirected bank account to ${acct} tied to ${who(dr.party!)}`);
       } else if (notice || sameDocDup) {
         const refDoc = notice ? docLabel(notice.doc) : docLabel(sameDocDup!.doc);
         set(
@@ -645,7 +649,7 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
     }
   }
 
-  // ---- Invariant 3: Expense claim form line amounts vs. merchant receipts ----
+  // ---- Invariant 3: Expense claim form line amounts vs. merchant receipts (incl. cross-claim duplicate receipts) ----
   if (invSw.claimVsReceipt !== false) {
     const claimDocs = bundle.filter((d) => d.kind === "claim_form");
     const receiptDocs = bundle.filter((d) => d.kind === "expense_receipt");
@@ -653,12 +657,43 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
       const m = filename.match(/\.(\d+)\.[^.]+$/);
       return m ? Number(m[1]) : null;
     };
+    type ClaimLineRecord = {
+      claimDoc: DocFacts;
+      claimNo: string;
+      claimantId: string | null;
+      lineDr: Draft;
+      merchant: string;
+      date: string | null;
+      amt: string;
+      rcptNo: string | null;
+    };
+    type ClaimSummary = {
+      claimDoc: DocFacts;
+      claimantId: string | null;
+      lineCount: number;
+      overclaimedCount: number;
+      matchedCount: number;
+      duplicateCount: number;
+    };
+    const allClaimLines: ClaimLineRecord[] = [];
+    const claimSummaries = new Map<DocFacts, ClaimSummary>();
+
     for (const claimDoc of claimDocs) {
-      const lineDrafts = drafts.filter((d) => d.doc === claimDoc && d.item.field === "claim_form.line");
+      const rawLines = drafts.filter((d) => d.doc === claimDoc && d.item.field === "claim_form.line");
+      const lineDrafts = rawLines.length
+        ? rawLines
+        : drafts.filter(
+            (d) =>
+              d.doc === claimDoc && (d.item.field === "claim_form.claimed" || d.item.field === "claim_form.amount"),
+          );
       if (!lineDrafts.length) continue;
       const claimantId =
         drafts.find((d) => d.doc === claimDoc && d.item.field === "claim_form.claimant")?.party?.person_id ??
         claimDoc.subject.person_id;
+      const claimNo =
+        claimDoc.facts.find((f) => f.field === "claim_form.claim_no")?.value ??
+        claimDoc.ref.document_id ??
+        claimDoc.ref.filename;
       const matchingReceipts = receiptDocs.filter(
         (r) => claimDocs.length === 1 || r.ref.tx_ids.some((tx) => claimDoc.ref.tx_ids.includes(tx)),
       );
@@ -670,6 +705,7 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
         const parts = (lineDr.fact.detail ?? "").split(" | ");
         const lineNum = Number(parts[0]?.match(/line\s+(\d+)/i)?.[1] ?? "0");
         const lineMerchant = normName(parts[1] ?? "");
+        const lineDate = (parts[2] ?? "").match(/\b(\d{4}-\d{2}-\d{2})\b/)?.[1] ?? null;
 
         let rcptDoc = matchingReceipts.find(
           (r) => !usedReceipts.has(r) && lineNum > 0 && receiptLineNo(r.ref.filename) === lineNum,
@@ -689,12 +725,29 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
         ) {
           rcptDoc = matchingReceipts[0]!;
         }
+        const rcptNo = rcptDoc?.facts.find((f) => f.field === "expense_receipt.number")?.value ?? null;
+        const rcptMerchant = normName(rcptDoc?.facts.find((f) => f.field === "expense_receipt.merchant")?.value ?? "");
+        const rcptDate =
+          rcptDoc?.facts.find((f) => f.field === "expense_receipt.date")?.value.match(/\b(\d{4}-\d{2}-\d{2})\b/)?.[1] ??
+          null;
+        const claimed = Number(lineDr.fact.value);
+        if (Number.isFinite(claimed)) {
+          allClaimLines.push({
+            claimDoc,
+            claimNo,
+            claimantId,
+            lineDr,
+            merchant: lineMerchant || rcptMerchant,
+            date: lineDate ?? rcptDate,
+            amt: claimed.toFixed(2),
+            rcptNo,
+          });
+        }
         if (!rcptDoc) continue;
         usedReceipts.add(rcptDoc);
 
         const rcptAmtDr = drafts.find((d) => d.doc === rcptDoc && d.item.field === "expense_receipt.amount");
         if (!rcptAmtDr) continue;
-        const claimed = Number(lineDr.fact.value);
         const receiptAmt = Number(rcptAmtDr.fact.value);
         if (!Number.isFinite(claimed) || !Number.isFinite(receiptAmt)) continue;
 
@@ -723,13 +776,73 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
         }
       }
 
-      if (overclaimedCount === 0 && matchedCount === lineDrafts.length) {
+      claimSummaries.set(claimDoc, {
+        claimDoc,
+        claimantId,
+        lineCount: lineDrafts.length,
+        overclaimedCount,
+        matchedCount,
+        duplicateCount: 0,
+      });
+    }
+
+    // Cross-claim duplicate check: two distinct claim forms reusing the same receipt number or identical (merchant, date, amount).
+    for (let i = 0; i < allClaimLines.length; i++) {
+      const a = allClaimLines[i]!;
+      for (let j = i + 1; j < allClaimLines.length; j++) {
+        const b = allClaimLines[j]!;
+        if (
+          a.claimDoc === b.claimDoc ||
+          a.claimNo === b.claimNo ||
+          (a.claimDoc.ref.document_id && a.claimDoc.ref.document_id === b.claimDoc.ref.document_id)
+        ) {
+          continue;
+        }
+        const samePerson = Boolean(a.claimantId && b.claimantId && a.claimantId === b.claimantId);
+        const sameReceipt = Boolean(a.rcptNo && b.rcptNo && a.rcptNo.toLowerCase() === b.rcptNo.toLowerCase());
+        const sameExpense =
+          samePerson &&
+          a.amt === b.amt &&
+          Boolean(a.date && b.date && a.date === b.date) &&
+          Boolean(a.merchant && b.merchant && a.merchant === b.merchant);
+        if (!sameReceipt && !sameExpense) continue;
+        // Require same claimant when claimant IDs are present on both forms (prevents flagging two colleagues sharing a receipt number format).
+        if (a.claimantId && b.claimantId && !samePerson) continue;
+        const pid = a.claimantId ?? b.claimantId;
+        if (pid) {
+          a.lineDr.item.person_id ??= pid;
+          b.lineDr.item.person_id ??= pid;
+        }
+        const tag = sameReceipt ? `receipt ${a.rcptNo} (${a.amt})` : `${a.merchant} on ${a.date} (${a.amt})`;
+        set(a.lineDr, "supports", docLabel(b.claimDoc), `duplicate claim: same ${tag} also claimed on ${b.claimNo}`);
+        set(b.lineDr, "supports", docLabel(a.claimDoc), `duplicate claim: same ${tag} also claimed on ${a.claimNo}`);
+        const sumA = claimSummaries.get(a.claimDoc);
+        const sumB = claimSummaries.get(b.claimDoc);
+        if (sumA) sumA.duplicateCount += 1;
+        if (sumB) sumB.duplicateCount += 1;
+      }
+    }
+
+    for (const summary of claimSummaries.values()) {
+      if (
+        summary.overclaimedCount === 0 &&
+        summary.duplicateCount === 0 &&
+        summary.matchedCount === summary.lineCount
+      ) {
         const totalDr = drafts.find(
-          (d) => d.doc === claimDoc && (d.item.field === "claim_form.claimed" || d.item.field === "claim_form.amount"),
+          (d) =>
+            d.doc === summary.claimDoc &&
+            d.item.stance === "neutral" &&
+            (d.item.field === "claim_form.claimed" || d.item.field === "claim_form.amount"),
         );
         if (totalDr) {
-          if (claimantId) totalDr.item.person_id ??= claimantId;
-          set(totalDr, "refutes", "expense receipt invariant", `all ${matchedCount} claimed line(s) match receipts`);
+          if (summary.claimantId) totalDr.item.person_id ??= summary.claimantId;
+          set(
+            totalDr,
+            "refutes",
+            "expense receipt invariant",
+            `all ${summary.matchedCount} claimed line(s) match receipts`,
+          );
         }
       }
     }
@@ -798,6 +911,43 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
           docLabel(leaveDr!.doc),
           `bank change on ${changedOn} occurred during active employment (before leave date ${leaveDate})`,
         );
+      }
+    }
+
+    // Link entry_change_history bank_change actors to confirmed post-termination payroll bank redirects (without blaming victims).
+    const postTermBankChanges = byField("bank_change_history.payroll_bank_change").filter(
+      (d) => d.item.stance === "supports",
+    );
+    for (const dr of byField("change_history.bank_change")) {
+      if (dr.item.stance !== "neutral" || !dr.party) continue;
+      const ptc = postTermBankChanges.find((p) => p.fact.value === dr.fact.value);
+      if (ptc) {
+        set(
+          dr,
+          "supports",
+          docLabel(ptc.doc),
+          `redirected payroll bank account to ${dr.fact.value} after employee leave date (unverified bank notice)`,
+        );
+        continue;
+      }
+      const targetPid = dr.fact.detail?.match(/\bp-\d{5}\b/)?.[0] ?? null;
+      const changedOn = dr.fact.detail?.match(/\b(\d{4}-\d{2}-\d{2})\b/)?.[1] ?? null;
+      if (targetPid && changedOn) {
+        const leaveDr = leaveDates.find((l) => (l.item.person_id ?? l.doc.subject.person_id) === targetPid);
+        const leaveDate = leaveDr?.fact.value.match(/\b(\d{4}-\d{2}-\d{2})\b/)?.[1] ?? null;
+        const rehireAction = hrActions.find(
+          (h) =>
+            (h.doc.subject.person_id === targetPid || h.item.person_id === targetPid) &&
+            /rehire|resignation_withdrawn/i.test(h.fact.value),
+        );
+        if (leaveDate && changedOn >= leaveDate && !rehireAction) {
+          set(
+            dr,
+            "supports",
+            docLabel(leaveDr!.doc),
+            `redirected payroll bank account of ${targetPid} to ${dr.fact.value} on ${changedOn} after leave date ${leaveDate} (unverified bank notice)`,
+          );
+        }
       }
     }
 
@@ -870,11 +1020,19 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
       edges.push({ ...edge, source: account });
     }
   }
-  // A payee account whose first payment was someone's payroll or expense refund belongs to that person.
+  // A payee account whose first payment was someone's payroll or expense refund belongs to that person,
+  // except when that account is a post-termination payroll redirect on the terminated victim's own record.
+  const postTermRedirects = byField("bank_change_history.payroll_bank_change").filter(
+    (d) => d.item.stance === "supports",
+  );
   for (const dr of drafts.filter((d) => d.fact.field.endsWith(".first_payment"))) {
     const owner = ctx.entryOwners?.get(dr.fact.value);
     const account = dr.doc.subject.account;
     if (!owner || !account) continue;
+    const isRedirectVictim = postTermRedirects.some(
+      (p) => p.fact.value === account && (p.item.person_id ?? p.doc.subject.person_id) === owner.person_id,
+    );
+    if (isRedirectVictim) continue;
     set(dr, "supports", `ledger ${owner.tx_id}`, `${owner.source} of employee ${owner.employee_no}`);
     dr.item.person_id = owner.person_id;
     nodes.set(account, { id: account, type: "bank_account", label: account });

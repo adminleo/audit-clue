@@ -129,3 +129,58 @@ test("skips proven people and refuted probes unless another unsettled lead share
       ?.tx_ids,
   ).toEqual([separate]);
 });
+
+test("empty unavailable[] bundle never settles a target; pair-required leads wait for two parsed bundles", () => {
+  const unavailLead = lead("l-unavail", [shared, separate, third], 0.9, "Check supplier master", {
+    detector: "goods_3way_bypass_fast_pay",
+    personId: "p-00011",
+  });
+  const dupExpLead = lead("l-dupexp", [fourth, "GJ-2025-0000005"], 0.85, "Check duplicate expense claims", {
+    detector: "duplicate_expense_claim",
+    personId: "p-00012",
+  });
+
+  // First probe returns 0 documents (unavailable[]): MUST NOT mark target settled, falls through to candidate #2.
+  const settledAfterEmpty1 = settledTargetsFromStore([unavailLead], [], [{ _requested_ids: [shared], documents: [] }]);
+  expect(settledAfterEmpty1.has("p-00011")).toBe(false);
+  expect(nextRequest([unavailLead], (id) => id === shared, { settledTargets: settledAfterEmpty1 })?.tx_ids).toEqual([
+    separate,
+  ]);
+
+  // Even when BOTH candidate #1 and #2 return 0 documents (unavailable[]), target stays open and probes candidate #3!
+  const settledAfterEmpty2 = settledTargetsFromStore(
+    [unavailLead],
+    [],
+    [
+      { _requested_ids: [shared], documents: [] },
+      { _requested_ids: [separate], documents: [] },
+    ],
+  );
+  expect(settledAfterEmpty2.has("p-00011")).toBe(false);
+  expect(
+    nextRequest([unavailLead], (id) => id === shared || id === separate, { settledTargets: settledAfterEmpty2 })
+      ?.tx_ids,
+  ).toEqual([third]);
+
+  // A pair-required lead (duplicate_expense_claim) MUST NOT settle after only 1 clean claim bundle;
+  // it requires both legs (>= 2 parsed bundles) before a refutation settles the target.
+  const oneCleanEv = [pbcEvidence("E-DUP-1", "p-00012", "D-CLM-1", "refutes")];
+  const settledOneLeg = settledTargetsFromStore([dupExpLead], oneCleanEv, [
+    { _requested_ids: [fourth], documents: [{ document_id: "D-CLM-1" }] },
+  ]);
+  expect(settledOneLeg.has("p-00012")).toBe(false);
+  expect(nextRequest([dupExpLead], (id) => id === fourth, { settledTargets: settledOneLeg })?.tx_ids).toEqual([
+    "GJ-2025-0000005",
+  ]);
+
+  // Once BOTH claims are parsed and clean (refutes, zero supports), the pair-required lead cleanly settles.
+  const twoCleanEv = [
+    pbcEvidence("E-DUP-1", "p-00012", "D-CLM-1", "refutes"),
+    pbcEvidence("E-DUP-2", "p-00012", "D-CLM-2", "refutes"),
+  ];
+  const settledTwoLegs = settledTargetsFromStore([dupExpLead], twoCleanEv, [
+    { _requested_ids: [fourth], documents: [{ document_id: "D-CLM-1" }] },
+    { _requested_ids: ["GJ-2025-0000005"], documents: [{ document_id: "D-CLM-2" }] },
+  ]);
+  expect(settledTwoLegs.has("p-00012")).toBe(true);
+});
