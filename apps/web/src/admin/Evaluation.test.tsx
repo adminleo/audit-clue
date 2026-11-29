@@ -2,8 +2,8 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router";
-import type { EvalCulprit, Rehearsal } from "@audit-clue/contracts";
-import { Evaluation, PracticeScores, RehearsalScores, SyntheticScores } from "./Evaluation.tsx";
+import type { EvalCulprit, EvalFreeData, Rehearsal } from "@audit-clue/contracts";
+import { Evaluation, FreeDataScores, PracticeScores, RehearsalScores, SyntheticScores } from "./Evaluation.tsx";
 
 test("the Admin index renders its evaluation and controls on a direct visit", () => {
   const page = renderToStaticMarkup(
@@ -141,4 +141,28 @@ test("Final rehearsal: both suites added up per order and budget, sealed half an
   expect(page).toContain("P6");
   expect(page).toContain("abc1234");
   expect(renderToStaticMarkup(<RehearsalScores r={null} />)).toContain("Not run yet");
+});
+
+test("FreeDataScores reports single pattern matches as listed", () => {
+  const free: EvalFreeData = {
+    flagged: 10,
+    flagged_culprits: 6,
+    listed: 6,
+    listed_culprits: 6,
+    top_hits: 6,
+    culprits: [
+      {
+        name: "Ada Fenwick",
+        person_id: "p-1",
+        rank: 6,
+        signs: 1,
+        listed: true,
+        flags: ["Claims under limit"],
+        scheme: null,
+      },
+    ],
+  };
+  const page = renderToStaticMarkup(<FreeDataScores f={free} total={6} />);
+  expect(page).toContain("Listed: pattern match or 2+ warning signs");
+  expect(page).toContain("6 of 6");
 });

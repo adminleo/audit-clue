@@ -940,6 +940,23 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
     );
     if (selfConflict) {
       set(dr, "supports", docLabel(dr.doc), `entered payee setup tied to own account or address (${who(dr.party!)})`);
+      continue;
+    }
+    const addrConflict = drafts.find(
+      (o) =>
+        o !== dr &&
+        o.doc === dr.doc &&
+        o.item.stance === "supports" &&
+        o.item.field === "payee_setup.keyed_address" &&
+        /differs from registered address/i.test(o.item.compared_to?.value ?? ""),
+    );
+    if (addrConflict) {
+      set(
+        dr,
+        "supports",
+        addrConflict.item.compared_to?.source ?? docLabel(dr.doc),
+        `entered payee setup with address contradicting registered address (${who(dr.party!)})`,
+      );
     }
   }
 

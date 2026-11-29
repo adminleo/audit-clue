@@ -9,17 +9,17 @@
  * and narrative so the audit trail updates dynamically in place — new document checks and lane changes animate live.
  */
 import { type ReactNode, useEffect, useState } from "react";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { motion, useReducedMotion } from "motion/react";
+import { Link } from "react-router";
 import { z } from "zod";
 import { WbCaseFile, WbRequests, WbSent, type WbSourceRef, type WbSuggestion, WbTest } from "@audit-clue/contracts";
 import { api } from "../api.ts";
 import { useLlmEnabled } from "../components/llm.ts";
-import { RequestedRecords, RequestReason } from "../components/RequestReason.tsx";
 import { EASE_OUT } from "../motion.tsx";
 import { RelatedReviews } from "../pages/ExpenseReviews.tsx";
 import { useDecide, useWb, useWbCtx } from "./data.tsx";
 import { n, usd } from "./format.ts";
-import { Btn, ConfirmDialog, ErrorLine, Num, SourceChip, STATE_LABEL, STRENGTH_LABEL, Working } from "./ui.tsx";
+import { Btn, ErrorLine, Num, SourceChip, STATE_LABEL, STRENGTH_LABEL, Working } from "./ui.tsx";
 
 const Tests = z.array(WbTest);
 const STEP_MS = 900;
@@ -271,10 +271,10 @@ export function buildAuditTrailSteps(opts: {
     const s = reqState.openSuggestion;
     steps.push({
       kind: "document_request",
-      title: "Additional document request? (Yes / No)",
+      title: "Document request suggested",
       text: `${s.label}: ${s.purpose}`,
       lane: "open",
-      contrast: `Choosing Yes requests ${s.tx_ids.join(", ")} (${unitsLabel(s.units)}) and updates this audit trail live; choosing No skips the request at 0 units.`,
+      contrast: `Requesting ${s.tx_ids.join(", ")} would cost ${unitsLabel(s.units)}. Requests are decided on the Requests page, never from the trail.`,
       extra: documentRequestExtra,
     });
   } else if (reqState.declinedSuggestion) {
@@ -330,9 +330,6 @@ export function AuditReplay({ caseId }: { caseId: string }) {
   const reqState = caseRequestState(caseId, requests.data);
 
   const [shown, setShown] = useState(() => (replayedCases().includes(caseId) ? Infinity : 1));
-  const [confirming, setConfirming] = useState<WbSuggestion | null>(null);
-  const [sendBusy, setSendBusy] = useState(false);
-  const [decideBusy, setDecideBusy] = useState(false);
   const [sendError, setSendError] = useState<string | undefined>();
   const [trailNotice, setTrailNotice] = useState<string | null>(null);
   const [refining, setRefining] = useState(false);
@@ -342,72 +339,6 @@ export function AuditReplay({ caseId }: { caseId: string }) {
   const caseReview = f ? (refineReport?.case_reviews.find((c) => c.person_id === f.card.person_id) ?? null) : null;
   const plan = requests.data;
   const openSug = reqState.openSuggestion;
-  const affordable = !!plan && !!openSug && plan.used + openSug.units <= plan.budget;
-
-  async function approveAndSend() {
-    if (!confirming || !plan || sendBusy) return;
-    if (!plan.dataset || plan.used + confirming.units > plan.budget) return;
-    setSendBusy(true);
-    setSendError(undefined);
-    try {
-      const sent = await api(`/api/wb/requests/${encodeURIComponent(confirming.suggestion_id)}/send`, WbSent, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          confirm: true,
-          dataset: plan.dataset,
-          tx_ids: confirming.tx_ids,
-          max_units: plan.dry_run ? 0 : confirming.units,
-          dry_run: plan.dry_run,
-        }),
-      });
-      setConfirming(null);
-      if (sent.error) {
-        showToast({ text: `Not sent: ${sent.error}`, decision_id: null, error: true });
-      } else if (sent.mode === "dry_run") {
-        showToast({ text: "Dry run logged — 0 units spent.", decision_id: null });
-        setTrailNotice(
-          "Dry run logged (no live units spent). Switch AUDIT_CLUE_DRY_RUN=0 for live document retrieval.",
-        );
-      } else {
-        showToast({
-          text: `Received ${n(sent.documents.length)} document${sent.documents.length === 1 ? "" : "s"} (${unitsLabel(sent.units)}) — updating audit trail.`,
-          decision_id: null,
-        });
-        setTrailNotice(
-          `Audit trail updated dynamically with ${n(sent.documents.length)} returned document${sent.documents.length === 1 ? "" : "s"} (${sent.tx_ids.join(", ")}).`,
-        );
-      }
-      setShown(Infinity);
-      refresh();
-    } catch (err) {
-      setSendError((err as Error).message);
-    }
-    setSendBusy(false);
-  }
-
-  async function declineSuggestion(s: WbSuggestion) {
-    if (decideBusy) return;
-    setDecideBusy(true);
-    setSendError(undefined);
-    try {
-      const ok = await decide(
-        {
-          target: { kind: "suggestion", id: s.suggestion_id },
-          action: "skip",
-          reason: "Declined additional document request in audit trail",
-        },
-        `Declined additional document request (${s.label}) — 0 units spent.`,
-      );
-      if (ok) {
-        setTrailNotice(`Declined "${s.label}" (0 units spent) — audit trail updated.`);
-        setShown(Infinity);
-      }
-    } finally {
-      setDecideBusy(false);
-    }
-  }
-
   async function runGeminiRefineForCase() {
     if (!f || refining) return;
     setRefining(true);
@@ -463,29 +394,18 @@ export function AuditReplay({ caseId }: { caseId: string }) {
               </ul>
             )}
             <div className="flex flex-wrap items-center gap-2 pt-1">
-              <Btn
-                kind="primary"
-                size="sm"
-                disabled={!affordable || sendBusy || decideBusy}
-                onClick={() => {
-                  setSendError(undefined);
-                  setConfirming(openSug);
-                }}
+              <Link
+                to={`/app/requests?review=${encodeURIComponent(openSug.suggestion_id)}`}
+                className="text-[13px] font-medium text-ink underline underline-offset-2"
               >
-                Yes — request document ({unitsLabel(plan.dry_run ? 0 : openSug.units)})
-              </Btn>
-              <Btn size="sm" disabled={sendBusy || decideBusy} onClick={() => void declineSuggestion(openSug)}>
-                No — skip request
-              </Btn>
+                Review on the Requests page →
+              </Link>
               {llm && (
                 <Btn size="sm" disabled={refining} onClick={() => void runGeminiRefineForCase()}>
                   {refining ? "Refining with Gemini…" : "Refine with Gemini"}
                 </Btn>
               )}
             </div>
-            {!affordable && (
-              <p className="text-[12px] text-muted">This request exceeds the remaining dataset unit budget.</p>
-            )}
           </div>
         )}
         {!openSug && llm && (
@@ -692,42 +612,6 @@ export function AuditReplay({ caseId }: { caseId: string }) {
       {!done && (
         <p className="mt-4 text-[13px] text-muted">Tap any evidence chip to see the rows or document behind it.</p>
       )}
-
-      <AnimatePresence>
-        {confirming && plan && (
-          <ConfirmDialog
-            title="Review additional document request"
-            confirm={sendBusy ? "Sending…" : plan.dry_run ? "Run dry run" : "Approve & request"}
-            busy={sendBusy}
-            confirmDisabled={!plan.dataset || plan.used + confirming.units > plan.budget}
-            onCancel={() => {
-              if (!sendBusy) setConfirming(null);
-            }}
-            onConfirm={() => void approveAndSend()}
-          >
-            <div className="space-y-4">
-              <RequestedRecords label={confirming.label} entries={confirming.tx_ids} />
-              <RequestReason
-                request={{ suggestion_id: confirming.suggestion_id, tx_ids: confirming.tx_ids }}
-                fallback={confirming.purpose}
-                enabled={llm}
-              />
-            </div>
-            <p className="mt-3 font-medium">
-              Estimated cost: {unitsLabel(plan.dry_run ? 0 : confirming.units)}. Budget remaining:{" "}
-              {unitsLabel(Math.max(0, plan.budget - plan.used))}.
-            </p>
-            {plan.dry_run && (
-              <p className="mt-2 text-muted">
-                A dry run logs the request locally. A live request would use {unitsLabel(confirming.units)}.
-              </p>
-            )}
-            <div className="mt-2">
-              <ErrorLine error={sendError} />
-            </div>
-          </ConfirmDialog>
-        )}
-      </AnimatePresence>
     </section>
   );
 }

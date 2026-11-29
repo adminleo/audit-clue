@@ -163,6 +163,11 @@ const BENEFIT: { field: RegExp; text?: RegExp; label: string }[] = [
     text: /also used by (?:p-\d+|supplier-\d+|customer-\d+)/i,
     label: "shares a bank account with a counterparty or another employee",
   },
+  {
+    field: /\.entered_by$/,
+    text: /address contradicting registered address/i,
+    label: "entered off-registry payee account with falsified address",
+  },
 ];
 
 /** Reader findings that show a bypassed control or a false record. */
