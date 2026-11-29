@@ -1,16 +1,17 @@
 /**
  * The accusation on the case page, so the case explains itself from the conclusion back to the records: the verdict,
  * the proof check with each check opening the document it rests on, the documents by file name and the entries.
- * Every chip opens the original in the evidence panel. Freigeben stays on its own page (phone step-up). The proof
+ * Every chip opens the original in the evidence panel. Sending in the verdict is at the bottom of the case
+ * (SendVerdict, with the phone step-up). The proof
  * check reads only documents already received: it spends no units.
  */
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router";
+import { Link, useLocation } from "react-router";
 import { z } from "zod";
+import { ReleaseGate } from "../components/ReleaseGate.tsx";
 import { AccusationDraft, ProofVerdict, WbAround, WbProgress, WbSourceView } from "@audit-clue/contracts";
 import { api } from "../api.ts";
 import { useWb, useWbCtx } from "./data.tsx";
-import { CaseTree } from "./trees.tsx";
 import { Btn, SourceChip } from "./ui.tsx";
 
 const Drafts = z.array(AccusationDraft);
@@ -109,12 +110,13 @@ function OneAccusation({ draft, last }: { draft: AccusationDraft; last: Verdict[
           {busy && !proof ? "Checking the proof…" : verdict ? VERDICT[verdict].word : "Proof not checked"}
         </span>
         <span className="ml-auto">
-          <Link
-            to={`/app/accusations/${encodeURIComponent(draft.draft_id)}`}
+          <button
+            type="button"
+            onClick={() => document.getElementById("send-verdict")?.scrollIntoView({ behavior: "smooth" })}
             className={`text-[13px] font-medium hover:underline ${verdict === "proven" ? "text-accent" : "text-muted"}`}
           >
-            {verdict === "proven" ? "Freigeben →" : "Open the draft →"}
-          </Link>
+            Send in the verdict ↓
+          </button>
         </span>
       </div>
 
@@ -128,31 +130,25 @@ function OneAccusation({ draft, last }: { draft: AccusationDraft; last: Verdict[
       </p>
 
       {error && <p className="mt-3 text-[13px] text-fraud">{error}</p>}
-      {proof && <CaseTree personId={draft.person_id} proof={proof} docNames={names} />}
       {proof && (
-        <details className="mt-3 text-[14px]">
-          <summary className="cursor-pointer text-[13px] font-medium text-muted hover:text-ink">
-            The checks in words
-          </summary>
-          <ul className="mt-4 divide-y divide-line border-y border-line" aria-label="Why it is proven">
-            {proof.checks
-              .filter((c) => CHECK[c.id] && c.id !== "quotes_verbatim")
-              .map((c) => (
-                <li key={c.id} className="grid grid-cols-[18px_minmax(0,1fr)] gap-x-2 py-2.5 text-[14px]">
-                  <span aria-hidden className={c.ok ? "text-checked" : "text-fraud"}>
-                    {c.ok ? "✓" : "✗"}
-                  </span>
-                  <div className="min-w-0">
-                    <p className="font-medium">{CHECK[c.id]}</p>
-                    <p className="mt-0.5 text-[13px] text-ink-2">{c.detail}</p>
-                    {c.document_ids.length > 0 && (
-                      <div className="mt-1.5 flex flex-wrap gap-1.5">{c.document_ids.map(docChip)}</div>
-                    )}
-                  </div>
-                </li>
-              ))}
-          </ul>
-        </details>
+        <ul className="mt-4 divide-y divide-line border-y border-line" aria-label="Why it is proven">
+          {proof.checks
+            .filter((c) => CHECK[c.id] && c.id !== "quotes_verbatim")
+            .map((c) => (
+              <li key={c.id} className="grid grid-cols-[18px_minmax(0,1fr)] gap-x-2 py-2.5 text-[14px]">
+                <span aria-hidden className={c.ok ? "text-checked" : "text-fraud"}>
+                  {c.ok ? "✓" : "✗"}
+                </span>
+                <div className="min-w-0">
+                  <p className="font-medium">{CHECK[c.id]}</p>
+                  <p className="mt-0.5 text-[13px] text-ink-2">{c.detail}</p>
+                  {c.document_ids.length > 0 && (
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">{c.document_ids.map(docChip)}</div>
+                  )}
+                </div>
+              </li>
+            ))}
+        </ul>
       )}
       {proof && proof.missing.length > 0 && (
         <p className="mt-3 text-[13px] text-ink-2">
@@ -200,6 +196,26 @@ export function CaseAccusation({ personId }: { personId: string }) {
       ))}
     </section>
   );
+}
+
+/**
+ * The end of the case page: send in the verdict for the person's latest accusation (ReleaseGate, phone step-up).
+ * Opened with #send-verdict (the accusation card's link, old accusation links), the page scrolls to it.
+ */
+export function SendVerdict({ personId }: { personId: string }) {
+  const drafts = useWb("/api/drafts", Drafts);
+  const progress = useWb("/api/wb/progress", WbProgress);
+  const draft = useMemo(
+    () => (drafts.data ?? []).filter((d) => d.person_id === personId).at(-1),
+    [drafts.data, personId],
+  );
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (draft && hash === "#send-verdict") document.getElementById("send-verdict")?.scrollIntoView({ block: "start" });
+  }, [draft, hash]);
+  if (!draft) return null;
+  const verdict = progress.data?.proof.find((p) => p.draft_id === draft.draft_id)?.verdict ?? null;
+  return <ReleaseGate key={draft.draft_id} draft={draft} verdict={verdict} />;
 }
 
 /**
