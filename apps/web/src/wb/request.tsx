@@ -122,7 +122,8 @@ export function RequestCard({ s, plan }: { s: WbSuggestion; plan: WbRequests }) 
             ))}
             {s.tx_ids.length > 3 && <span title={s.tx_ids.slice(3).join(", ")}>+{s.tx_ids.length - 3}</span>}
             <span>
-              · costs {units(plan.dry_run ? 0 : s.units)} · {units(Math.max(0, plan.budget - plan.used))} left
+              · {units(s.units)}
+              {plan.dry_run ? " (dry run: nothing spent)" : ""}
             </span>
           </p>
         </div>
@@ -248,17 +249,27 @@ function RequestReview({ s, plan, onClose }: { s: WbSuggestion; plan: WbRequests
           Related cases: <CaseNames settles={s.settles} />
         </p>
       )}
-      <p className="mt-3 font-medium">
-        Estimated cost: {units(plan.dry_run ? 0 : s.units)}. Budget remaining:{" "}
-        {units(Math.max(0, plan.budget - plan.used))}.
-      </p>
-      {plan.dry_run && (
-        <p className="mt-2 text-muted">
-          A dry run logs the request locally. A live request would use {units(s.units)}.
+      {/* Units are the challenge's score (fewer is better), not an allowance: say what this request costs. A cap only
+          exists if the server sets one (AUDIT_CLUE_BUDGET_<DATASET>), so it is mentioned only when it stops this one. */}
+      {plan.dry_run ? (
+        <p className="mt-3 text-ink-2">
+          <span className="font-medium text-ink">Dry run:</span> nothing is sent and no units are spent. Sent live, this
+          would cost {units(s.units)}.
+        </p>
+      ) : (
+        <p className="mt-3 text-ink-2">
+          <span className="font-medium text-ink">Costs {units(s.units)}.</span> Units are the challenge score: fewer is
+          better. {units(plan.used)} spent so far.
         </p>
       )}
       {!plan.dataset && <p className="mt-2 text-muted">Reload the case to confirm the dataset before sending.</p>}
-      {over && <p className="mt-2 text-muted">This request exceeds the available budget.</p>}
+      {over && (
+        <p className="mt-2 text-fraud">
+          {plan.budget === 0
+            ? `This server has no units to spend: set AUDIT_CLUE_BUDGET_${(plan.dataset ?? "").toUpperCase().replaceAll("-", "_")} in its .env.`
+            : `Over this server's unit cap: ${plan.used} of ${plan.budget} spent.`}
+        </p>
+      )}
       <div className="mt-2">
         <ErrorLine error={error} />
       </div>

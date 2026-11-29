@@ -12,6 +12,7 @@ import { ReleaseGate } from "../components/ReleaseGate.tsx";
 import { AccusationDraft, ProofVerdict, WbAround, WbCaseCard, WbProgress, WbSourceView } from "@audit-clue/contracts";
 import { api } from "../api.ts";
 import { useWb, useWbCtx } from "./data.tsx";
+import { useSession } from "../session.tsx";
 import { Btn, ReasonPrompt, SourceChip, STRENGTH_LABEL } from "./ui.tsx";
 
 const Drafts = z.array(AccusationDraft);
@@ -258,7 +259,7 @@ export function SendVerdict({ personId }: { personId: string }) {
   useEffect(() => {
     if (draft && hash === "#send-verdict") document.getElementById("send-verdict")?.scrollIntoView({ block: "start" });
   }, [draft, hash]);
-  if (!draft) return null;
+  if (!draft) return /^p-\d+$/.test(personId) ? <NoDraft personId={personId} /> : null;
   if (draft.status === "withdrawn") return <Withdrawn draft={draft} />;
   if (draft.status === "sent") return <Sent draft={draft} />;
   const verdict = progress.data?.proof.find((p) => p.draft_id === draft.draft_id)?.verdict ?? null;
@@ -352,6 +353,50 @@ function Withdraw({ draft }: { draft: AccusationDraft }) {
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * No accusation yet: draft one from the person's strongest lead (the server does what `accuse:prepare` does). Nothing
+ * is sent; the draft appears above with its proof check, and this section becomes Freigeben with the phone code.
+ */
+function NoDraft({ personId }: { personId: string }) {
+  const { refresh, showToast } = useWbCtx();
+  const { viewRole } = useSession();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const canDraft = viewRole === "admin" || viewRole === "auditor";
+  async function draft() {
+    setBusy(true);
+    setError(null);
+    try {
+      const d = await api(`/api/wb/cases/c-${encodeURIComponent(personId)}/draft`, AccusationDraft, { method: "POST" });
+      showToast({ text: `Accusation of ${d.name || "this person"} drafted. Nothing was sent.`, decision_id: null });
+      refresh();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+    setBusy(false);
+  }
+  return (
+    <section id="send-verdict" aria-label="Send in the verdict" className="rounded-xl border border-line bg-panel p-5">
+      <h2 className="text-[17px] font-semibold">Send in the verdict</h2>
+      <p className="mt-1.5 max-w-[68ch] text-[14px] text-ink-2">
+        No accusation is drafted for this person yet. Drafting one gathers their strongest lead: the ledger entries, the
+        records it rests on and the reasoning. Nothing is sent: the draft then needs a proof check that says proven,
+        Freigeben and your phone code.
+      </p>
+      <div className="mt-3">
+        {canDraft ? (
+          <Btn kind="primary" size="sm" onClick={() => void draft()} disabled={busy}>
+            {busy ? "Drafting…" : "Draft accusation"}
+          </Btn>
+        ) : (
+          <p className="text-[13px] text-muted">Only auditors and admins draft accusations.</p>
+        )}
+      </div>
+      {error && <p className="mt-2 text-[13px] text-fraud">{error}</p>}
+    </section>
   );
 }
 

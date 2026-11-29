@@ -1,5 +1,5 @@
 /** Backend HTTP API (CONTRACTS.md), consumed by apps/web. `?dataset=` defaults to config. */
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { z } from "zod";
 import {
@@ -48,7 +48,8 @@ import { suspicionRunner } from "../llm/suspicion.ts";
 import { loadLlmConfig } from "../llm/model.ts";
 import { opinionRunner } from "../llm/second_opinion.ts";
 import type { PreviewRuntime } from "../preview/runtime.ts";
-import { listTeamDrafts, recordTeamDraft } from "../teams/drafts.ts";
+import { listTeamDrafts, pushTeamDrafts, recordTeamDraft } from "../teams/drafts.ts";
+import { prepareDrafts } from "../review/prepare.ts";
 import { teamDatasetGate, teamDatasetId } from "../teams/open.ts";
 import { teamRoutes } from "../teams/routes.ts";
 import { teamOf } from "../teams/teams.ts";
@@ -204,6 +205,18 @@ function makeContext(
     }
     return ctx;
   };
+}
+
+/** The records files a dataset holds (`company/supplier-list.csv`, …): the unpacked records folder, or the zip's list. */
+function recordPaths(dataDir: string): Set<string> {
+  const dir = join(dataDir, "records");
+  if (existsSync(dir))
+    return new Set(
+      readdirSync(dir, { recursive: true, encoding: "utf8" }).filter((p) => statSync(join(dir, p)).isFile()),
+    );
+  const zip = join(dataDir, "raw", "records.zip");
+  if (!existsSync(zip)) return new Set();
+  return new Set(Bun.spawnSync(["unzip", "-Z1", zip]).stdout.toString().split("\n").filter(Boolean));
 }
 
 /** Received PBC documents with the transaction IDs whose requests returned them. */
@@ -598,6 +611,51 @@ export function createServer(
       );
     },
 
+    // Draft the accusation of one case's person from the page, like `accuse:prepare` does from the command line: the
+    // person's strongest lead, its entries and records, the reasoning decided in code (Gemini may word it). Sends
+    // nothing: the draft then needs its proof check, Freigeben and the phone step-up (ReleaseGate). Shared with the
+    // team so every server shows it. Auditors and admins only; asking again returns the existing draft.
+    "/api/wb/cases/:case_id/draft": {
+      POST: async (req) => {
+        const { cfg, db, store } = await context(req);
+        const user = requireApprover(auth.requireUser(req));
+        const personId = (req as Request & { params: { case_id: string } }).params.case_id.replace(/^c-/, "");
+        if (!/^p-\d+$/.test(personId)) throw new HttpError(400, "Only a person's case can be drafted");
+        const existing = (await allDrafts(req)).find(
+          (d) => d.draft.person_id === personId && d.draft.status !== "withdrawn",
+        );
+        if (existing) return Response.json(existing.draft);
+        const lead = store
+          .leads()
+          .filter((l) => l.person_id === personId)
+          .sort((a, b) => b.suspicion_score - a.suspicion_score)[0];
+        const first = lead?.candidate_tx[0]?.tx_id ?? lead?.signals.flatMap((s) => s.tx_ids)[0];
+        if (!lead || !first)
+          throw new HttpError(
+            409,
+            "No lead names this person with a ledger entry yet, so there is nothing to draft from.",
+          );
+        const staff = new Map(
+          (
+            await db.rows<{ person_id: string; name: string; employee_no: string }>(
+              "SELECT person_id, name, employee_no FROM persons WHERE person_id = {person:String}",
+              { person: personId },
+            )
+          ).map((p) => [p.person_id, p]),
+        );
+        const { drafts } = await prepareDrafts(
+          cfg,
+          [{ lead_id: lead.lead_id, pattern: lead.pattern_id, who: personId, first, summary: lead.hypothesis }],
+          { llm: loadLlmConfig(), staff, records: recordPaths(cfg.dataDir) },
+        );
+        const draft = drafts[0];
+        if (!draft) throw new HttpError(409, "The lead could not be turned into a draft.");
+        store.saveDrafts([...store.drafts().filter((d) => d.draft_id !== draft.draft_id), draft]);
+        const team = await myTeamId(req);
+        if (team && teamCloud) await pushTeamDrafts(teamCloud, team, [draft], { email: user.email, env: cfg.env });
+        return Response.json(draft, { status: 201 });
+      },
+    },
     // Withdraw an accusation (other leads look more suspicious, the proof no longer holds) or restore it. Auditors
     // and admins only; the call is shared with the team and lands in the audit trail.
     "/api/drafts/:draft_id/withdraw": {
