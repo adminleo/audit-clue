@@ -1,7 +1,7 @@
 /**
  * Component 1 — Independently switchable Deterministic ClickHouse Detectors (v1).
  *
- * Implements 20 generic forensic detectors beyond v0:
+ * Implements 21 generic forensic detectors beyond v0:
  *   1. ghost_payroll               — mid-year hourly hires with zero pay variance & zero expenses
  *   2. duplicate_ap_altered        — same (supplier, amount) within 3–30 d under altered invoice numbers (excl. reversals)
  *   3. manual_wires                — manual GL/Treasury/Property wire journals to unlisted payees / self-approved outside delegation
@@ -10,7 +10,7 @@
  *   6. price_drift                 — rising supplier prices vs. item_master / earlier baseline (unavailable if missing)
  *   7. split_po                    — multiple AP invoices to same supplier within 7–14 d each below limit whose sum > limit
  *   8. capitalized_opex            — operating/service spend booked directly to Fixed Asset / Building / Land accounts
- *   9. stock_count_outliers        — INVENTORY ADJ variance spikes > median + 2.5 * MAD vs. peers
+ *   9. stock_count_outliers        — INVENTORY ADJ & asset/scrap disposal write-off spikes vs. peers (LOGO breakdown-resistant)
  *  10. parent_line_splits          — non-reversal entries where line_id != parent_line_id
  *  11. expense_near_limit          — many non-whole claims just under the expense policy's second-approval limit
  *  12. payroll_peer_outlier        — pay far above the title median, or a mid-year hire with no other footprint
@@ -22,6 +22,7 @@
  *  18. year_end_reserve_release    — material period-end liability reserve/accrual releases into operating expense/COGS
  *  19. split_expense_claim         — repeated consecutive-day sub-limit expense claim pairs summing above second-approval limit
  *  20. supplier_velocity_shift     — established normal-term supplier abruptly shifting to urgent fast-paid invoices
+ *  21. offcycle_payroll            — repeated extra/off-cycle payslips in non-bonus months for an individual employee
  *
  * Every detector:
  *   - Can be switched ON/OFF independently via `DetectorV1Switches`.
@@ -59,6 +60,7 @@ export const DETECTOR_V1_IDS = [
   "year_end_reserve_release",
   "split_expense_claim",
   "supplier_velocity_shift",
+  "offcycle_payroll",
 ] as const;
 
 export type DetectorV1Id = (typeof DETECTOR_V1_IDS)[number];
@@ -177,6 +179,10 @@ const isFixedAssetAcct = (a: string) =>
   );
 const isInventoryAdjAcct = (a: string) =>
   /\b(?:inventory\s+adj\w*|stock\s+count|inventory\s+(?:shrinkage|write-?off|variance|loss)|shrinkage)\b/i.test(a);
+const isDisposalScrapAcct = (a: string) =>
+  /(?:loss\s+on\s+(?:asset\s+|equipment\s+)?disposal|scrap(?:\s+and\s+asset\s+disposal|\s+loss|\s+write[- ]?off)?|asset\s+(?:disposal|write[- ]?off|retirement|impairment)|equipment\s+(?:disposal|scrap|write[- ]?off)|disposal\s+loss)/i.test(
+    a,
+  );
 const isWagesAcct = (a: string) =>
   /\b(?:wages?|salar\w*|payroll\s+(?:exp|cost)|staff\s+costs?|compensation)\b/i.test(a) &&
   !/\b(?:payable|accrued|tax|withholding)\b/i.test(a);
@@ -242,7 +248,7 @@ function buildEntityMatcher(names: string[]): (memo: string) => string | null {
 const zScore = (k: number, n: number, p: number) =>
   n && p > 0 && p < 1 ? (k - n * p) / Math.sqrt(n * p * (1 - p)) : 0;
 
-/** Reference ClickHouse SQL templates for each of the 20 v1 detectors (all strictly read-only). */
+/** Reference ClickHouse SQL templates for each of the 21 v1 detectors (all strictly read-only). */
 export const DETECTOR_SQL_TEMPLATES: Record<DetectorV1Id, string> = {
   ghost_payroll: `WITH pay AS (
     SELECT extract(memo, 'employee ([0-9]+)') AS emp, count() AS n, min(posting_date) AS first_d,
@@ -399,6 +405,12 @@ export const DETECTOR_SQL_TEMPLATES: Record<DetectorV1Id, string> = {
   )
   SELECT ap.sup, ap.tx_id, ap.inv_d, dateDiff('day', ap.inv_d, cd.pay_d) AS lag
   FROM ap JOIN cd ON cd.sup = ap.sup AND cd.inv = ap.inv ORDER BY ap.sup, ap.inv_d`,
+
+  offcycle_payroll: `SELECT extract(memo, 'employee ([0-9]+)') AS emp, substring(toString(posting_date), 1, 7) AS ym,
+    count() AS runs, groupArray(tx_id) AS txs
+  FROM (SELECT tx_id, min(posting_date) AS posting_date, any(memo) AS memo FROM ledger
+        WHERE source = 'Payroll' AND debit > 0 GROUP BY tx_id)
+  GROUP BY emp, ym HAVING runs >= 2`,
 };
 
 function peerRate(flagged: Set<string>, pop: string[], titles: Map<string, string>, pid: string): number {
@@ -1469,91 +1481,148 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
     }
   }
 
-  // ---- 9. stock_count_outliers ----
+  // ---- 9. stock_count_outliers (stock-count adjustments & asset/scrap disposal write-offs) ----
   if (isEnabled("stock_count_outliers", switches)) {
-    const adjEntries = allEntries.filter(
-      (e) =>
-        !reversedEntries.has(e.txId) &&
-        !/\b(reversal|void|correction)\b/i.test(e.rawMemo) &&
-        e.lines.some((l) => isInventoryAdjAcct(l.account) && l.debit > 0),
+    const isEligibleAdj = (e: EntryAgg) =>
+      !reversedEntries.has(e.txId) && !/\b(reversal|void|correction)\b/i.test(e.rawMemo);
+    const stockEntries = allEntries.filter(
+      (e) => isEligibleAdj(e) && e.lines.some((l) => isInventoryAdjAcct(l.account) && l.debit > 0),
     );
-    if (adjEntries.length < 3) {
-      pushUnavailable("stock_count_outliers", "fewer than 3 INVENTORY ADJ stock-count entries in ledger");
+    const disposalEntries = allEntries.filter(
+      (e) =>
+        isEligibleAdj(e) &&
+        !e.lines.some((l) => isInventoryAdjAcct(l.account) && l.debit > 0) &&
+        e.lines.some((l) => isDisposalScrapAcct(l.account) && l.debit > 0),
+    );
+
+    if (stockEntries.length < 3 && disposalEntries.length < 3) {
+      pushUnavailable(
+        "stock_count_outliers",
+        "fewer than 3 stock-count adjustment or asset disposal entries in ledger",
+      );
     } else {
-      const amts = adjEntries.map((e) => e.totalDebit);
-      const sortedAmts = [...amts].sort((a, b) => a - b);
-      const fullMed = median(sortedAmts);
-      const fullScale = Math.max(1.4826 * mad(sortedAmts, fullMed), fullMed * 0.25, 1);
-      const lowerHalf = sortedAmts.slice(0, Math.max(2, Math.floor(sortedAmts.length / 2)));
-      const lowerMed = median(lowerHalf);
-      const lowerScale = Math.max(1.4826 * mad(lowerHalf, lowerMed), lowerMed * 0.35, 1);
-
-      // Group by (preparerId, approverId) pair so repeated shrinkage clusters beat 50% median/MAD breakdown.
-      const byPair = new Map<string, EntryAgg[]>();
-      for (const e of adjEntries) {
-        if (!e.preparerId && !e.approverId) continue;
-        const pk = `${e.preparerId ?? ""}|${e.approverId ?? ""}`;
-        byPair.set(pk, [...(byPair.get(pk) ?? []), e]);
-      }
-
       const findings: DetectorFinding[] = [];
-      let repeatedClusters = 0;
+      const scanAdjFamily = (
+        entries: EntryAgg[],
+        label: string,
+        patternId: PatternId,
+        amtOf: (e: EntryAgg) => number,
+        emitBothPairActors: boolean,
+      ) => {
+        if (entries.length < 3) return;
+        const amts = entries.map(amtOf);
+        const sortedAmts = [...amts].sort((a, b) => a - b);
+        const fullMed = median(sortedAmts);
+        const fullScale = Math.max(1.4826 * mad(sortedAmts, fullMed), fullMed * 0.25, 1);
+        const lowerHalf = sortedAmts.slice(0, Math.max(2, Math.floor(sortedAmts.length / 2)));
+        const lowerMed = median(lowerHalf);
+        const lowerScale = Math.max(1.4826 * mad(lowerHalf, lowerMed), lowerMed * 0.35, 1);
 
-      for (const [pk, pairEntries] of byPair) {
-        if (pairEntries.length < 2) continue;
-        const pairTxSet = new Set(pairEntries.map((e) => e.txId));
-        const otherAmts = adjEntries.filter((e) => !pairTxSet.has(e.txId)).map((e) => e.totalDebit);
-        const baseMed = otherAmts.length >= 2 ? median(otherAmts) : lowerMed;
-        const baseScale =
-          otherAmts.length >= 2 ? Math.max(1.4826 * mad(otherAmts, baseMed), baseMed * 0.35, 1) : lowerScale;
-        const big = pairEntries
-          .filter((e) => e.totalDebit >= baseMed * 4 && (e.totalDebit - baseMed) / baseScale >= 3.0)
-          .sort((a, b) => b.totalDebit - a.totalDebit);
-        const veryBig = big.filter((e) => e.totalDebit >= baseMed * 5);
-        if (big.length >= 2 && (big.length / pairEntries.length >= 0.4 || veryBig.length >= 3)) {
-          repeatedClusters += 1;
+        // Group by (preparerId, approverId) pair so repeated shrinkage/disposal clusters beat 50% median/MAD breakdown.
+        const byPair = new Map<string, EntryAgg[]>();
+        for (const e of entries) {
+          if (!e.preparerId && !e.approverId) continue;
+          const pk = `${e.preparerId ?? ""}|${e.approverId ?? ""}`;
+          byPair.set(pk, [...(byPair.get(pk) ?? []), e]);
+        }
+
+        let repeatedClusters = 0;
+        const flaggedClusterTx = new Set<string>();
+        const emitCluster = (groupEntries: EntryAgg[], actors: string[], groupCount: number) => {
+          const groupTxSet = new Set(groupEntries.map((e) => e.txId));
+          const otherAmts = entries.filter((e) => !groupTxSet.has(e.txId)).map(amtOf);
+          const useSingleOther =
+            otherAmts.length === 1 && groupEntries.length >= 3 && Math.max(...groupEntries.map(amtOf)) >= 5_000;
+          const baseMed = otherAmts.length >= 2 ? median(otherAmts) : useSingleOther ? otherAmts[0]! : lowerMed;
+          const baseScale =
+            otherAmts.length >= 2
+              ? Math.max(1.4826 * mad(otherAmts, baseMed), baseMed * 0.35, 1)
+              : useSingleOther
+                ? Math.max(baseMed * 0.35, 1)
+                : lowerScale;
+          const big = groupEntries
+            .filter((e) => amtOf(e) >= baseMed * 4 && (amtOf(e) - baseMed) / baseScale >= 3.0)
+            .sort((a, b) => amtOf(b) - amtOf(a));
+          const veryBig = big.filter((e) => amtOf(e) >= baseMed * 5);
+          if (big.length >= 2 && (big.length / groupEntries.length >= 0.4 || veryBig.length >= 3)) {
+            repeatedClusters += 1;
+            for (const b of big) flaggedClusterTx.add(b.txId);
+            const txs = big.map((e) => e.txId);
+            const maxAmt = amtOf(big[0]!);
+            const ratio = maxAmt / Math.max(baseMed, 1);
+            const reason = `${big.length} repeated large ${label} by (${actors.join(" & ")}) up to USD ${maxAmt.toFixed(2)} (${ratio.toFixed(1)}x routine peer median USD ${baseMed.toFixed(2)})`;
+            for (const actor of actors) {
+              findings.push({
+                detectorId: "stock_count_outliers",
+                patternId,
+                personId: actor,
+                txId: txs[0]!,
+                additionalTxIds: txs.slice(1, 3),
+                reason,
+                settlingDocument: "stock_count_sheet + approval_record + entry_change_history + entry_correspondence",
+                zipPaths: ["policy/POL-PROC.html"],
+                weight: round3(clamp(0.84 + 0.04 * big.length)),
+                baseRate: round3(repeatedClusters / Math.max(groupCount, 1)),
+              });
+            }
+          }
+        };
+
+        for (const [pk, pairEntries] of byPair) {
+          if (pairEntries.length < 2) continue;
           const [prep, appr] = pk.split("|") as [string, string];
-          const actors = [...new Set([prep, appr].filter(Boolean))];
-          const txs = big.map((e) => e.txId);
-          const maxAmt = big[0]!.totalDebit;
-          const ratio = maxAmt / Math.max(baseMed, 1);
-          const reason = `${big.length} repeated large stock-count write-offs by (${actors.join(" & ")}) up to USD ${maxAmt.toFixed(2)} (${ratio.toFixed(1)}x routine peer median USD ${baseMed.toFixed(2)})`;
-          for (const actor of actors) {
-            findings.push({
-              detectorId: "stock_count_outliers",
-              patternId: "P10",
-              personId: actor,
-              txId: txs[0]!,
-              additionalTxIds: txs.slice(1, 3),
-              reason,
-              settlingDocument: "stock_count_sheet + approval_record + entry_change_history + entry_correspondence",
-              zipPaths: ["policy/POL-PROC.html"],
-              weight: round3(clamp(0.84 + 0.04 * big.length)),
-              baseRate: round3(repeatedClusters / Math.max(byPair.size, 1)),
-            });
-          }
+          const actors = emitBothPairActors
+            ? [...new Set([prep, appr].filter(Boolean))]
+            : [prep || appr].filter(Boolean);
+          emitCluster(pairEntries, actors, byPair.size);
         }
-      }
 
-      // Isolated 1-off extreme write-offs only when no repeated shrinkage cluster dominates (avoids approved 1-off decoys).
-      if (repeatedClusters === 0) {
-        for (const e of adjEntries) {
-          const z = (e.totalDebit - fullMed) / fullScale;
-          if (z >= 2.5 && e.totalDebit >= fullMed * 4 && (e.preparerId || e.approverId)) {
-            findings.push({
-              detectorId: "stock_count_outliers",
-              patternId: "P10",
-              personId: e.preparerId ?? e.approverId!,
-              txId: e.txId,
-              reason: `Stock count write-off USD ${e.totalDebit.toFixed(2)} is ${z.toFixed(1)} robust SDs above peer median USD ${fullMed.toFixed(2)}`,
-              settlingDocument: "stock_count_sheet + approval_record + entry_correspondence",
-              zipPaths: ["policy/POL-PROC.html"],
-              weight: round3(clamp(0.5 + 0.1 * z)),
-              baseRate: round3(1 / adjEntries.length),
-            });
+        // For asset/scrap disposals, also check per-preparer clusters in case a solo actor forged multiple approvers' IDs.
+        if (!emitBothPairActors && repeatedClusters === 0) {
+          const byPrep = new Map<string, EntryAgg[]>();
+          for (const e of entries) {
+            if (!e.preparerId) continue;
+            byPrep.set(e.preparerId, [...(byPrep.get(e.preparerId) ?? []), e]);
+          }
+          for (const [prep, prepEntries] of byPrep) {
+            if (prepEntries.length < 2) continue;
+            emitCluster(prepEntries, [prep], byPrep.size);
           }
         }
-      }
+
+        // Isolated 1-off extreme write-offs only when no repeated cluster dominates (avoids approved 1-off decoys).
+        if (repeatedClusters === 0) {
+          for (const e of entries) {
+            if (flaggedClusterTx.has(e.txId)) continue;
+            const amt = amtOf(e);
+            const z = (amt - fullMed) / fullScale;
+            if (z >= 2.5 && amt >= fullMed * 4 && (e.preparerId || e.approverId)) {
+              findings.push({
+                detectorId: "stock_count_outliers",
+                patternId,
+                personId: e.preparerId ?? e.approverId!,
+                txId: e.txId,
+                reason: `${label} USD ${amt.toFixed(2)} is ${z.toFixed(1)} robust SDs above peer median USD ${fullMed.toFixed(2)}`,
+                settlingDocument: "stock_count_sheet + approval_record + entry_correspondence",
+                zipPaths: ["policy/POL-PROC.html"],
+                weight: round3(clamp(0.5 + 0.1 * z)),
+                baseRate: round3(1 / entries.length),
+              });
+            }
+          }
+        }
+      };
+
+      scanAdjFamily(stockEntries, "stock-count write-offs", "P10", (e) => e.totalDebit, true);
+      scanAdjFamily(
+        disposalEntries,
+        "asset/scrap disposal write-offs",
+        "P9",
+        (e) =>
+          e.lines.filter((l) => isDisposalScrapAcct(l.account) && l.debit > 0).reduce((s, l) => s + l.debit, 0) ||
+          e.totalDebit,
+        false,
+      );
 
       results.push({
         detectorId: "stock_count_outliers",
@@ -2658,6 +2727,111 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         unavailableReason: null,
         findings,
         sqlTemplate: DETECTOR_SQL_TEMPLATES.supplier_velocity_shift,
+      });
+    }
+  }
+
+  // ---- 21. offcycle_payroll (P5) ----
+  if (isEnabled("offcycle_payroll", switches)) {
+    type OcPayRow = { txId: string; date: string; docNo: string; memo: string; rawMemo: string; amt: number };
+    const byEmpYm = new Map<string, Map<string, OcPayRow[]>>();
+    const allRowsByEmp = new Map<string, OcPayRow[]>();
+    const allYms = new Set<string>();
+    for (const e of allEntries) {
+      if (!/payroll/i.test(e.source) || reversedEntries.has(e.txId)) continue;
+      const emp = extractEmpNo(e.memo) ?? extractEmpNo(e.rawMemo);
+      if (!emp || !empToPerson.has(emp)) continue;
+      const wageDr = e.lines.filter((l) => l.debit > 0 && isWagesAcct(l.account)).reduce((s, l) => s + l.debit, 0);
+      const amt = Math.round((wageDr > 0 ? wageDr : e.totalDebit) * 100) / 100;
+      if (amt <= 0) continue;
+      const ym = e.date.slice(0, 7);
+      allYms.add(ym);
+      const row: OcPayRow = { txId: e.txId, date: e.date, docNo: e.docNo, memo: e.memo, rawMemo: e.rawMemo, amt };
+      const ymMap = byEmpYm.get(emp) ?? new Map<string, OcPayRow[]>();
+      ymMap.set(ym, [...(ymMap.get(ym) ?? []), row]);
+      byEmpYm.set(emp, ymMap);
+      allRowsByEmp.set(emp, [...(allRowsByEmp.get(emp) ?? []), row]);
+    }
+    if (!byEmpYm.size) {
+      pushUnavailable("offcycle_payroll", "no Payroll entries naming a staff employee number");
+    } else {
+      // Determine normal pay-run cadence per month (handles monthly AND biweekly schedules) and exclude company-wide bonus months.
+      const OFF_CYCLE_RE = /\b(oc\b|oc-|off[- ]?cycle|supplement\w*|bonus|extra|adj(?:ustment)?|special|manual)\b/i;
+      const EXIT_PAY_RE = /\b(final|termination|severance|exit\s+pay|separation)\b/i;
+      const normalCountByYm = new Map<string, number>();
+      const bonusMonths = new Set<string>();
+      for (const ym of allYms) {
+        const counts: number[] = [];
+        for (const ymMap of byEmpYm.values()) {
+          const rs = ymMap.get(ym)?.filter((r) => !EXIT_PAY_RE.test(`${r.rawMemo} ${r.memo}`));
+          if (rs?.length) counts.push(rs.length);
+        }
+        if (!counts.length) continue;
+        const norm = Math.max(1, Math.round(median(counts)));
+        normalCountByYm.set(ym, norm);
+        const extraStaff = counts.filter((c) => c > norm).length;
+        // Company-wide/divisional bonus month: scales cleanly with headcount so 2-3 unrelated edits in a large firm never mask fraud.
+        if (extraStaff >= Math.max(3, Math.ceil(counts.length * 0.08))) {
+          bonusMonths.add(ym);
+        }
+      }
+
+      const flagged: Array<{ emp: string; pid: string; picked: OcPayRow[]; months: number; extraTotal: number }> = [];
+
+      for (const [emp, ymMap] of byEmpYm) {
+        const pid = empToPerson.get(emp)!;
+        const empAll = allRowsByEmp.get(emp) ?? [];
+        const basePay = median(empAll.map((r) => r.amt));
+        const regDay = median(empAll.map((r) => Number(r.date.slice(8, 10)) || 28));
+        const picked: OcPayRow[] = [];
+        for (const [ym, rows] of ymMap) {
+          if (bonusMonths.has(ym)) continue;
+          const norm = normalCountByYm.get(ym) ?? 1;
+          if (rows.length <= norm) continue;
+          const nonExit = rows.filter((r) => !EXIT_PAY_RE.test(`${r.rawMemo} ${r.memo}`));
+          if (nonExit.length <= norm) continue;
+          // Prefer explicit off-cycle/supplemental entries; else furthest from regular payday or smallest supplemental run.
+          const explicit = nonExit.filter((r) => OFF_CYCLE_RE.test(`${r.docNo} ${r.rawMemo} ${r.memo}`));
+          const chosen = explicit.length
+            ? [...explicit].sort((a, b) => b.amt - a.amt)[0]!
+            : [...nonExit].sort((a, b) => {
+                const da = Math.abs((Number(a.date.slice(8, 10)) || regDay) - regDay);
+                const db = Math.abs((Number(b.date.slice(8, 10)) || regDay) - regDay);
+                if (db !== da) return db - da;
+                return Math.abs(b.amt - basePay) - Math.abs(a.amt - basePay);
+              })[0]!;
+          picked.push(chosen);
+        }
+        const explicitPicked = picked.filter((r) => OFF_CYCLE_RE.test(`${r.docNo} ${r.rawMemo} ${r.memo}`)).length;
+        const extraTotal = picked.reduce((s, r) => s + r.amt, 0);
+        if (
+          picked.length >= 3 ||
+          (picked.length >= 2 && explicitPicked === picked.length && extraTotal >= basePay * 0.5)
+        ) {
+          picked.sort((a, b) => b.amt - a.amt || a.date.localeCompare(b.date));
+          flagged.push({ emp, pid, picked, months: picked.length, extraTotal });
+        }
+      }
+
+      const base = flagged.length / Math.max(byEmpYm.size, 1);
+      const findings: DetectorFinding[] = flagged.map(({ emp, pid, picked, months, extraTotal }) => ({
+        detectorId: "offcycle_payroll",
+        patternId: "P5",
+        personId: hrPeople[0] ?? managerByPerson.get(pid) ?? pid,
+        txId: picked[0]!.txId,
+        additionalTxIds: picked.slice(1, 3).map((r) => r.txId),
+        reason: `Employee ${pid} (emp ${emp}) received ${picked.length} off-cycle supplemental payroll runs across ${months} non-bonus months totaling USD ${extraTotal.toFixed(2)}`,
+        settlingDocument: "entry_change_history + personnel_file (HR actions) + payee_setup + account_holder",
+        zipPaths: ["company/staff-directory.csv", "company/access-rights.csv"],
+        weight: round3(clamp(0.78 + 0.05 * Math.min(months, 4))),
+        baseRate: round3(base),
+      }));
+      results.push({
+        detectorId: "offcycle_payroll",
+        available: true,
+        unavailableReason: null,
+        findings,
+        sqlTemplate: DETECTOR_SQL_TEMPLATES.offcycle_payroll,
       });
     }
   }

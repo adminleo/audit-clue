@@ -63,6 +63,11 @@ const BENEFIT: { field: RegExp; text?: RegExp; label: string }[] = [
     text: /home address/i,
     label: "account or counterparty registered at their home address",
   },
+  {
+    field: /\.(phone|email)$/,
+    text: /matches personal (?:phone|email) of employee|shares personal (?:phone|email) with undisclosed counterparty/i,
+    label: "counterparty uses employee's personal phone or email (undeclared)",
+  },
   { field: /\.bank_change$/, label: "bank details redirected" },
   {
     field: /\.(line|amount|claimed)$/,
@@ -103,6 +108,11 @@ const CONCEALMENT: { field: RegExp; text?: RegExp; label: string }[] = [
     field: /\.(keyed_address|holder_address|address)$/,
     text: /home address/i,
     label: "payee set up under another name",
+  },
+  {
+    field: /\.(phone|email)$/,
+    text: /matches personal (?:phone|email) of employee|shares personal (?:phone|email) with undisclosed counterparty/i,
+    label: "undeclared counterparty linked to employee's personal phone or email",
   },
   {
     field: /\.(bank_account|account_holder)$/,
