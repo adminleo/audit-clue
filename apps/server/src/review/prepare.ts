@@ -198,8 +198,8 @@ if (import.meta.main) {
       records,
     });
     const store = new Store(cfg);
-    const ids = new Set(drafts.map((d) => d.draft_id));
-    const kept = store.drafts().filter((d) => !ids.has(d.draft_id) && d.dataset === cfg.dataset);
+    // The cases file is the list: earlier prepared drafts (prep-…) are replaced, drafts made by hand are kept.
+    const kept = store.drafts().filter((d) => !d.draft_id.startsWith("prep-") && d.dataset === cfg.dataset);
     store.saveDrafts([...kept, ...drafts]);
     const needs = new Set(drafts.flatMap((d) => d.needs.map((n) => n.tx_id)));
     console.log(
