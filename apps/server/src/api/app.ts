@@ -276,11 +276,22 @@ export function createServer(
     "/api/planner/received": async (req) => Response.json((await context(req)).pbc.cachedIds()),
 
     "/api/planner/next": async (req) => {
-      const { pbc, store } = await context(req);
+      const { db, pbc, store } = await context(req);
       const unavailable = new Set([...pbc.requestedIds(), ...pbc.cachedIds()]);
       const leads = store.leads();
       const settledTargets = settledTargetsFromStore(leads, store.evidence(), pbc.cachedResponses());
-      return Response.json(nextRequest(leads, (t) => unavailable.has(t), { settledTargets }));
+      const candTxs = [
+        ...new Set(leads.flatMap((l) => l.candidate_tx.map((c) => c.tx_id)).filter((t) => !unavailable.has(t))),
+      ];
+      const entryAmounts = new Map<string, number>();
+      if (candTxs.length && (await db.hasTable("ledger"))) {
+        const rows = await db.rows<{ tx_id: string; amt: number }>(
+          "SELECT tx_id, sum(toFloat64(ifNull(debit, 0))) AS amt FROM ledger WHERE tx_id IN {t:Array(String)} GROUP BY tx_id",
+          { t: candTxs },
+        );
+        for (const r of rows) entryAmounts.set(r.tx_id, Number(r.amt) || 0);
+      }
+      return Response.json(nextRequest(leads, (t) => unavailable.has(t), { settledTargets, entryAmounts }));
     },
 
     "/api/pbc": {

@@ -961,13 +961,26 @@ export function buildLiveRefineDeps(
       const ev = store.evidence();
       const mine = ev.filter((e) => e.person_id === personId);
       if (!mine.length) return null;
-      const txIds = [...new Set(mine.flatMap((e) => (e.tx_id ? [e.tx_id] : [])))];
-      const docIds = [...new Set(mine.flatMap((e) => (e.document_id ? [e.document_id] : [])))];
+      const docsMap = receivedDocsMap();
+      const txSet = new Set(mine.flatMap((e) => (e.tx_id ? [e.tx_id] : [])));
+      const docSet = new Set(mine.flatMap((e) => (e.document_id ? [e.document_id] : [])));
+      // Include all received documents from the same PBC bundles so corroborating multi-doc links count.
+      for (const [docId, info] of docsMap) {
+        if (docSet.has(docId)) {
+          for (const t of info.tx_ids) txSet.add(t);
+        }
+      }
+      for (const [docId, info] of docsMap) {
+        if ([...info.tx_ids].some((t) => txSet.has(t))) docSet.add(docId);
+      }
+      const txIds = [...txSet];
+      const docIds = [...docSet];
       if (!txIds.length || !docIds.length) {
         return isProvenByEvidence(personId, ev)
           ? { person_id: personId, verdict: "proven", checks: [], missing: [] }
           : { person_id: personId, verdict: "insufficient", checks: [], missing: ["Missing received docs or tx_ids."] };
       }
+      if (!(await db.hasTable("ledger"))) return null;
       const entryRows = await db.rows<{ tx_id: string; day: string; src: string; amt: number }>(
         "SELECT tx_id, toString(min(posting_date)) AS day, any(toString(source)) AS src, sum(toFloat64(ifNull(debit, 0))) AS amt FROM ledger WHERE tx_id IN {t:Array(String)} GROUP BY tx_id",
         { t: txIds },
@@ -979,7 +992,7 @@ export function buildLiveRefineDeps(
         { person_id: personId, transaction_ids: txIds, document_ids: docIds, reasoning: "" },
         { evidence: ev, edges: [], nodes: [] },
         {
-          received: new Set(receivedDocsMap().keys()),
+          received: new Set(docsMap.keys()),
           docText: new Map(),
           entryDate,
           entryMeta,

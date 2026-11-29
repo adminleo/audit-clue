@@ -23,6 +23,7 @@ curl -b cookies.txt -X POST localhost:8787/api/llm/ask -d '{"question":"Who appr
 
 ```bash
 bun run refine --dataset final --iterations 3 --target 20 --persist-leads
+bun run refine --dataset final --target 20 --persist-leads --watch   # continuous refinement as new PBC docs arrive
 bun run refine --dataset practice --fake   # offline dry-run, 0 API calls, 0 units
 ```
 
