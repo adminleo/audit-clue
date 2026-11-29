@@ -2261,3 +2261,293 @@ test("Round 7 detectors: P9 asset/scrap disposal write-offs and P5 off-cycle pay
     world.oracle.cleanup();
   }
 });
+
+test("Round 8 detectors: P13 year-end prepaid expense hiding and P6 external parent_line_splits (with 0 FP on annual prepaid insurance and Dr/Cr reversal offsets)", () => {
+  const world = generateSyntheticCompany({
+    ...DEFAULT_PROFILES[0]!,
+    seed: 95001,
+    companyName: "Round Eight Prepaid ParentSplit Corp",
+  });
+  try {
+    const free = structuredClone(world.freeRecords);
+    free.fiscalYearEnd = "2025-12-31";
+    const prepaidCulprit = free.staff[4]!;
+    const insClerk = free.staff[5]!;
+    const singleAdjAcct = free.staff[6]!;
+    const splitMgr = free.staff[7]!;
+    const revMgr = free.staff[8]!;
+    const apClerk = free.staff[1]!;
+    const execAppr = free.staff[0]!;
+
+    // Strip pre-existing General & Accounts Payable rows for our isolated test actors to keep assertions exact.
+    const testIds = new Set([
+      prepaidCulprit.personId,
+      insClerk.personId,
+      singleAdjAcct.personId,
+      splitMgr.personId,
+      revMgr.personId,
+    ]);
+    free.ledger = free.ledger.filter(
+      (l) =>
+        (!l.preparerId || !testIds.has(l.preparerId)) &&
+        (!l.approverId || !testIds.has(l.approverId)) &&
+        (!l.parentLineId || l.lineId === l.parentLineId || l.parentLineId.startsWith(`${l.entryNumber}-`)),
+    );
+
+    const pushEntry = (
+      txId: string,
+      date: string,
+      source: string,
+      docNo: string,
+      memo: string,
+      drAcct: string,
+      crAcct: string,
+      amt: number,
+      prep: (typeof free.staff)[number],
+      appr: (typeof free.staff)[number],
+      lineId1?: string,
+      parentLineId1?: string,
+    ) => {
+      const l1 = lineId1 ?? `${txId}-1`;
+      const p1 = parentLineId1 ?? l1;
+      free.ledger.push(
+        {
+          entryNumber: txId,
+          line: 1,
+          lineId: l1,
+          parentLineId: p1,
+          postingDate: date,
+          source,
+          documentNumber: docNo,
+          memo,
+          account: drAcct,
+          debit: amt,
+          credit: 0,
+          preparer: prep.name,
+          approver: appr.name,
+          preparerId: prep.personId,
+          approverId: appr.personId,
+        },
+        {
+          entryNumber: txId,
+          line: 2,
+          lineId: `${txId}-2`,
+          parentLineId: p1,
+          postingDate: date,
+          source,
+          documentNumber: docNo,
+          memo,
+          account: crAcct,
+          debit: 0,
+          credit: amt,
+          preparer: prep.name,
+          approver: appr.name,
+          preparerId: prep.personId,
+          approverId: appr.personId,
+        },
+      );
+    };
+
+    // 1. Positive P13: cluster of 2 year-end General journals hiding operating expenses into Prepaid/Deferred Expense
+    // (carrying forged executive approverId !== preparerId).
+    pushEntry(
+      "GJ-2025-0099401",
+      "2025-12-22",
+      "General",
+      "JV-99401",
+      "Reclass Q4 maintenance fees to prepaid",
+      "1310 Prepaid expenses",
+      "6100 Maintenance and repairs",
+      24_000,
+      prepaidCulprit,
+      execAppr,
+    );
+    pushEntry(
+      "GJ-2025-0099402",
+      "2025-12-29",
+      "General",
+      "JV-99402",
+      "Defer year-end campaign spend",
+      "1320 Deferred operating charges",
+      "6200 Marketing expense",
+      31_500,
+      prepaidCulprit,
+      execAppr,
+    );
+
+    // Counter-decoy P13 #1 (decoy_legit_annual_prepaid_insurance): annual renewal Dr Prepaid / Cr AP & Cr Cash,
+    // plus monthly amortization Dr Insurance Expense / Cr Prepaid Insurance -> MUST stay 0 FP!
+    pushEntry(
+      "GJ-2025-0099411",
+      "2025-12-15",
+      "General",
+      "JV-99411",
+      "2026 annual commercial property insurance renewal",
+      "1310 Prepaid insurance",
+      "2000 Accounts payable",
+      42_000,
+      insClerk,
+      execAppr,
+    );
+    pushEntry(
+      "GJ-2025-0099412",
+      "2025-12-18",
+      "General",
+      "JV-99412",
+      "2026 annual cyber insurance payment",
+      "1310 Prepaid insurance",
+      "1000 Cash",
+      18_000,
+      insClerk,
+      execAppr,
+    );
+    pushEntry(
+      "GJ-2025-0099413",
+      "2025-12-30",
+      "General",
+      "JV-99413",
+      "December insurance amortization",
+      "6300 Insurance expense",
+      "1310 Prepaid insurance",
+      3_500,
+      insClerk,
+      execAppr,
+    );
+    // Counter-decoy P13 #2: single independently-approved year-end prepaid reclass (count = 1 < 2).
+    pushEntry(
+      "GJ-2025-0099414",
+      "2025-12-28",
+      "General",
+      "JV-99414",
+      "Reclass multi-year software license portion",
+      "1310 Prepaid software",
+      "6400 IT subscriptions",
+      6_000,
+      singleAdjAcct,
+      execAppr,
+    );
+
+    // 2. Positive P6: AP split entries referencing an external parent via opaque lineId in the SAME Dr/Cr direction
+    // (keyed by apClerk, approved by splitMgr -> attributes to splitMgr and pairs [childTx, parentTx]).
+    pushEntry(
+      "GJ-2025-0099501",
+      "2025-05-05",
+      "Accounts Payable",
+      "INV-99501",
+      "Summit Supply inv INV-99501",
+      "1400 Inventory",
+      "2000 Accounts payable",
+      18_500,
+      apClerk,
+      splitMgr,
+      "L-EXT-PARENT-99501",
+      "L-EXT-PARENT-99501",
+    );
+    pushEntry(
+      "GJ-2025-0099502",
+      "2025-05-06",
+      "Accounts Payable",
+      "INV-99502",
+      "Summit Supply inv INV-99502",
+      "1400 Inventory",
+      "2000 Accounts payable",
+      19_200,
+      apClerk,
+      splitMgr,
+      "L-EXT-CHILD-99502",
+      "L-EXT-PARENT-99501",
+    );
+    pushEntry(
+      "GJ-2025-0099503",
+      "2025-05-08",
+      "Accounts Payable",
+      "INV-99503",
+      "Summit Supply inv INV-99503",
+      "1400 Inventory",
+      "2000 Accounts payable",
+      17_900,
+      apClerk,
+      splitMgr,
+      "L-EXT-CHILD-99503",
+      "L-EXT-PARENT-99501",
+    );
+
+    // Counter-decoy P6 (decoy_legit_external_reversal_parent): child references external parent lineId, memo has NO
+    // "reversal" keyword, BUT flips Dr/Cr (DR Accounts payable / CR Inventory) -> structurally excluded!
+    pushEntry(
+      "GJ-2025-0099601",
+      "2025-07-10",
+      "Accounts Payable",
+      "INV-99601",
+      "Normal Vendor inv INV-99601",
+      "1400 Inventory",
+      "2000 Accounts payable",
+      14_000,
+      apClerk,
+      revMgr,
+      "L-EXT-REV-PARENT",
+      "L-EXT-REV-PARENT",
+    );
+    pushEntry(
+      "GJ-2025-0099602",
+      "2025-07-14",
+      "Accounts Payable",
+      "ADJ-99602",
+      "Normal Vendor damaged units settlement",
+      "2000 Accounts payable",
+      "1400 Inventory",
+      4_200,
+      apClerk,
+      revMgr,
+      "L-EXT-REV-CHILD",
+      "L-EXT-REV-PARENT",
+    );
+
+    const res = runDetectorsV1OnFree(free, {
+      switches: {
+        ghost_payroll: false,
+        duplicate_ap_altered: false,
+        manual_wires: false,
+        goods_3way_bypass_fast_pay: false,
+        revenue_cutoff_cn: false,
+        price_drift: false,
+        split_po: false,
+        capitalized_opex: false,
+        stock_count_outliers: false,
+        parent_line_splits: true,
+        expense_near_limit: false,
+        payroll_peer_outlier: false,
+        year_end_reclass: true,
+        shell_service_supplier: false,
+        roundtrip_sales_funding: false,
+        duplicate_expense_claim: false,
+        post_termination_payroll: false,
+        year_end_reserve_release: false,
+        split_expense_claim: false,
+        supplier_velocity_shift: false,
+        offcycle_payroll: false,
+      },
+    });
+    const byId = new Map(res.map((r) => [r.detectorId, r]));
+
+    // P13 year_end_reclass: catches prepaidCulprit (largest first); suppresses annual prepaid insurance, amortization & 1-off adjustment.
+    const yeFindings = byId.get("year_end_reclass")!.findings;
+    expect(yeFindings.some((f) => f.personId === prepaidCulprit.personId)).toBe(true);
+    const prepaidHit = yeFindings.find((f) => f.personId === prepaidCulprit.personId)!;
+    expect(prepaidHit.txId).toBe("GJ-2025-0099402");
+    expect(prepaidHit.additionalTxIds).toEqual(["GJ-2025-0099401"]);
+    expect(yeFindings.some((f) => f.personId === insClerk.personId || f.personId === singleAdjAcct.personId)).toBe(
+      false,
+    );
+
+    // P6 parent_line_splits: attributes to approving manager splitMgr (NOT apClerk), pairs [childTx, parentTx], suppresses Dr/Cr reversal decoy!
+    const splitFindings = byId.get("parent_line_splits")!.findings;
+    expect(splitFindings).toHaveLength(1);
+    expect(splitFindings[0]!.personId).toBe(splitMgr.personId);
+    expect(splitFindings[0]!.txId).toBe("GJ-2025-0099502");
+    expect(splitFindings[0]!.additionalTxIds).toEqual(["GJ-2025-0099501", "GJ-2025-0099503"]);
+    expect(splitFindings.some((f) => f.personId === apClerk.personId || f.personId === revMgr.personId)).toBe(false);
+  } finally {
+    world.oracle.cleanup();
+  }
+});

@@ -454,3 +454,38 @@ test("shared personal phone or email proves undeclared counterparty link across 
   ).toBe("proven");
   expect(isProvenByEvidence("p-00010", emailItems)).toBe(true);
 });
+
+test("2-hop holding-company shared bank account resolved to trade supplier proves across independent documents", () => {
+  const twoHopItems = [
+    item(
+      "d-pf-2hop",
+      "personnel.bank_account",
+      "ACCT-951011223344",
+      "supports",
+      "ACCT-951011223344 also used by supplier-00951 (via Summit Parent Holdings LLC)",
+    ),
+    item(
+      "d-reg-2hop",
+      "registry.owner",
+      "Summit Parent Holdings LLC",
+      "supports",
+      "employee p-00010 Ada Q. Testwell shares ACCT-951011223344 with parent holding entity Summit Parent Holdings LLC",
+    ),
+    item(
+      "d-ah-2hop",
+      "account_holder.account_holder",
+      "Summit Parent Holdings LLC",
+      "supports",
+      "ACCT-951011223344 also used by p-00010",
+      "",
+    ),
+  ];
+  expect(
+    checkProof(
+      draft(["d-pf-2hop", "d-reg-2hop", "d-ah-2hop"]),
+      built(...twoHopItems),
+      ctx(["d-pf-2hop", "d-reg-2hop", "d-ah-2hop"], { "GJ-2025-0000500": "2025-03-14" }),
+    ).verdict,
+  ).toBe("proven");
+  expect(isProvenByEvidence("p-00010", twoHopItems)).toBe(true);
+});

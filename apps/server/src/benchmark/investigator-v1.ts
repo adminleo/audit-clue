@@ -664,11 +664,12 @@ export function makeInvestigator(
         if (read.length) docsSeenForLead.set(leadKey, (docsSeenForLead.get(leadKey) ?? 0) + 1);
         else unavailForLead.set(leadKey, (unavailForLead.get(leadKey) ?? 0) + 1);
         // Only documents that came back and say nothing settle the lead; no documents is no answer.
-        // Two-leg schemes (P12 round-tripping, duplicate/split expense claims) need both legs before cross-document facts link.
+        // Two-leg schemes (P12 round-tripping, duplicate/split expense claims, external parent_line_splits) need both legs before cross-document facts link.
         const isPairLead =
           lead.patternId === "P12" ||
           lead.leadId.includes("duplicate_expense_claim") ||
-          lead.leadId.includes("split_expense_claim");
+          lead.leadId.includes("split_expense_claim") ||
+          lead.leadId.includes("parent_line_splits");
         const minDocsToSettle = isPairLead ? 2 + (unavailForLead.get(leadKey) ?? 0) : 1;
         if (planned && read.length && singleSupports === 0 && (docsSeenForLead.get(leadKey) ?? 0) >= minDocsToSettle) {
           emptyLeads.add(leadKey);

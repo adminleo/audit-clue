@@ -177,6 +177,9 @@ const isFixedAssetAcct = (a: string) =>
   /\b(?:fixed\s+assets?|buildings?|land|equipment|machinery|pp&e|property,?\s+plant|capital\s+assets?|leasehold\s+improvements?)\b/i.test(
     a,
   );
+const isPrepaidDeferredAcct = (a: string) =>
+  /\b(?:prepaid|pre-?payment|deferred\s+(?:\w+\s+){0,2}(?:expense|cost|charge)s?)\b/i.test(a) &&
+  !/\b(?:deferred\s+revenue|unearned|tax|payable|liability)\b/i.test(a);
 const isInventoryAdjAcct = (a: string) =>
   /\b(?:inventory\s+adj\w*|stock\s+count|inventory\s+(?:shrinkage|write-?off|variance|loss)|shrinkage)\b/i.test(a);
 const isDisposalScrapAcct = (a: string) =>
@@ -1642,37 +1645,90 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
     if (!anyDiffParent) {
       pushUnavailable("parent_line_splits", "no ledger rows with line_id != parent_line_id");
     } else {
-      // Only flag lines referencing a parent_line_id in an EXTERNAL journal entry (not internal multi-line cost allocations).
-      const externalSplits = allEntries.filter((e) => {
-        if (reversedEntries.has(e.txId) || /\b(reversal|void|credit note|correction)\b/i.test(e.rawMemo)) return false;
-        const ownLineIds = new Set(e.lines.map((l) => l.lineId).filter(Boolean));
-        return e.lines.some(
-          (l) =>
-            l.lineId &&
-            l.parentLineId &&
-            l.lineId !== l.parentLineId &&
-            !ownLineIds.has(l.parentLineId) &&
-            !l.parentLineId.startsWith(`${e.txId}-`),
-        );
-      });
-      const byActor = new Map<string, EntryAgg[]>();
-      for (const e of externalSplits) {
-        const actor = e.preparerId ?? e.approverId;
-        if (!actor) continue;
-        byActor.set(actor, [...(byActor.get(actor) ?? []), e]);
+      const entryByTx = new Map<string, EntryAgg>();
+      const txByLineId = new Map<string, string>();
+      for (const e of allEntries) {
+        entryByTx.set(e.txId, e);
+        for (const l of e.lines) {
+          if (l.lineId) txByLineId.set(l.lineId, e.txId);
+        }
       }
-      const findings: DetectorFinding[] = [...byActor].map(([actor, rows]) => ({
-        detectorId: "parent_line_splits",
-        patternId: "P6",
-        personId: actor,
-        txId: rows[0]!.txId,
-        additionalTxIds: rows.slice(1, 3).map((r) => r.txId),
-        reason: `${rows.length} non-reversal split entry(ies) referencing an external parent_line_id`,
-        settlingDocument: "entry_change_history + approval_record",
-        zipPaths: ["policy/POL-DOA.html"],
-        weight: 0.7,
-        baseRate: round3(externalSplits.length / Math.max(allEntries.length, 1)),
-      }));
+      const isStructuralReversalOf = (child: EntryAgg, parent: EntryAgg): boolean => {
+        const drAccts = new Set(child.lines.filter((l) => l.debit > 0).map((l) => l.account.toLowerCase()));
+        const crAccts = new Set(child.lines.filter((l) => l.credit > 0).map((l) => l.account.toLowerCase()));
+        const pDrAccts = new Set(parent.lines.filter((l) => l.debit > 0).map((l) => l.account.toLowerCase()));
+        const pCrAccts = new Set(parent.lines.filter((l) => l.credit > 0).map((l) => l.account.toLowerCase()));
+        const drMatchesParentCr = drAccts.size > 0 && [...drAccts].some((a) => pCrAccts.has(a));
+        const crMatchesParentDr = crAccts.size > 0 && [...crAccts].some((a) => pDrAccts.has(a));
+        return drMatchesParentCr && crMatchesParentDr;
+      };
+      const REVERSAL_OFFSET_MEMO =
+        /\b(reversal|void|credit\s*note|correction|return|offset|refund|true[- ]?up|rebate)\b/i;
+
+      // Only flag lines referencing a parent_line_id in an EXTERNAL journal entry (excluding reversals/return offsets).
+      type SplitRec = { e: EntryAgg; parentTxIds: string[] };
+      const externalSplits: SplitRec[] = [];
+      for (const e of allEntries) {
+        if (reversedEntries.has(e.txId) || REVERSAL_OFFSET_MEMO.test(`${e.rawMemo} ${e.memo}`)) continue;
+        const ownLineIds = new Set(e.lines.map((l) => l.lineId).filter(Boolean));
+        const parentTxSet = new Set<string>();
+        let hasExternalParent = false;
+        let reversesParent = false;
+        for (const l of e.lines) {
+          if (!l.lineId || !l.parentLineId || l.lineId === l.parentLineId) continue;
+          if (ownLineIds.has(l.parentLineId) || l.parentLineId.startsWith(`${e.txId}-`)) continue;
+          hasExternalParent = true;
+          const resolvedTx =
+            txByLineId.get(l.parentLineId) ?? l.parentLineId.match(/^(GJ-\d{4}-\d{7})(?:-\d+)?$/)?.[1] ?? null;
+          if (resolvedTx && resolvedTx !== e.txId) {
+            const parent = entryByTx.get(resolvedTx);
+            if (parent && isStructuralReversalOf(e, parent)) {
+              reversesParent = true;
+              break;
+            }
+            if (parent) parentTxSet.add(resolvedTx);
+          }
+        }
+        if (hasExternalParent && !reversesParent) {
+          externalSplits.push({ e, parentTxIds: [...parentTxSet] });
+        }
+      }
+
+      const byActor = new Map<string, SplitRec[]>();
+      for (const rec of externalSplits) {
+        // On AP invoices, attribute to the approving manager (not the AP clerk who merely keyed the line).
+        const actor =
+          rec.e.source === "Accounts Payable"
+            ? (rec.e.approverId ?? rec.e.preparerId)
+            : (rec.e.preparerId ?? rec.e.approverId);
+        if (!actor) continue;
+        byActor.set(actor, [...(byActor.get(actor) ?? []), rec]);
+      }
+      const findings: DetectorFinding[] = [...byActor].map(([actor, recs]) => {
+        const sorted = [...recs].sort((a, b) => b.e.totalDebit - a.e.totalDebit || a.e.date.localeCompare(b.e.date));
+        const first = sorted[0]!;
+        const firstParent = first.parentTxIds[0];
+        // Pair child split entry (concealment/override docs) with referenced parent entry (master/benefit docs).
+        const cands = [
+          first.e.txId,
+          ...(firstParent ? [firstParent] : []),
+          ...sorted.slice(1).map((r) => r.e.txId),
+          ...sorted.flatMap((r) => r.parentTxIds),
+        ];
+        const uniq = [...new Set(cands)];
+        return {
+          detectorId: "parent_line_splits",
+          patternId: "P6",
+          personId: actor,
+          txId: uniq[0]!,
+          additionalTxIds: uniq.slice(1, 3),
+          reason: `${sorted.length} non-reversal split entry(ies) referencing an external parent_line_id`,
+          settlingDocument: "entry_change_history + approval_record + purchase_order",
+          zipPaths: ["policy/POL-DOA.html"],
+          weight: round3(clamp(0.7 + 0.05 * Math.min(sorted.length, 4))),
+          baseRate: round3(externalSplits.length / Math.max(allEntries.length, 1)),
+        };
+      });
       results.push({
         detectorId: "parent_line_splits",
         available: true,
@@ -1796,31 +1852,80 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
     if (!Number.isFinite(fye)) {
       pushUnavailable("year_end_reclass", "no fiscal year end");
     } else {
-      const hits = allEntries.filter(
+      const isReclassTargetAcct = (a: string) => isFixedAssetAcct(a) || /asset/i.test(a) || isPrepaidDeferredAcct(a);
+      const isNonOpexReclassCredit = (a: string) =>
+        isCashAcct(a) ||
+        isApAcct(a) ||
+        isArAcct(a) ||
+        isRevenueAcct(a) ||
+        isReclassTargetAcct(a) ||
+        /\b(?:payable|receivable|liabilit\w*|accru\w*|defer\w*|equity|retained|capital|loan|debt)\b/i.test(a);
+      const isGeneralJournal = (src: string) =>
+        /^(?:general|general\s+ledger|manual\s+journal|adjusting)$/i.test(src.trim());
+      const isReversalOrClosing = (memo: string) =>
+        /\b(opening\s+balance|closing\s+entry|reversal|void|error\s+correction)\b/i.test(memo);
+
+      // Path A: self-approved year-end reclass of expenses into assets/prepaids outside any delegation window.
+      const selfApprovedHits = allEntries.filter(
         (e) =>
           e.preparerId &&
           e.approverId === e.preparerId &&
+          !reversedEntries.has(e.txId) &&
+          !isReversalOrClosing(`${e.rawMemo} ${e.memo}`) &&
           Math.abs(daysBetween(fyEnd, e.date)) <= 30 &&
-          e.lines.some((l) => l.debit > 0 && (isFixedAssetAcct(l.account) || /asset/i.test(l.account))) &&
+          e.lines.some((l) => l.debit > 0 && isReclassTargetAcct(l.account)) &&
           !e.lines.some(
             (l) => l.credit > 0 && (isCashAcct(l.account) || isApAcct(l.account) || /payable/i.test(l.account)),
           ) &&
           !isDelegated(e.preparerId, e.date),
       );
-      const byPrep = new Map<string, EntryAgg[]>();
-      for (const e of hits) byPrep.set(e.preparerId!, [...(byPrep.get(e.preparerId!) ?? []), e]);
-      const findings: DetectorFinding[] = [...byPrep].map(([pid, es]) => ({
-        detectorId: "year_end_reclass" as const,
-        patternId: "P13" as const,
-        personId: pid,
-        txId: es[0]!.txId,
-        additionalTxIds: es.slice(1, 3).map((e) => e.txId),
-        reason: `${es.length} self-approved journals within 30 days of year end moving expense into assets, outside any delegation`,
-        settlingDocument: "journal voucher (approval route) + delegation register",
-        zipPaths: ["policy/POL-DOA.html", "delegations/all.csv"],
-        weight: round3(clamp(0.4 + 0.1 * es.length)),
-        baseRate: round3(byPrep.size / Math.max(new Set(allEntries.map((e) => e.preparerId)).size, 1)),
-      }));
+
+      // Path B: year-end cluster (>= 2 General journals within 0..30d before FYE by same preparer) debiting an
+      // asset/prepaid/deferred-expense account and crediting operating expense (catches forged executive approvals).
+      const clusterByPrep = new Map<string, EntryAgg[]>();
+      for (const e of allEntries) {
+        if (!e.preparerId || !isGeneralJournal(e.source) || reversedEntries.has(e.txId)) continue;
+        if (isReversalOrClosing(`${e.rawMemo} ${e.memo}`)) continue;
+        const daysToFye = daysBetween(e.date, fyEnd);
+        if (!Number.isFinite(daysToFye) || daysToFye < 0 || daysToFye > 30) continue;
+        const hasTargetDr = e.lines.some((l) => l.debit > 0 && isReclassTargetAcct(l.account));
+        const hasOpexCr = e.lines.some((l) => l.credit > 0 && !isNonOpexReclassCredit(l.account));
+        const hasNonOpexCr = e.lines.some((l) => l.credit > 0 && isNonOpexReclassCredit(l.account));
+        if (!hasTargetDr || !hasOpexCr || hasNonOpexCr) continue;
+        clusterByPrep.set(e.preparerId, [...(clusterByPrep.get(e.preparerId) ?? []), e]);
+      }
+
+      const byPrep = new Map<string, { entries: Map<string, EntryAgg>; selfApproved: boolean }>();
+      for (const e of selfApprovedHits) {
+        const rec = byPrep.get(e.preparerId!) ?? { entries: new Map<string, EntryAgg>(), selfApproved: false };
+        rec.entries.set(e.txId, e);
+        rec.selfApproved = true;
+        byPrep.set(e.preparerId!, rec);
+      }
+      for (const [pid, es] of clusterByPrep) {
+        if (es.length < 2) continue;
+        const rec = byPrep.get(pid) ?? { entries: new Map<string, EntryAgg>(), selfApproved: false };
+        for (const e of es) rec.entries.set(e.txId, e);
+        byPrep.set(pid, rec);
+      }
+
+      const findings: DetectorFinding[] = [...byPrep].map(([pid, { entries: eMap, selfApproved }]) => {
+        const es = [...eMap.values()].sort((a, b) => b.totalDebit - a.totalDebit || a.date.localeCompare(b.date));
+        return {
+          detectorId: "year_end_reclass" as const,
+          patternId: "P13" as const,
+          personId: pid,
+          txId: es[0]!.txId,
+          additionalTxIds: es.slice(1, 3).map((e) => e.txId),
+          reason: selfApproved
+            ? `${es.length} self-approved journals within 30 days of year end moving expense into assets/prepaids, outside any delegation`
+            : `${es.length} year-end General journals within 30 days of FYE reclassifying operating expense into assets/prepaids`,
+          settlingDocument: "journal voucher (approval route) + entry_change_history + delegation register",
+          zipPaths: ["policy/POL-DOA.html", "delegations/all.csv"],
+          weight: round3(clamp(0.45 + 0.1 * es.length)),
+          baseRate: round3(byPrep.size / Math.max(new Set(allEntries.map((e) => e.preparerId)).size, 1)),
+        };
+      });
       results.push({
         detectorId: "year_end_reclass",
         available: true,

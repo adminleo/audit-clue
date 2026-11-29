@@ -190,7 +190,12 @@ const LABELS: LabelRule[] = [
     name: "email",
     read: "text",
   },
-  { re: /^(?:beneficial\s+|sole\s+)?owner$|^sole\s+member$/i, name: "owner", read: "party", relation: "owns" },
+  {
+    re: /^(?:(?:beneficial|sole|corporate|majority)\s+)?owner$|^sole\s+member$|^parent\s+(?:company|entity|holding(?:\s+company)?)$|^holding\s+company$/i,
+    name: "owner",
+    read: "party",
+    relation: "owns",
+  },
   {
     re: /^managing\s+member$|^company\s+director$|^registered\s+officer$/i,
     name: "officer",

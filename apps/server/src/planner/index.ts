@@ -103,11 +103,16 @@ export function settledTargetsFromStore(
     // Do not stop a person who already has partial ("strong") supporting evidence that needs corroboration.
     if (lead.person_id && (supportDocsByPerson.get(lead.person_id)?.size ?? 0) > 0) continue;
 
-    // Two-leg / pair schemes (P12 round-tripping, duplicate/split expense claims) require >= 2 parsed bundles
+    // Two-leg / pair schemes (P12 round-tripping, duplicate/split expense claims, external parent_line_splits) require >= 2 parsed bundles
     // before a clean single-entry bundle can settle the lead.
     const requiresPair =
       lead.pattern_id === "P12" ||
-      lead.signals.some((s) => s.detector_id === "duplicate_expense_claim" || s.detector_id === "split_expense_claim");
+      lead.signals.some(
+        (s) =>
+          s.detector_id === "duplicate_expense_claim" ||
+          s.detector_id === "split_expense_claim" ||
+          s.detector_id === "parent_line_splits",
+      );
     let parsedBundles = 0;
     let refutedBundles = 0;
     let supportedBundles = 0;
