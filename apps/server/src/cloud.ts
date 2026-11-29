@@ -60,6 +60,21 @@ export class Cloud {
     await this.post(bind(params), sql);
   }
 
+  /**
+   * A read whose result comes back as the bytes ClickHouse wrote (`sql` names the format, e.g. CSVWithNames), for
+   * results too big to parse row by row; `{name:Type}` placeholders are bound like in `query`.
+   */
+  async bytes(
+    sql: string,
+    params: Bind = {},
+    opts: { settings?: Bind; timeoutMs?: number } = {},
+  ): Promise<Uint8Array<ArrayBuffer>> {
+    const res = await this.post({ ...stringify(opts.settings ?? {}), ...bind(params) }, sql, {
+      timeoutMs: opts.timeoutMs,
+    });
+    return new Uint8Array(await res.arrayBuffer());
+  }
+
   /** Rows as data (JSONEachRow), never spliced into SQL text. `table` must be a name the code owns. */
   async insert(table: string, rows: Record<string, unknown>[], opts: { timeoutMs?: number } = {}): Promise<void> {
     if (!rows.length) return;

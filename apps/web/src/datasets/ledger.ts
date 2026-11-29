@@ -358,7 +358,7 @@ class LedgerTally {
   rows = 0;
 
   private readonly width: number;
-  private readonly cols: LedgerColumns;
+  readonly cols: LedgerColumns;
   private out: string[] = [];
   private head = 0;
   private outChars = 0;
@@ -727,6 +727,11 @@ export async function readLedger(
     return {
       sourceColumns: tally.sourceColumns,
       columns: tally.columns,
+      roles: Object.fromEntries(
+        Object.entries(tally.cols)
+          .filter((e): e is [string, number] => e[1] !== undefined)
+          .map(([role, i]) => [role, tally.columns[i]!]),
+      ),
       stats,
       checks,
       csv: new Blob(gzipped as BlobPart[], { type: "application/gzip" }),

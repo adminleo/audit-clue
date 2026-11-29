@@ -21,8 +21,16 @@ CREATE TABLE IF NOT EXISTS llm_calls (
   input_tokens UInt32, output_tokens UInt32, latency_ms UInt32, ok Bool, error Nullable(String)
 ) ENGINE = MergeTree ORDER BY ts`;
 
-export async function openDb(cfg: Config): Promise<Db> {
-  const session = new Session(join(cfg.dataDir, "chdb"));
+export function openDb(cfg: Config): Promise<Db> {
+  return openDbAt(cfg.dataDir);
+}
+
+/**
+ * The chDB session at `<dataDir>/chdb`. chDB allows one data directory per process: the server opens its configured
+ * dataset here and every other one through `db-process.ts`.
+ */
+export async function openDbAt(dataDir: string): Promise<Db> {
+  const session = new Session(join(dataDir, "chdb"));
   const db: Db = {
     async rows<T>(sql: string, params: Record<string, unknown> = {}) {
       const res = await session.queryBindAsync(sql, params, { format: "JSON" });

@@ -130,7 +130,7 @@ function upload(over: { meta?: unknown; ledger?: Uint8Array | string | null } = 
   return f;
 }
 
-const sent = (calls: Call[]) => calls.filter((c) => !c.sql.startsWith("CREATE"));
+const sent = (calls: Call[]) => calls.filter((c) => !/^(CREATE|ALTER)\b/.test(c.sql));
 const events = (server: Server) => server.store.events().map((e) => e.event);
 const mine = (team: string, table: string) => (fake.tables[table] ?? []).filter((r) => r.team_id === team);
 const datasetTables = [TABLE.ledger, TABLE.tables, TABLE.documents, TABLE.datasets];

@@ -1,7 +1,14 @@
+/**
+ * The Analyst page's header and its Dataset picker: the datasets shared with your team (Datasets tab), nothing
+ * built in. Picking one opens it for the whole workbench (`dataset.ts`); the server copies it from ClickHouse and runs
+ * the checks on it. A synthetic company opens only from Evaluation (`?example=<id>`), never from the picker.
+ */
 import { type ReactNode, useState } from "react";
 import { useSearchParams } from "react-router";
-import { ConfigResponse, SyntheticDataset, SyntheticEvaluation } from "@audit-clue/contracts";
+import { SyntheticDataset, SyntheticEvaluation } from "@audit-clue/contracts";
 import { useApi } from "../api.ts";
+import { openDataset, teamDatasetKey, useOpenDataset } from "../dataset.ts";
+import { useSharedDatasets } from "../datasets/team.ts";
 import { n, when } from "./format.ts";
 import { ProofScorecard } from "./ProofScorecard.tsx";
 import { AnalystColumnLabels } from "./AnalystPersonRow.tsx";
@@ -10,26 +17,23 @@ import { ErrorLine, PageWorking } from "./ui.tsx";
 import { PAGE } from "../page.ts";
 
 const catalog = SyntheticDataset.array();
+const EXAMPLE = "example";
 
 export function AnalystDatasets({ children }: { children: (dataset: string | undefined) => ReactNode }) {
   const [params, setParams] = useSearchParams();
-  const id = params.get("example") ?? "";
-  const config = useApi("/api/config", ConfigResponse);
-  const options = useApi("/api/benchmarks/synthetic", catalog);
-  const liveName =
-    config.data?.dataset === "final"
-      ? "Final"
-      : config.data?.dataset === "practice"
-        ? "Practice"
-        : "Current investigation";
-  const selected = options.data?.find((option) => option.id === id);
-  const unknown = id !== "" && !!options.data && !selected;
-  const current = !id ? liveName : (selected?.company_name ?? (unknown ? "Unknown example" : "Selected example"));
+  const example = params.get("example") ?? "";
+  const open = useOpenDataset();
+  const shared = useSharedDatasets();
+  const openShared = shared.list?.find((d) => teamDatasetKey(d.dataset_id) === open);
+  const current = example ? "Synthetic example" : (openShared?.name ?? (open ? "Shared dataset" : "None"));
   function choose(value: string) {
-    const next = new URLSearchParams(params);
-    if (value) next.set("example", value);
-    else next.delete("example");
-    setParams(next);
+    if (value === EXAMPLE || !value) return;
+    openDataset(value);
+    if (example) {
+      const next = new URLSearchParams(params);
+      next.delete("example");
+      setParams(next);
+    }
   }
   return (
     <div className={PAGE}>
@@ -57,33 +61,46 @@ export function AnalystDatasets({ children }: { children: (dataset: string | und
           <select
             aria-label="Dataset"
             className="absolute inset-0 h-full w-full cursor-pointer appearance-none opacity-0"
-            value={id}
+            value={example ? EXAMPLE : (open ?? "")}
             onChange={(event) => choose(event.target.value)}
           >
-            <option value="">{liveName}</option>
-            {id && !selected && <option value={id}>{unknown ? "Unknown example" : "Selected example"}</option>}
-            <optgroup label="Synthetic companies">
-              {options.data?.map((option) => (
-                <option key={option.id} value={option.id}>
-                  {option.company_name}
-                </option>
-              ))}
-            </optgroup>
+            {example && (
+              <option value={EXAMPLE} disabled>
+                Synthetic example
+              </option>
+            )}
+            {!open && !example && (
+              <option value="" disabled>
+                None
+              </option>
+            )}
+            {open && !openShared && <option value={open}>Shared dataset</option>}
+            {!!shared.list?.length && (
+              <optgroup label="Shared with your team">
+                {shared.list.map((d) => (
+                  <option key={d.dataset_id} value={teamDatasetKey(d.dataset_id)}>
+                    {d.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </select>
         </label>
       </header>
-      {options.error && <ErrorLine error={`Could not load synthetic datasets. ${options.error}`} />}
-      {!id ? (
-        children(config.data?.dataset)
-      ) : unknown ? (
-        <p role="alert">This synthetic company is unavailable. Choose a dataset above.</p>
-      ) : selected ? (
-        <BenchmarkResults key={id} company={selected} />
-      ) : (
-        !options.error && <PageWorking>Loading datasets…</PageWorking>
-      )}
+      {shared.error && <ErrorLine error={`Could not load your team's datasets. ${shared.error}`} />}
+      {example ? <Example id={example} /> : children(open ?? undefined)}
     </div>
   );
+}
+
+/** A synthetic company's results, opened from Evaluation. */
+function Example({ id }: { id: string }) {
+  const options = useApi("/api/benchmarks/synthetic", catalog);
+  const selected = options.data?.find((option) => option.id === id);
+  if (options.error) return <ErrorLine error={`Could not load synthetic datasets. ${options.error}`} />;
+  if (!options.data) return <PageWorking>Loading datasets…</PageWorking>;
+  if (!selected) return <p role="alert">This synthetic company is unavailable. Choose a dataset above.</p>;
+  return <BenchmarkResults key={id} company={selected} />;
 }
 
 function BenchmarkResults({ company }: { company: SyntheticDataset }) {

@@ -30,6 +30,8 @@ export type FakeOptions = {
   datasets?: { team_id: string; dataset_id: string; created_by: string }[];
   /** Rows the dataset listing answers instead of the stored ones. */
   listed?: Record<string, unknown>[];
+  /** What the ledger export (open.ts, `FORMAT CSVWithNames`) answers. */
+  exported?: string;
 };
 
 export type FakeCloud = {
@@ -58,7 +60,7 @@ export function fakeCloud(opts: FakeOptions = {}): FakeCloud {
 
   function answer(call: Call): Response {
     const { sql, params } = call;
-    if (sql.startsWith("CREATE")) return new Response("");
+    if (sql.startsWith("CREATE") || sql.startsWith("ALTER")) return new Response("");
 
     if (sql.startsWith("INSERT INTO")) {
       const table = sql.match(/^INSERT INTO (\S+)/)![1]!;
@@ -104,6 +106,22 @@ export function fakeCloud(opts: FakeOptions = {}): FakeCloud {
       );
 
     if (sql.startsWith("SELECT count()")) return data([{ n: String(opts.lines ?? 3) }]);
+    const ofDataset = (table: string) =>
+      rows(table).filter((r) => r.team_id === params.team_id && r.dataset_id === params.dataset_id);
+    if (sql.startsWith("SELECT ledger_columns"))
+      return data(
+        ofDataset(TABLE.datasets).map((d) => ({
+          ledger_columns: d.ledger_columns ?? [],
+          ledger_roles: d.ledger_roles ?? "{}",
+          rows: String((d.rows as number | undefined) ?? 0),
+        })),
+      );
+    // The ledger as the free ledger's CSV (open.ts): the fake answers with the text the test gives.
+    if (sql.endsWith("FORMAT CSVWithNames")) return new Response(opts.exported ?? "");
+    if (sql.startsWith("SELECT path, meta"))
+      return data(ofDataset(TABLE.tables).map(({ path, meta, columns, rows }) => ({ path, meta, columns, rows })));
+    if (sql.startsWith("SELECT path, markdown"))
+      return data(ofDataset(TABLE.documents).map(({ path, markdown }) => ({ path, markdown })));
     if (sql.startsWith("SELECT created_by")) {
       const found = rows(TABLE.datasets).find(
         (d) => d.team_id === params.team_id && d.dataset_id === params.dataset_id,

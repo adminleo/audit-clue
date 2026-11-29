@@ -23,4 +23,4 @@ Two workers run `ingest.worker.ts`: data files (CSV, gzip) on one, archives and 
 module and the OCR models load at most once. `protocol.ts` holds the messages and the saved dataset's shape;
 `useIngest.ts` the page's state; `DatasetsScreen.tsx` the screen.
 
-Not yet: the Analyst's checks run on the configured dataset only, not on a saved or shared one.
+The Analyst opens only datasets shared with your team ("Open in Analyst" here, or its Dataset picker); a dataset saved on this device stays here until it is shared. There is no built-in dataset: with nothing shared the Analyst says so and links here. The open dataset lives in the `audit_clue_dataset` cookie (`src/dataset.ts`); the server side is `apps/server/src/teams/open.ts`.

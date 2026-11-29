@@ -8,6 +8,8 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { AnimatePresence, motion } from "motion/react";
 import { ENTER, MOVE, Reveal, popIn, rowExit } from "../motion.tsx";
 import { useSession } from "../session.tsx";
+import { useNavigate } from "react-router";
+import { openDataset, teamDatasetKey } from "../dataset.ts";
 import { sameEmail, type Team, type TeamDataset, useTeam } from "../team.ts";
 import { Btn } from "../wb/ui.tsx";
 import type { Check, DatasetSummary, FileKind, LedgerResult, StoredDataset } from "./protocol.ts";
@@ -930,6 +932,7 @@ function SharedList({
 }) {
   const { user } = useSession();
   const [confirming, setConfirming] = useState<string | null>(null);
+  const navigate = useNavigate();
   const [error, setError] = useState<string | null>(null);
   const owner = sameEmail(team.owner_email, user.email);
   return (
@@ -938,7 +941,7 @@ function SharedList({
         <h2 id="team-datasets" className="text-[17px] font-semibold tracking-[-0.01em]">
           Shared with {team.name}
         </h2>
-        <p className="text-[13px] text-muted">Everyone in the team sees these.</p>
+        <p className="text-[13px] text-muted">Everyone in the team sees these and can open them in the Analyst.</p>
       </div>
       {shared.error || error ? (
         <p role="alert" className="mt-3 text-[13px] text-fraud">
@@ -981,6 +984,15 @@ function SharedList({
                     <span className="text-[13px] text-muted tabular-nums">
                       {mine ? "You" : d.created_by.name} · {day.format(new Date(d.created_at))} · {size(d.bytes)}
                     </span>
+                    <Btn
+                      size="sm"
+                      onClick={() => {
+                        openDataset(teamDatasetKey(d.dataset_id));
+                        void navigate("/app/cases");
+                      }}
+                    >
+                      Open in Analyst
+                    </Btn>
                     {(mine || owner) &&
                       (confirming === d.dataset_id ? (
                         <span className="flex items-center gap-2">
@@ -1041,6 +1053,9 @@ function SavedList({
           </p>
         )}
       </div>
+      <p className="mt-1 text-[13px] text-muted">
+        These stay in this browser. Only datasets shared with your team open in the Analyst.
+      </p>
       <ul className="mt-3 overflow-hidden rounded-2xl border border-line bg-panel">
         <AnimatePresence initial={false}>
           {saved.map((d) => (
