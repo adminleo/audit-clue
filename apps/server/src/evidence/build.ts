@@ -625,7 +625,7 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
     // Collusive control-bypass directive in correspondence (strictly attributes to sender, never recipient,
     // and only when the same bundle already carries a confirmed control bypass or unverified count).
     const BYPASS_DIRECTIVE =
-      /\b(?:skip|waive|bypass|override|ignore|omit)\b[^.\n]{0,45}\b(?:count|recount|verification|witness|check|approval|review|log|match|audit|policy|quote|tender|threshold)\b|\b(?:write\s*off|book|post|record|capitali[sz]e|reclassif\w*)\b[^.\n]{0,50}\b(?:without|skipping|no\s+need\s+for)\b[^.\n]{0,35}\b(?:count|verification|witness|check|approval|receipt|review|audit|second)\b|\b(?:split|share)\b[^.\n]{0,30}\b(?:proceeds|cash|cut|margin|kickback|rebate)\b/i;
+      /\b(?:skip|waive|bypass|override|ignore|omit)\b[^.\n]{0,45}\b(?:count|recount|verification|witness|check|approval|review|log|match|audit|policy|quote|tender|threshold)\b|\b(?:write\s*off|book|post|record|capitali[sz]e|reclassif\w*|release|reverse)\b[^.\n]{0,50}\b(?:without|skipping|no\s+need\s+for)\b[^.\n]{0,35}\b(?:count|verification|witness|check|approval|receipt|review|audit|second)\b|\b(?:split|share)\b[^.\n]{0,30}\b(?:proceeds|cash|cut|margin|kickback|rebate)\b/i;
     const confirmedBypasses = drafts.filter(
       (b) =>
         b.item.stance === "supports" &&

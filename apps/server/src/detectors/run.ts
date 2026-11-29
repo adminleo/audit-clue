@@ -37,7 +37,7 @@ const round3 = (v: number) => Math.round(v * 1000) / 1000;
 export function anomalyLeads(ds: Dataset, free: FreeRecords, limit = 8): Lead[] {
   const report = runPeerAnomalyDetection(free, { seed: 42, entityTypes: ["person"] });
   return report.flaggedRows
-    .filter((r) => r.sampleTxIds.length)
+    .filter((r) => r.sampleTxIds.length && r.ensembleBhQ <= 0.15)
     .slice(0, limit)
     .map((r) => {
       const drivers = r.topDrivers

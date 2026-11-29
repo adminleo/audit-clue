@@ -411,13 +411,16 @@ export function pipelineFamilies(
         reason: `${f.reason} [settle: ${f.settlingDocument}]`,
         candidateTxIds: [f.txId, ...(f.additionalTxIds ?? [])].slice(0, 4),
       });
-  for (const row of runPeerAnomalyDetection(free, { seed: 42, entityTypes: ["person"] }).flaggedRows.slice(0, 8))
+  // Only promote peer-conditioned anomalies that genuinely pass Benjamini-Hochberg FDR control (never q ~ 1.0 noise).
+  for (const row of runPeerAnomalyDetection(free, { seed: 42, entityTypes: ["person"] })
+    .flaggedRows.filter((r) => r.ensembleBhQ <= 0.15)
+    .slice(0, 8))
     if (row.sampleTxIds.length)
       add("peer_anomaly", {
         leadId: `anom-${row.entityId}`,
         personId: row.entityId,
         patternId: "PX",
-        score: (1 - row.ensembleP) * 0.85,
+        score: (1 - row.ensembleP) * 0.5,
         reason: `Peer anomaly (p=${row.ensembleP}, q=${row.ensembleBhQ})`,
         candidateTxIds: row.sampleTxIds.slice(0, 2),
       });
@@ -464,6 +467,7 @@ export function pipelineFamilies(
     families,
     dressing: [
       ...(byDetector.get("year_end_reclass") ?? []),
+      ...(byDetector.get("year_end_reserve_release") ?? []),
       ...(byDetector.get("capitalized_opex") ?? []),
       ...(byDetector.get("revenue_cutoff_cn") ?? []),
       ...(byDetector.get("roundtrip_sales_funding") ?? []),
@@ -497,6 +501,7 @@ export function familiesFromLeads(leads: Lead[]): { families: CandidateLead[][];
     families: [...byDetector.values()],
     dressing: [
       "year_end_reclass",
+      "year_end_reserve_release",
       "capitalized_opex",
       "revenue_cutoff_cn",
       "year_end_credit",

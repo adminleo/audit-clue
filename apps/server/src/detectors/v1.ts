@@ -1,7 +1,7 @@
 /**
  * Component 1 — Independently switchable Deterministic ClickHouse Detectors (v1).
  *
- * Implements 17 generic forensic detectors beyond v0:
+ * Implements 18 generic forensic detectors beyond v0:
  *   1. ghost_payroll               — mid-year hourly hires with zero pay variance & zero expenses
  *   2. duplicate_ap_altered        — same (supplier, amount) within 3–30 d under altered invoice numbers (excl. reversals)
  *   3. manual_wires                — manual GL WIRE- journals to undisclosed single payees / self-approved outside delegation
@@ -19,6 +19,7 @@
  *  15. roundtrip_sales_funding     — recurring company cash outflows followed within days by matching customer receipts
  *  16. duplicate_expense_claim     — same employee submitting exact non-round expense claims within a short reuse window
  *  17. post_termination_payroll    — flat payroll continuing after final/separation pay (or regime shift) with zero activity
+ *  18. year_end_reserve_release    — material period-end liability reserve/accrual releases into operating expense/COGS
  *
  * Every detector:
  *   - Can be switched ON/OFF independently via `DetectorV1Switches`.
@@ -53,6 +54,7 @@ export const DETECTOR_V1_IDS = [
   "roundtrip_sales_funding",
   "duplicate_expense_claim",
   "post_termination_payroll",
+  "year_end_reserve_release",
 ] as const;
 
 export type DetectorV1Id = (typeof DETECTOR_V1_IDS)[number];
@@ -211,7 +213,7 @@ function buildEntityMatcher(names: string[]): (memo: string) => string | null {
 const zScore = (k: number, n: number, p: number) =>
   n && p > 0 && p < 1 ? (k - n * p) / Math.sqrt(n * p * (1 - p)) : 0;
 
-/** Reference ClickHouse SQL templates for each of the 17 v1 detectors (all strictly read-only). */
+/** Reference ClickHouse SQL templates for each of the 18 v1 detectors (all strictly read-only). */
 export const DETECTOR_SQL_TEMPLATES: Record<DetectorV1Id, string> = {
   ghost_payroll: `WITH pay AS (
     SELECT extract(memo, 'employee ([0-9]+)') AS emp, count() AS n, min(posting_date) AS first_d,
@@ -340,6 +342,13 @@ export const DETECTOR_SQL_TEMPLATES: Record<DetectorV1Id, string> = {
   post_termination_payroll: `SELECT extract(memo, 'employee ([0-9]+)') AS emp, tx_id, min(posting_date) AS dt,
     any(memo) AS memo, round(sumIf(toFloat64(debit), account ILIKE '%wage%' OR account ILIKE '%salar%'), 2) AS amt
   FROM ledger WHERE source = 'Payroll' AND debit > 0 GROUP BY emp, tx_id ORDER BY emp, dt`,
+
+  year_end_reserve_release: `SELECT tx_id, min(posting_date) AS dt, any(preparer_id) AS prep, any(approver_id) AS appr,
+    sum(toFloat64(debit)) AS amt, groupArrayIf(account, debit > 0) AS dr, groupArrayIf(account, credit > 0) AS cr
+  FROM ledger WHERE source = 'General' GROUP BY tx_id
+  HAVING dateDiff('day', dt, toDate({fiscal_year_end:String})) BETWEEN 0 AND 30
+    AND arrayExists(a -> a ILIKE '%accru%' OR a ILIKE '%provis%' OR a ILIKE '%reserv%' OR a ILIKE '%warrant%' OR a ILIKE '%defer%', dr)
+    AND NOT arrayExists(a -> a ILIKE '%cash%' OR a ILIKE '%payable%' OR a ILIKE '%receivable%' OR a ILIKE '%revenue%', cr)`,
 };
 
 function peerRate(flagged: Set<string>, pop: string[], titles: Map<string, string>, pid: string): number {
@@ -2037,6 +2046,136 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         unavailableReason: null,
         findings,
         sqlTemplate: DETECTOR_SQL_TEMPLATES.post_termination_payroll,
+      });
+    }
+  }
+
+  // ---- 18. year_end_reserve_release (P13) ----
+  if (isEnabled("year_end_reserve_release", switches)) {
+    const fye = Date.parse(`${fyEnd}T00:00:00Z`);
+    if (!Number.isFinite(fye)) {
+      pushUnavailable("year_end_reserve_release", "no fiscal year end");
+    } else {
+      const isReserveLiabilityAcct = (acct: string) =>
+        /(accru\w*|provis\w*|reserv\w*|allowance|conting\w*|liab\w*|warrant\w*\s+(?:liab|provis|reserv|accru)|defer\w*\s+(?:rev|inc|liab|tax))/i.test(
+          acct,
+        ) && !/(cash|bank|fixed\s+asset|equipment|building|land|prepaid|equity|retained|capital)/i.test(acct);
+      const isBalanceSheetOrRevAcct = (acct: string) =>
+        isReserveLiabilityAcct(acct) ||
+        /(cash|bank|payable|\bap\b|receivable|\bar\b|revenue|sales|fixed\s+asset|equipment|building|land|prepaid|loan|debt|equity|retained|capital|\binventory\b(?!\s*(?:adj|shrink|write|loss|var)))/i.test(
+          acct,
+        );
+      const isOpexCreditAcct = (acct: string) => !isBalanceSheetOrRevAcct(acct);
+      const isGeneralJournal = (src: string) =>
+        /^(?:general|general\s+ledger|manual\s+journal|adjusting)$/i.test(src.trim());
+      const isAutoReversalOrClosingMemo = (memo: string) =>
+        /\b(?:reversal|reverse[ds]?|auto-?rev)\s+of\s+(?:GJ-|JE-|entry\b|#|\d)|\b(opening\s+balance|closing\s+entry|void|error\s+correction)\b/i.test(
+          memo,
+        );
+
+      // Structural index of prior accruals (CR liability reserve / DR opex) so standard month-open auto-reversals
+      // are excluded even when memos are reworded without referencing the prior entry number.
+      const priorAccrualDates = new Map<string, string[]>();
+      for (const e of allEntries) {
+        if (!isGeneralJournal(e.source) || reversedEntries.has(e.txId)) continue;
+        const crRes = e.lines.filter((l) => l.credit > 0 && isReserveLiabilityAcct(l.account));
+        const drExp = e.lines.filter((l) => l.debit > 0 && isOpexCreditAcct(l.account));
+        if (!crRes.length || !drExp.length) continue;
+        const amt = Math.round(crRes.reduce((s, l) => s + l.credit, 0) * 100) / 100;
+        for (const r of crRes) {
+          const k = `${r.account.toLowerCase()}|${amt.toFixed(2)}`;
+          const list = priorAccrualDates.get(k);
+          if (list) list.push(e.date);
+          else priorAccrualDates.set(k, [e.date]);
+        }
+      }
+
+      const isMirrorAutoReversal = (e: EntryAgg, drResLines: LedgerLine[], amt: number): boolean => {
+        for (const r of drResLines) {
+          const dates = priorAccrualDates.get(`${r.account.toLowerCase()}|${amt.toFixed(2)}`);
+          if (!dates) continue;
+          if (
+            dates.some((d) => {
+              const g = daysBetween(d, e.date);
+              return Number.isFinite(g) && g >= 1 && g <= 35;
+            })
+          ) {
+            return true;
+          }
+        }
+        return false;
+      };
+
+      const routineAmts: number[] = [];
+      type ReleaseRec = { e: EntryAgg; amt: number; daysToFye: number };
+      const yeCandidates: ReleaseRec[] = [];
+      for (const e of allEntries) {
+        if (!isGeneralJournal(e.source) || !e.preparerId || reversedEntries.has(e.txId)) continue;
+        if (isAutoReversalOrClosingMemo(`${e.rawMemo} ${e.memo}`)) continue;
+        const drRes = e.lines.filter((l) => l.debit > 0 && isReserveLiabilityAcct(l.account));
+        const crOpex = e.lines.filter((l) => l.credit > 0 && isOpexCreditAcct(l.account));
+        const hasNonOpexCr = e.lines.some((l) => l.credit > 0 && !isOpexCreditAcct(l.account));
+        if (!drRes.length || !crOpex.length || hasNonOpexCr) continue;
+        const amt = Math.round(drRes.reduce((s, l) => s + l.debit, 0) * 100) / 100;
+        if (amt <= 0 || isMirrorAutoReversal(e, drRes, amt)) continue;
+        const daysToFye = daysBetween(e.date, fyEnd);
+        if (!Number.isFinite(daysToFye) || daysToFye < 0) continue;
+        if (daysToFye <= 30) yeCandidates.push({ e, amt, daysToFye });
+        else routineAmts.push(amt);
+      }
+
+      const routineMed = routineAmts.length ? median(routineAmts) : 0;
+      const minMaterial = Math.max(5_000, routineMed * 2.5);
+      const minClusterTotal = Math.max(15_000, routineMed * 5);
+      const minSingleHuge = Math.max(25_000, routineMed * 4);
+
+      const byPrep = new Map<string, ReleaseRec[]>();
+      for (const rec of yeCandidates) {
+        if (rec.amt < minMaterial) continue;
+        const pid = rec.e.preparerId!;
+        const list = byPrep.get(pid);
+        if (list) list.push(rec);
+        else byPrep.set(pid, [rec]);
+      }
+
+      const flaggedPrep: Array<{ pid: string; recs: ReleaseRec[] }> = [];
+      for (const [pid, recs] of byPrep) {
+        const sorted = [...recs].sort((a, b) => b.amt - a.amt || a.e.date.localeCompare(b.e.date));
+        const total = sorted.reduce((s, r) => s + r.amt, 0);
+        const isCluster = sorted.length >= 2 && total >= minClusterTotal;
+        const top = sorted[0]!;
+        const isSingleSelfOrUnapproved =
+          sorted.length === 1 &&
+          top.amt >= minSingleHuge &&
+          (!top.e.approverId || (top.e.approverId === pid && !isDelegated(pid, top.e.date)));
+        if (isCluster || isSingleSelfOrUnapproved) {
+          flaggedPrep.push({ pid, recs: sorted });
+        }
+      }
+
+      const prepPop = new Set(allEntries.map((e) => e.preparerId).filter(Boolean)).size;
+      const base = flaggedPrep.length / Math.max(prepPop, 1);
+      const findings: DetectorFinding[] = flaggedPrep.map(({ pid, recs }) => {
+        const totalAmt = recs.reduce((s, r) => s + r.amt, 0);
+        return {
+          detectorId: "year_end_reserve_release",
+          patternId: "P13",
+          personId: pid,
+          txId: recs[0]!.e.txId,
+          additionalTxIds: recs.slice(1, 3).map((r) => r.e.txId),
+          reason: `${recs.length} material year-end liability reserve/accrual release(s) into operating expense totaling USD ${totalAmt.toFixed(2)} within 30 days of ${fyEnd}${routineMed > 0 ? ` (routine median USD ${routineMed.toFixed(0)})` : ""}`,
+          settlingDocument: "journal_voucher (approval route) + entry_change_history + correspondence",
+          zipPaths: ["policy/POL-DOA.html", "delegations/all.csv"],
+          weight: round3(clamp(0.74 + 0.06 * Math.min(recs.length, 4))),
+          baseRate: round3(base),
+        };
+      });
+      results.push({
+        detectorId: "year_end_reserve_release",
+        available: true,
+        unavailableReason: null,
+        findings,
+        sqlTemplate: DETECTOR_SQL_TEMPLATES.year_end_reserve_release,
       });
     }
   }

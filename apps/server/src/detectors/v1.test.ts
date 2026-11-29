@@ -1132,3 +1132,237 @@ test("duplicate_expense_claim (P3) & post_termination_payroll (P5): catches dupl
     world.oracle.cleanup();
   }
 });
+
+test("year_end_reserve_release (P13): catches material year-end reserve releases (even with forged executive approver) while suppressing routine true-ups, auto-reversals, and BS settlements", () => {
+  const world = generateSyntheticCompany({
+    ...DEFAULT_PROFILES[0]!,
+    seed: 94601,
+    companyName: "Round Four Reserve Release Corp",
+  });
+  try {
+    const free = structuredClone(world.freeRecords);
+    free.fiscalYearEnd = "2025-12-31";
+    const culprit = free.staff[4]!;
+    const execAppr = free.staff[0]!;
+    const decoyAcct = free.staff[5]!;
+    const autoRevAcct = free.staff[6]!;
+
+    const pushGl = (
+      txId: string,
+      date: string,
+      memo: string,
+      drAcct: string,
+      crAcct: string,
+      amt: number,
+      prep: (typeof free.staff)[number],
+      appr: (typeof free.staff)[number] | null,
+    ) => {
+      free.ledger.push(
+        {
+          entryNumber: txId,
+          line: 1,
+          lineId: `${txId}-1`,
+          parentLineId: `${txId}-1`,
+          postingDate: date,
+          source: "General",
+          documentNumber: `JV-${txId}`,
+          memo,
+          account: drAcct,
+          debit: amt,
+          credit: 0,
+          preparer: prep.name,
+          approver: appr?.name ?? null,
+          preparerId: prep.personId,
+          approverId: appr?.personId ?? null,
+        },
+        {
+          entryNumber: txId,
+          line: 2,
+          lineId: `${txId}-2`,
+          parentLineId: `${txId}-1`,
+          postingDate: date,
+          source: "General",
+          documentNumber: `JV-${txId}`,
+          memo,
+          account: crAcct,
+          debit: 0,
+          credit: amt,
+          preparer: prep.name,
+          approver: appr?.name ?? null,
+          preparerId: prep.personId,
+          approverId: appr?.personId ?? null,
+        },
+      );
+    };
+
+    // Positive P13: cluster of 3 material year-end reserve releases within 30d of FYE carrying executive approver ID
+    // (forged approval override on ledger -> must NOT require literal approverId === preparerId!).
+    pushGl(
+      "GJ-2025-0096001",
+      "2025-12-22",
+      "Year-end warranty reserve adjustment",
+      "Source account WARRANTY 001 Warranty reserve",
+      "Source account COGS 001 Cost of goods sold",
+      28_500,
+      culprit,
+      execAppr,
+    );
+    pushGl(
+      "GJ-2025-0096002",
+      "2025-12-27",
+      "Accrual release - excess legal provision",
+      "Source account ACCRUED 001 Accrued expenses",
+      "Source account PROF FEES 001 Professional fees",
+      41_000,
+      culprit,
+      execAppr,
+    );
+    pushGl(
+      "GJ-2025-0096003",
+      "2025-12-30",
+      "Reverse unused bonus accrual",
+      "Source account ACCRUED 002 Bonus accrual",
+      "Source account WAGES 001 Salaries and wages",
+      19_200,
+      culprit,
+      execAppr,
+    );
+
+    // Counter-decoy 1: routine quarterly accrual true-ups (Q1-Q3 + 1 small Q4 year-end true-up ~3k, independently approved).
+    pushGl(
+      "GJ-2025-0096101",
+      "2025-03-29",
+      "Q1 utilities accrual true-up",
+      "Source account ACCRUED 001 Accrued expenses",
+      "Source account UTILITIES 001 Utilities",
+      2_900,
+      decoyAcct,
+      execAppr,
+    );
+    pushGl(
+      "GJ-2025-0096102",
+      "2025-06-28",
+      "Q2 utilities accrual true-up",
+      "Source account ACCRUED 001 Accrued expenses",
+      "Source account UTILITIES 001 Utilities",
+      3_100,
+      decoyAcct,
+      execAppr,
+    );
+    pushGl(
+      "GJ-2025-0096103",
+      "2025-09-29",
+      "Q3 utilities accrual true-up",
+      "Source account ACCRUED 001 Accrued expenses",
+      "Source account UTILITIES 001 Utilities",
+      2_750,
+      decoyAcct,
+      execAppr,
+    );
+    pushGl(
+      "GJ-2025-0096104",
+      "2025-12-28",
+      "Q4 utilities accrual true-up",
+      "Source account ACCRUED 001 Accrued expenses",
+      "Source account UTILITIES 001 Utilities",
+      3_200,
+      decoyAcct,
+      execAppr,
+    );
+
+    // Counter-decoy 2: standard month-open GAAP auto-reversals (prior Nov 30 accruals mirrored on Dec 1 — even without "reversal" in memo!).
+    pushGl(
+      "GJ-2025-0096201",
+      "2025-11-30",
+      "Nov month-end freight accrual",
+      "Source account FREIGHT 001 Freight and logistics",
+      "Source account ACCRUED 001 Accrued expenses",
+      24_115.4,
+      autoRevAcct,
+      execAppr,
+    );
+    pushGl(
+      "GJ-2025-0096202",
+      "2025-12-01",
+      "Dec opening freight accrual clear",
+      "Source account ACCRUED 001 Accrued expenses",
+      "Source account FREIGHT 001 Freight and logistics",
+      24_115.4,
+      autoRevAcct,
+      execAppr,
+    );
+    pushGl(
+      "GJ-2025-0096203",
+      "2025-11-30",
+      "Nov month-end rent accrual",
+      "Source account RENT 001 Rent and occupancy",
+      "Source account ACCRUED 001 Accrued expenses",
+      18_750.0,
+      autoRevAcct,
+      execAppr,
+    );
+    pushGl(
+      "GJ-2025-0096204",
+      "2025-12-01",
+      "Reversal of GJ-2025-0096203 accrual - rent",
+      "Source account ACCRUED 001 Accrued expenses",
+      "Source account RENT 001 Rent and occupancy",
+      18_750.0,
+      autoRevAcct,
+      execAppr,
+    );
+
+    // Counter-decoy 3: normal BS settlement (DR Accrued / CR Cash & AP) and normal deferred-revenue recognition (DR Deferred / CR Revenue).
+    pushGl(
+      "GJ-2025-0096301",
+      "2025-12-20",
+      "Pay accrued vendor fee",
+      "Source account ACCRUED 001 Accrued expenses",
+      "Source account CASH 001 Cash",
+      32_000,
+      autoRevAcct,
+      execAppr,
+    );
+    pushGl(
+      "GJ-2025-0096302",
+      "2025-12-21",
+      "Recognize Q4 deferred revenue",
+      "Source account DEFERRED 001 Deferred revenue",
+      "Source account SERVICE REVENUE 001 Service revenue",
+      45_000,
+      autoRevAcct,
+      execAppr,
+    );
+
+    const res = runDetectorsV1OnFree(free, {
+      switches: {
+        ghost_payroll: false,
+        duplicate_ap_altered: false,
+        manual_wires: false,
+        goods_3way_bypass_fast_pay: false,
+        revenue_cutoff_cn: false,
+        price_drift: false,
+        split_po: false,
+        capitalized_opex: false,
+        stock_count_outliers: false,
+        parent_line_splits: false,
+        expense_near_limit: false,
+        payroll_peer_outlier: false,
+        year_end_reclass: false,
+        shell_service_supplier: false,
+        roundtrip_sales_funding: false,
+        duplicate_expense_claim: false,
+        post_termination_payroll: false,
+        year_end_reserve_release: true,
+      },
+    });
+    const findings = res.find((r) => r.detectorId === "year_end_reserve_release")!.findings;
+    expect(findings.map((f) => f.personId)).toEqual([culprit.personId]);
+    // Largest year-end reserve release comes first, followed by the rest of the cluster.
+    expect(findings[0]!.txId).toBe("GJ-2025-0096002");
+    expect(findings[0]!.additionalTxIds).toEqual(["GJ-2025-0096001", "GJ-2025-0096003"]);
+    expect(findings.some((f) => f.personId === decoyAcct.personId || f.personId === autoRevAcct.personId)).toBe(false);
+  } finally {
+    world.oracle.cleanup();
+  }
+});
