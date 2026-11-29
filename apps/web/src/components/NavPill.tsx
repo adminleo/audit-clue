@@ -142,6 +142,7 @@ export function NavPill({ flat = false, engagement }: { flat?: boolean; engageme
   // Evaluation and Users, unless they view the app as an analyst.
   const tabs = [
     { to: "/app/cases", label: "Analyst", end: false },
+    { to: "/app/accuse", label: "Accuse", end: true },
     { to: "/app/datasets", label: "Datasets", end: true },
     ...(viewRole === "admin"
       ? [
