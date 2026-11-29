@@ -133,7 +133,7 @@ export function llmRoutes(resolve: (req: Request) => Promise<LlmCtx>, opts: LlmR
     "/api/llm/trail": {
       POST: async (req: Request) => {
         const body = TrailBody.parse(await req.json());
-        return withModel(req, null, (model) => wordTrail(model, llm.modelReason, body));
+        return withModel(req, null, (model) => wordTrail(model, llm.modelTrail, body));
       },
     },
   };

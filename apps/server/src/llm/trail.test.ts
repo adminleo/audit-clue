@@ -3,11 +3,12 @@ import type { GenerateRequest, Model } from "./model.ts";
 import { type TrailBody, wordTrail } from "./trail.ts";
 
 type In = TrailBody["steps"][number];
-const step = (s: Omit<In, "listed"> & { listed?: boolean }): In => ({ listed: false, ...s });
+const step = (s: Omit<In, "items"> & { items?: In["items"] }): In => ({ items: [], ...s });
 
 const body: TrailBody = {
   case_id: "case-test",
   person: "Ada Example",
+  role: "Accountant · Finance",
   steps: [
     step({
       id: "did:0",
@@ -46,9 +47,12 @@ const body: TrailBody = {
       kind: "checked",
       lane: "off",
       title: "Checked for you",
-      what: "342 of 342 payments checked",
+      what: "342 of 342 payments checked; 20 declared interests read",
       meaning: "",
-      listed: true,
+      items: [
+        { id: "done:0", text: "342 of 342 payments checked" },
+        { id: "done:1", text: "20 declared interests read" },
+      ],
     }),
   ],
 };
@@ -68,16 +72,18 @@ test("a rewrite is kept only if it keeps every shown number, adds none and judge
         // Spelled-out numbers count as the same numbers.
         {
           id: "did:0",
-          title: "Payments to an unlisted payee",
-          what: "She prepared five journal payments to one payee.",
-          meaning: "A legitimate case would show none.",
+          title: "Ada paid a firm that is not an approved supplier",
+          what: "She made five payments to one firm.",
+          meaning: "An honest colleague would not.",
+          items: [],
         },
         // Invents an amount the step never had.
         {
           id: "gain:1",
-          title: "No gain found",
+          title: "No sign Ada gained",
           what: "Nothing found, about $2,000 checked.",
-          meaning: "As in a legitimate case.",
+          meaning: "Like an honest colleague.",
+          items: [],
         },
         // Judges the person.
         {
@@ -85,20 +91,26 @@ test("a rewrite is kept only if it keeps every shown number, adds none and judge
           title: "Not a tax payment",
           what: "The payee is no tax authority, so this is fraud.",
           meaning: "No innocent reason.",
+          items: [],
         },
         // Drops the 78 the step shows.
         {
           id: "deleg:3",
-          title: "Delegation ruled out",
-          what: "Delegations covered 73 entries; 5 had none.",
+          title: "No permission to approve",
+          what: "Permissions covered 73 entries; 5 had none.",
           meaning: "It does not apply.",
+          items: [],
         },
-        // A listed step: its text stays the list, and it gets no comparison it did not have.
+        // A list step: no text, no invented comparison; each item kept or dropped on its own (done:1 drops its 20).
         {
           id: "checked:4",
-          title: "Automated checks completed",
+          title: "The software ran its routine checks",
           what: "Many checks.",
-          meaning: "A legitimate review does this too.",
+          meaning: "An honest review does this too.",
+          items: [
+            { id: "done:0", text: "All 342 of 342 payments were compared with the approved supplier list." },
+            { id: "done:1", text: "The declared interests were read." },
+          ],
         },
       ],
       seen,
@@ -107,7 +119,8 @@ test("a rewrite is kept only if it keeps every shown number, adds none and judge
     body,
   );
   expect(out.steps.map((s) => s.id)).toEqual(["did:0", "checked:4"]);
-  expect(out.steps[1]).toMatchObject({ what: "", meaning: "" });
+  expect(out.steps[1]).toMatchObject({ what: "", meaning: "", items: [{ id: "done:0" }] });
   const sent = JSON.parse((seen[0]!.contents[0]!.parts[0] as { text: string }).text);
-  expect(sent.steps[0].lane).toBe("departs from what a legitimate case looks like");
+  expect(sent.steps[0].lane).toBe("here the person differs from an honest colleague in the same job");
+  expect(sent.job).toBe("Accountant · Finance");
 });

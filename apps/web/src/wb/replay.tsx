@@ -53,10 +53,11 @@ type Lane = "legit" | "open" | "off";
 type Step = {
   kind: "signs" | "could" | "did" | "gain" | "explanation" | "checked" | "stands";
   title: string;
-  /** What was found, in words (shown unless the step has a list, and what Gemini rewords). */
+  /** What was found, in words (shown unless the step has items, and what Gemini rewords). */
   text: string;
-  /** A list shown instead of the text (the warning signs with their chips, the checks done). */
-  list?: ReactNode;
+  /** A list shown instead of the text: the warning signs (with their chips) or the checks run (bulleted). */
+  items?: { id: string; text: string; source?: WbSourceRef }[];
+  bullets?: boolean;
   /** Shown under the text, as is. */
   extra?: ReactNode;
   source?: WbSourceRef | null;
@@ -67,7 +68,15 @@ type Step = {
 
 /** Gemini's wording of the trail (server: llm/trail.ts); a step it left out keeps its own words. */
 const Worded = z.object({
-  steps: z.array(z.object({ id: z.string(), title: z.string(), what: z.string(), meaning: z.string() })),
+  steps: z.array(
+    z.object({
+      id: z.string(),
+      title: z.string(),
+      what: z.string(),
+      meaning: z.string(),
+      items: z.array(z.object({ id: z.string(), text: z.string() })),
+    }),
+  ),
 });
 type WordedStep = z.infer<typeof Worded>["steps"][number];
 /** Worded trails read this page session, by the exact steps sent. */
@@ -110,17 +119,7 @@ export function AuditReplay({ caseId }: { caseId: string }) {
           : flags.length === 1
             ? "One warning sign alone points neither way."
             : "No ledger warning sign, as in a legitimate case; what put them here is in the documents.",
-      list: flags.length ? (
-        // One row per sign: the sign on the left, its source chip in a right-aligned column.
-        <ul className="mt-1 space-y-1">
-          {flags.map((t) => (
-            <li key={t.test_id} className="flex items-baseline justify-between gap-4">
-              <span className="min-w-0">{t.title}</span>
-              <SourceChip source={t.source} />
-            </li>
-          ))}
-        </ul>
-      ) : undefined,
+      items: flags.map((t) => ({ id: t.test_id, text: t.title, source: t.source })),
     });
     // Could: opportunity is shared with every legitimate colleague in the role, so it never moves the path.
     steps.push({
@@ -176,13 +175,8 @@ export function AuditReplay({ caseId }: { caseId: string }) {
         text: f.done.map((d) => d.text).join("; "),
         title: "Checked for you",
         lane: "same",
-        list: (
-          <ul className="mt-1 list-disc space-y-0.5 pl-4">
-            {f.done.map((d, i) => (
-              <li key={i}>{d.text}</li>
-            ))}
-          </ul>
-        ),
+        items: f.done.map((d, i) => ({ id: `done:${i}`, text: d.text })),
+        bullets: true,
       });
     // Where it ends: counted from the checks above; the auditor's decision, when there is one, wins.
     const checks = steps.filter((s) => s.lane !== "same" && s.kind !== "could");
@@ -213,6 +207,7 @@ export function AuditReplay({ caseId }: { caseId: string }) {
     ? JSON.stringify({
         case_id: caseId,
         person: f.card.name,
+        role: `${f.role} · ${f.department}`,
         steps: steps.map((s, i) => ({
           id: `${s.kind}:${i}`,
           kind: s.kind,
@@ -220,7 +215,7 @@ export function AuditReplay({ caseId }: { caseId: string }) {
           title: s.title,
           what: s.text,
           meaning: s.contrast ?? "",
-          listed: !!s.list,
+          items: (s.items ?? []).map(({ id, text }) => ({ id, text })),
         })),
       })
     : "";
@@ -330,21 +325,38 @@ export function AuditReplay({ caseId }: { caseId: string }) {
                   className={`absolute bottom-0 top-2.5 w-0.5 ${lane.bg}`}
                 />
               )}
+              {/* A field Gemini left empty (or code rejected) keeps the step's own words. */}
               <p className="text-[14px] font-semibold">
-                <Words worded={!!w}>{w?.title ?? s.title}</Words>
+                <Words worded={!!w?.title}>{w?.title || s.title}</Words>
               </p>
               {/* Every step's chip sits in one right-aligned column, beside the first line of what it proves (the
                   warning signs carry one chip per sign, in the same column). */}
               <div className="mt-0.5 flex items-baseline justify-between gap-4">
                 <div className="min-w-0 flex-1 text-[14px] leading-relaxed text-ink-2">
-                  {s.list ?? <Words worded={!!w}>{w?.what ?? s.text}</Words>}
+                  {s.items?.length ? (
+                    <ul className={s.bullets ? "mt-1 list-disc space-y-0.5 pl-4" : "mt-1 space-y-1"}>
+                      {s.items.map((it) => {
+                        const said = w?.items.find((x) => x.id === it.id)?.text;
+                        return (
+                          <li key={it.id} className={it.source ? "flex items-baseline justify-between gap-4" : ""}>
+                            <span className="min-w-0">
+                              <Words worded={!!said}>{said || it.text}</Words>
+                            </span>
+                            {it.source && <SourceChip source={it.source} />}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : (
+                    <Words worded={!!w?.what}>{w?.what || s.text}</Words>
+                  )}
                   {s.extra}
                 </div>
                 {s.source && <SourceChip source={s.source} />}
               </div>
               {(w?.meaning || s.contrast) && (
                 <p className={`mt-1 text-[13px] ${lane.text}`}>
-                  <Words worded={!!w}>{w?.meaning || s.contrast}</Words>
+                  <Words worded={!!w?.meaning}>{w?.meaning || s.contrast}</Words>
                 </p>
               )}
             </li>
