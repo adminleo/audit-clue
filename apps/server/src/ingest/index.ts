@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { $ } from "bun";
 import type { Config } from "../config.ts";
 import type { Db } from "../db.ts";
+import { inside } from "../safe-path.ts";
 
 /** chDB table ← path inside the records zip. Missing files are skipped (the Final may differ). */
 export const RECORD_TABLES = {
@@ -116,12 +117,13 @@ export async function ingest(cfg: Config, db: Db, { force = false } = {}): Promi
 
 /** Load the ledger and extracted records already on disk. Used by the offline preview. */
 export async function ingestLocalFiles(cfg: Config, db: Db): Promise<void> {
-  const rawDir = join(cfg.dataDir, "raw");
-  const recordsDir = join(cfg.dataDir, "records");
+  // Fixed names inside the dataset's folder only (path guard, #24): the ledger is read here, not just named in SQL.
+  const rawDir = inside(cfg.dataDir, "raw");
+  const recordsDir = inside(cfg.dataDir, "records");
 
   await db.exec("DROP TABLE IF EXISTS ledger");
   await db.exec(LEDGER_TABLE);
-  const gzPath = join(rawDir, "ledger.csv.gz");
+  const gzPath = inside(rawDir, "ledger.csv.gz");
   const select = `
     INSERT INTO ledger
     SELECT \`Entry number\`, toUInt32(\`Line\`), \`Line ID\`, \`Parent line ID\`,
