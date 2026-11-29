@@ -12,6 +12,7 @@ import { api } from "../api.ts";
 import { useLlmEnabled } from "../components/llm.ts";
 import { RequestedRecords, RequestReason } from "../components/RequestReason.tsx";
 import { Reveal } from "../motion.tsx";
+import { useSessionOptional } from "../session.tsx";
 import { useDecide, useWbCtx } from "./data.tsx";
 import { cap, n } from "./format.ts";
 import { Btn, ConfirmDialog, ErrorLine, Num, ReasonPrompt } from "./ui.tsx";
@@ -77,17 +78,25 @@ function CaseNames({ settles }: { settles: WbSuggestion["settles"] }) {
   );
 }
 
-/** One open request on a step of the case trail: worth, purpose, outcomes, entries, and Request / Skip. */
+/** One open request on a step of the case trail: worth, purpose, outcomes, entries, and Approve / Reject. */
 export function RequestCard({ s, plan }: { s: WbSuggestion; plan: WbRequests }) {
+  const session = useSessionOptional();
+  const canApprove = !session || session.user.role === "admin" || session.user.role === "auditor";
   const [reviewing, setReviewing] = useState(false);
-  const [skipping, setSkipping] = useState(false);
+  const [rejecting, setRejecting] = useState(false);
   const decide = useDecide();
   const affordable = plan.used + s.units <= plan.budget;
   return (
     <div className="mt-2.5 rounded-lg border border-accent/35 bg-panel p-3 text-[13px]">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 flex-1 space-y-1.5">
-          <ExpectedValue s={s} />
+          <div className="flex flex-wrap items-center gap-1.5">
+            <ExpectedValue s={s} />
+            <span className="inline-flex items-center rounded-full bg-open-soft px-2 py-0.5 text-[11px] font-medium text-open">
+              Approval required
+            </span>
+          </div>
+          <p className="text-[12px] font-semibold uppercase tracking-[0.04em] text-muted">{s.label}</p>
           <p className="text-[14px] font-medium leading-snug text-ink">{s.purpose}</p>
           {s.settles.length > 1 && (
             <p className="text-ink-2">
@@ -118,27 +127,43 @@ export function RequestCard({ s, plan }: { s: WbSuggestion; plan: WbRequests }) 
             </span>
           </p>
         </div>
-        <div className="flex shrink-0 flex-row items-center gap-2 sm:flex-col sm:items-end sm:gap-1">
-          <Btn kind="primary" size="sm" onClick={() => setReviewing(true)}>
-            {s.label}
-          </Btn>
-          {!affordable && <span className="text-[12px] text-muted">Over the budget</span>}
-          <Btn size="sm" kind="ghost" onClick={() => setSkipping((v) => !v)}>
-            Skip…
-          </Btn>
+        <div className="flex shrink-0 flex-row items-center gap-2 sm:flex-col sm:items-end sm:gap-1.5">
+          {canApprove ? (
+            <>
+              <Btn
+                kind="primary"
+                size="sm"
+                title={`Review and approve: ${s.label}`}
+                onClick={() => {
+                  setRejecting(false);
+                  setReviewing(true);
+                }}
+              >
+                Approve…
+              </Btn>
+              {!affordable && <span className="text-[12px] text-muted">Over the budget</span>}
+              <Btn size="sm" kind="secondary" onClick={() => setRejecting((v) => !v)}>
+                Reject…
+              </Btn>
+            </>
+          ) : (
+            <p className="max-w-[190px] text-[12px] text-muted sm:text-right">
+              Only admins and auditors approve or reject document requests.
+            </p>
+          )}
         </div>
       </div>
-      <Reveal show={skipping}>
+      <Reveal show={canApprove && rejecting}>
         <ReasonPrompt
-          label="Why skip this request?"
-          placeholder="e.g. The plan is already in the file"
-          confirm="Skip request"
-          onCancel={() => setSkipping(false)}
+          label="Why reject this document request?"
+          placeholder="e.g. Existing records already settle this, or not worth a unit"
+          confirm="Reject request"
+          onCancel={() => setRejecting(false)}
           onSubmit={(reason) => {
-            setSkipping(false);
+            setRejecting(false);
             void decide(
-              { target: { kind: "suggestion", id: s.suggestion_id }, action: "skip", reason },
-              `Skipped “${s.label}”`,
+              { target: { kind: "suggestion", id: s.suggestion_id }, action: "reject", reason },
+              `Rejected “${s.label}” (0 units spent)`,
             );
           }}
         />
@@ -146,7 +171,7 @@ export function RequestCard({ s, plan }: { s: WbSuggestion; plan: WbRequests }) 
       {/* At the page's root: the trail's animated steps would otherwise hold the dialog inside the step. */}
       {createPortal(
         <AnimatePresence>
-          {reviewing && <RequestReview s={s} plan={plan} onClose={() => setReviewing(false)} />}
+          {canApprove && reviewing && <RequestReview s={s} plan={plan} onClose={() => setReviewing(false)} />}
         </AnimatePresence>,
         document.body,
       )}
@@ -156,6 +181,7 @@ export function RequestCard({ s, plan }: { s: WbSuggestion; plan: WbRequests }) 
 
 /** The review before sending: the records, the reason, the cost; only "Approve & request" sends. */
 function RequestReview({ s, plan, onClose }: { s: WbSuggestion; plan: WbRequests; onClose: () => void }) {
+  const session = useSessionOptional();
   const { refresh, showToast } = useWbCtx();
   const llmEnabled = useLlmEnabled();
   const [busy, setBusy] = useState(false);
@@ -180,7 +206,7 @@ function RequestReview({ s, plan, onClose }: { s: WbSuggestion; plan: WbRequests
       });
       showToast(
         sent.mode === "dry_run"
-          ? { text: "Dry run: logged, nothing sent, no units spent.", decision_id: null }
+          ? { text: "Dry run approved: logged, nothing sent, no units spent.", decision_id: null }
           : sent.error
             ? { text: `Not sent: ${sent.error}`, decision_id: null, error: true }
             : { text: `Request ${modeLabel(sent.mode).toLowerCase()}: ${units(sent.units)}.`, decision_id: null },
@@ -195,8 +221,8 @@ function RequestReview({ s, plan, onClose }: { s: WbSuggestion; plan: WbRequests
 
   return (
     <ConfirmDialog
-      title="Review document request"
-      confirm={busy ? "Sending…" : plan.dry_run ? "Run dry run" : "Approve & request"}
+      title="Approve document request"
+      confirm={busy ? "Sending…" : plan.dry_run ? "Approve dry run" : "Approve & request"}
       busy={busy}
       confirmDisabled={!plan.dataset || over}
       onCancel={() => {
@@ -205,6 +231,12 @@ function RequestReview({ s, plan, onClose }: { s: WbSuggestion; plan: WbRequests
       onConfirm={() => void send()}
     >
       <div className="space-y-4">
+        {session && (
+          <p className="text-[12px] text-muted">
+            Approving as <span className="font-medium text-ink">{session.user.name}</span>. Nothing is requested until
+            you confirm below.
+          </p>
+        )}
         <RequestedRecords label={s.label} entries={s.tx_ids} />
         <RequestReason
           request={{ suggestion_id: s.suggestion_id, tx_ids: s.tx_ids }}

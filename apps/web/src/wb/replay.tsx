@@ -16,7 +16,8 @@ import { api } from "../api.ts";
 import { useLlmEnabled } from "../components/llm.ts";
 import { EASE_OUT } from "../motion.tsx";
 import { RelatedReviews } from "../pages/ExpenseReviews.tsx";
-import { useWb, useWbCtx } from "./data.tsx";
+import { useSessionOptional } from "../session.tsx";
+import { useUndo, useWb, useWbCtx } from "./data.tsx";
 import { usd } from "./format.ts";
 import { RequestCard } from "./request.tsx";
 import { Btn, ErrorLine, SourceChip, STATE_LABEL, STRENGTH_LABEL, Working } from "./ui.tsx";
@@ -137,39 +138,54 @@ const READINESS_LABEL: Record<RefineCaseReview["readiness"], string> = {
 export type CaseRequestState = {
   openSuggestion: WbSuggestion | null;
   moreOpenCount: number;
+  approvedSuggestions: WbSuggestion[];
   declinedSuggestion: WbSuggestion | null;
+  declinedSuggestions: WbSuggestion[];
   returnedSent: WbSent[];
 };
 
 /** Extracts the live PBC document request state relevant to one case from `/api/wb/requests`. */
 export function caseRequestState(caseId: string, plan?: WbRequests): CaseRequestState {
-  if (!plan) return { openSuggestion: null, moreOpenCount: 0, declinedSuggestion: null, returnedSent: [] };
+  if (!plan)
+    return {
+      openSuggestion: null,
+      moreOpenCount: 0,
+      approvedSuggestions: [],
+      declinedSuggestion: null,
+      declinedSuggestions: [],
+      returnedSent: [],
+    };
   const mine = plan.suggestions.filter((s) => s.settles.some((c) => c.case_id === caseId));
   const open = mine.filter((s) => s.status === "suggested");
-  const skipped = mine.filter((s) => s.status === "skipped");
+  const approvedSuggestions = mine.filter((s) => s.status === "sent");
+  const declinedSuggestions = mine.filter((s) => s.status === "skipped");
   const mineTx = new Set(mine.flatMap((s) => s.tx_ids));
   const returnedSent = plan.sent.filter((r) => r.documents.length > 0 && r.tx_ids.some((tx) => mineTx.has(tx)));
   return {
     openSuggestion: open[0] ?? null,
     moreOpenCount: Math.max(0, open.length - 1),
-    declinedSuggestion: open.length === 0 ? (skipped[0] ?? null) : null,
+    approvedSuggestions,
+    declinedSuggestion: open.length === 0 ? (declinedSuggestions[0] ?? null) : null,
+    declinedSuggestions,
     returnedSent,
   };
 }
 
 /**
  * Pure audit-trail step builder: builds the green/amber/red lane steps from the live case file,
- * unexplained exception tests, and current PBC document-request state (open Yes/No prompt, returned docs,
- * or declined request). Exported so tests verify dynamic trail transitions deterministically.
+ * unexplained exception tests, and current PBC document-request state (open Approve/Reject cards,
+ * approved/returned docs, or rejected requests with approver attribution).
  */
 export function buildAuditTrailSteps(opts: {
   file: WbCaseFile;
   tests: WbTest[];
   requests?: WbRequests;
+  canApprove?: boolean;
+  onUndoRejection?: (decisionId: string) => void;
   documentRequestExtra?: ReactNode;
   standsExtra?: ReactNode;
 }): { steps: Step[]; lanes: Lane[] } {
-  const { file: f, tests, requests, documentRequestExtra, standsExtra } = opts;
+  const { file: f, tests, requests, canApprove = true, onUndoRejection, documentRequestExtra, standsExtra } = opts;
   const steps: Step[] = [];
 
   const flags = tests.filter(
@@ -253,15 +269,22 @@ export function buildAuditTrailSteps(opts: {
     });
   }
 
-  // Interactive workflow node: additional document request (Yes / No) or returned documents / declined status.
+  // Audit-trail record of approved / returned / rejected PBC document requests.
   const reqState = caseRequestState(f.card.case_id, requests);
+  let extraAttached = false;
+  const takeExtra = () => {
+    if (extraAttached || !documentRequestExtra) return undefined;
+    extraAttached = true;
+    return documentRequestExtra;
+  };
+  const approver = reqState.approvedSuggestions.find((s) => s.decided)?.decided ?? null;
   if (reqState.returnedSent.length > 0) {
     const docs = reqState.returnedSent.flatMap((r) => r.documents);
     const uniqueDocs = [...new Map(docs.map((d) => [d.document_id, d])).values()];
     steps.push({
       kind: "document_request",
       title: `Additional documents received (${uniqueDocs.length})`,
-      text: `Returned for ${reqState.returnedSent
+      text: `${approver ? `Approved by ${approver.by} · ` : ""}Returned for ${reqState.returnedSent
         .flatMap((r) => r.tx_ids)
         .slice(0, 3)
         .join(", ")}; evidence and trail checks updated automatically.`,
@@ -273,24 +296,70 @@ export function buildAuditTrailSteps(opts: {
       })),
       contrast:
         "Every returned record was parsed into text, compared against ledger & master data, and reflected above.",
-      extra: documentRequestExtra,
+      extra: takeExtra(),
     });
-  } else if (reqState.declinedSuggestion) {
+  } else if (reqState.approvedSuggestions.length > 0) {
+    const txList = [...new Set(reqState.approvedSuggestions.flatMap((s) => s.tx_ids))].slice(0, 3).join(", ");
     steps.push({
       kind: "document_request",
-      title: "Additional document request declined",
-      text: `Skipped "${reqState.declinedSuggestion.label}" — continuing with current evidence (0 units spent).`,
+      title: "Document request approved",
+      text: `${approver ? `Approved by ${approver.by} · ` : ""}Requested ${txList}${requests?.dry_run ? " (dry run — 0 units spent)" : ""}.`,
       lane: "same",
-      contrast: "No additional records requested.",
-      extra: documentRequestExtra,
+      contrast: requests?.dry_run
+        ? "Logged as a dry run; no external PBC call was sent."
+        : "Approved inside the audit trail.",
+      extra: takeExtra(),
     });
-  } else if (documentRequestExtra) {
+  }
+  if (reqState.declinedSuggestions.length > 0) {
+    const first = reqState.declinedSuggestions[0]!;
+    const multiple = reqState.declinedSuggestions.length > 1;
+    const reasonText = first.decided?.reason ? ` (“${first.decided.reason}”)` : "";
+    const byText = first.decided ? ` by ${first.decided.by}` : "";
+    const undoButtons =
+      canApprove && onUndoRejection
+        ? reqState.declinedSuggestions
+            .filter((d) => d.decided?.decision_id)
+            .map((d) => (
+              <Btn key={d.suggestion_id} size="sm" kind="ghost" onClick={() => onUndoRejection(d.decided!.decision_id)}>
+                Undo rejection{multiple ? ` (${d.label})` : ""}
+              </Btn>
+            ))
+        : [];
+    const trailingExtra = takeExtra();
+    steps.push({
+      kind: "document_request",
+      title: multiple
+        ? `Document requests rejected (${reqState.declinedSuggestions.length})`
+        : "Document request rejected",
+      text: multiple
+        ? `${reqState.declinedSuggestions.length} suggested requests rejected — continuing with current evidence (0 units spent).`
+        : `Rejected “${first.label}”${byText}${reasonText} — continuing with current evidence (0 units spent).`,
+      lane: "same",
+      items: multiple
+        ? reqState.declinedSuggestions.map((d) => ({
+            id: `rej:${d.suggestion_id}`,
+            text: `${d.label}${d.decided ? ` · rejected by ${d.decided.by}${d.decided.reason ? ` (“${d.decided.reason}”)` : ""}` : ""}`,
+            source: d.source,
+          }))
+        : undefined,
+      contrast: "No additional records requested (0 units spent).",
+      extra:
+        undoButtons.length > 0 || trailingExtra ? (
+          <>
+            {undoButtons.length > 0 && <div className="mt-2 flex flex-wrap gap-2">{undoButtons}</div>}
+            {trailingExtra}
+          </>
+        ) : undefined,
+    });
+  }
+  if (!extraAttached && documentRequestExtra) {
     steps.push({
       kind: "document_request",
       title: "Live refinement check",
       text: "No pending document request for this case.",
       lane: "same",
-      extra: documentRequestExtra,
+      extra: takeExtra(),
     });
   }
 
@@ -316,6 +385,9 @@ export function buildAuditTrailSteps(opts: {
 }
 
 export function AuditReplay({ caseId }: { caseId: string }) {
+  const session = useSessionOptional();
+  const canApprove = !session || session.user.role === "admin" || session.user.role === "auditor";
+  const undo = useUndo();
   const { refresh, showToast } = useWbCtx();
   const state = useWb(`/api/wb/cases/${caseId}`, WbCaseFile);
   const tests = useWb("/api/wb/tests", Tests);
@@ -391,6 +463,8 @@ export function AuditReplay({ caseId }: { caseId: string }) {
         file: f,
         tests: tests.data ?? [],
         requests: requests.data,
+        canApprove,
+        onUndoRejection: (id) => void undo(id, "Reopened from audit trail"),
         documentRequestExtra,
         standsExtra: <RelatedReviews personId={f.card.person_id} />,
       })

@@ -57,12 +57,17 @@ const SIGN = {
   source: { source_id: "test:split", label: "ledger" },
 } as unknown as WbTest;
 
-function requestsWith(status: "suggested" | "sent" | "skipped"): WbRequests {
+function requestsWith(
+  status: "suggested" | "sent" | "skipped",
+  opts: { dryRun?: boolean; withDocs?: boolean } = {},
+): WbRequests {
+  const dryRun = opts.dryRun ?? false;
+  const withDocs = opts.withDocs ?? !dryRun;
   return {
     dataset: "practice",
-    used: status === "sent" ? 1 : 0,
+    used: status === "sent" && !dryRun ? 1 : 0,
     budget: 25,
-    dry_run: false,
+    dry_run: dryRun,
     suggestions: [
       {
         suggestion_id: "s-split-p-00010",
@@ -77,7 +82,24 @@ function requestsWith(status: "suggested" | "sent" | "skipped"): WbRequests {
           { if: "supplier owned by Mina Lind", then: "case proven" },
         ],
         status,
-        decided: null,
+        decided:
+          status === "sent"
+            ? {
+                decision_id: "d-send-1",
+                action: "send",
+                by: "Clara Lead",
+                at: "2026-11-29T10:15:00Z",
+                reason: "Confirm split orders",
+              }
+            : status === "skipped"
+              ? {
+                  decision_id: "d-rej-1",
+                  action: "reject",
+                  by: "Clara Lead",
+                  at: "2026-11-29T10:16:00Z",
+                  reason: "Not needed yet",
+                }
+              : null,
         source: { source_id: "tx:GJ-2025-0000401", label: "ledger" },
         test_id: "split",
       },
@@ -90,12 +112,14 @@ function requestsWith(status: "suggested" | "sent" | "skipped"): WbRequests {
               ts: "2026-11-29T10:15:00Z",
               tx_ids: ["GJ-2025-0000401"],
               reason: "Confirm split orders",
-              mode: "live",
-              units: 1,
-              documents: [
-                { document_id: "DOC-401-A", filename: "purchase_order-401.pdf" },
-                { document_id: "DOC-401-B", filename: "registry_extract-401.html" },
-              ],
+              mode: dryRun ? "dry_run" : "live",
+              units: dryRun ? 0 : 1,
+              documents: withDocs
+                ? [
+                    { document_id: "DOC-401-A", filename: "purchase_order-401.pdf" },
+                    { document_id: "DOC-401-B", filename: "registry_extract-401.html" },
+                  ]
+                : [],
               error: null,
             },
           ]
@@ -103,7 +127,7 @@ function requestsWith(status: "suggested" | "sent" | "skipped"): WbRequests {
   };
 }
 
-test("an open document request sits on the step it settles, then the trail updates after it is sent or skipped", () => {
+test("an open document request sits on the step it settles, then the trail records approval or rejection", () => {
   // 1. Open suggestion -> on the warning sign it asks about; without that sign shown, on "Did they do it?"
   const openPlan = requestsWith("suggested");
   expect(caseRequestState("c-p-00010", openPlan).openSuggestion?.suggestion_id).toBe("s-split-p-00010");
@@ -117,7 +141,7 @@ test("an open document request sits on the step it settles, then the trail updat
   ]);
   expect(before.steps.some((s) => s.kind === "document_request")).toBe(false);
 
-  // 2. Auditor clicked Yes -> documents returned and case file updated with proof -> trail updates dynamically!
+  // 2. Approver approved -> documents returned and case file updated with proof -> trail records approver & docs!
   const updatedCase: WbCaseFile = {
     ...BASE_CASE,
     card: { ...BASE_CASE.card, state: "supported", strength: "proven" },
@@ -133,17 +157,47 @@ test("an open document request sits on the step it settles, then the trail updat
     },
     explanations: [{ ...BASE_CASE.explanations[0]!, status: "unlikely", reason: "No framework contract exists" }],
   };
-  const afterYes = buildAuditTrailSteps({ file: updatedCase, tests: TESTS, requests: requestsWith("sent") });
-  const docStep = afterYes.steps.find((s) => s.kind === "document_request");
+  const afterApprove = buildAuditTrailSteps({ file: updatedCase, tests: TESTS, requests: requestsWith("sent") });
+  const docStep = afterApprove.steps.find((s) => s.kind === "document_request");
   expect(docStep?.title).toBe("Additional documents received (2)");
+  expect(docStep?.text).toContain("Approved by Clara Lead");
   expect(docStep?.items?.map((i) => i.source?.source_id)).toEqual(["doc:DOC-401-A", "doc:DOC-401-B"]);
-  const standsIdx = afterYes.steps.findIndex((s) => s.kind === "stands");
-  expect(afterYes.lanes[standsIdx]).toBe("off");
-  expect(afterYes.steps[standsIdx]?.text).toContain("proven");
+  const standsIdx = afterApprove.steps.findIndex((s) => s.kind === "stands");
+  expect(afterApprove.lanes[standsIdx]).toBe("off");
+  expect(afterApprove.steps[standsIdx]?.text).toContain("proven");
 
-  // 3. Auditor clicked No -> skipped at 0 units -> trail records declined step cleanly
-  const afterNo = buildAuditTrailSteps({ file: BASE_CASE, tests: TESTS, requests: requestsWith("skipped") });
-  const skippedStep = afterNo.steps.find((s) => s.kind === "document_request");
-  expect(skippedStep?.title).toBe("Additional document request declined");
-  expect(skippedStep?.text).toContain("0 units spent");
+  // 2b. Approved dry run (0 docs returned) -> trail still records approval & 0 units spent.
+  const afterDryRun = buildAuditTrailSteps({
+    file: BASE_CASE,
+    tests: TESTS,
+    requests: requestsWith("sent", { dryRun: true, withDocs: false }),
+  });
+  const dryStep = afterDryRun.steps.find((s) => s.kind === "document_request");
+  expect(dryStep?.title).toBe("Document request approved");
+  expect(dryStep?.text).toContain("Approved by Clara Lead");
+  expect(dryStep?.text).toContain("0 units spent");
+
+  // 3. Approver rejected -> 0 units spent -> trail records who rejected, why, and Undo for approvers only.
+  const afterReject = buildAuditTrailSteps({
+    file: BASE_CASE,
+    tests: TESTS,
+    requests: requestsWith("skipped"),
+    canApprove: true,
+    onUndoRejection: () => {},
+  });
+  const rejectedStep = afterReject.steps.find((s) => s.kind === "document_request");
+  expect(rejectedStep?.title).toBe("Document request rejected");
+  expect(rejectedStep?.text).toContain("Clara Lead");
+  expect(rejectedStep?.text).toContain("Not needed yet");
+  expect(rejectedStep?.text).toContain("0 units spent");
+  expect(rejectedStep?.extra).toBeDefined();
+
+  const viewerReject = buildAuditTrailSteps({
+    file: BASE_CASE,
+    tests: TESTS,
+    requests: requestsWith("skipped"),
+    canApprove: false,
+    onUndoRejection: () => {},
+  });
+  expect(viewerReject.steps.find((s) => s.kind === "document_request")?.extra).toBeUndefined();
 });

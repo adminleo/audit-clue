@@ -13,12 +13,15 @@ import {
   PracticeResultsResponse,
   type WbCaseCard,
   WbCaseCard as WbCaseCardSchema,
+  WbRequests,
   WbTest,
 } from "@audit-clue/contracts";
 import { ENTER, MOVE, rowExit } from "../motion.tsx";
-import { useWb } from "./data.tsx";
+import { useSessionOptional } from "../session.tsx";
+import { useUndo, useWb } from "./data.tsx";
 import { DrawerContent, useDrawer } from "./drawer.tsx";
 import { AuditReplay } from "./replay.tsx";
+import { RequestCard } from "./request.tsx";
 import { AccusationsLine, CaseAccusation, CaseAround, SendVerdict, useAccusationStates } from "./CaseAccusation.tsx";
 import { caseShown, leaveCase } from "./morph.ts";
 import { AnalystDatasets } from "./AnalystDatasets.tsx";
@@ -166,8 +169,68 @@ function CasesOverview({ dataset }: { dataset?: string }) {
           )}
         </div>
         <AccusationsLine />
+        <SchemeRequests />
       </section>
     </>
+  );
+}
+
+/**
+ * Scheme-first PBC requests (supplier or employee record with no named person yet): rendered with the same
+ * Approve / Reject controls as person cases so nothing waits off-screen. Hidden when none exist.
+ */
+function SchemeRequests() {
+  const session = useSessionOptional();
+  const canApprove = !session || session.user.role === "admin" || session.user.role === "auditor";
+  const undo = useUndo();
+  const requests = useWb("/api/wb/requests", WbRequests);
+  const plan = requests.data;
+  if (!plan) return null;
+  const open = plan.suggestions.filter((s) => s.settles.length === 0 && s.status === "suggested");
+  const rejected = plan.suggestions.filter((s) => s.settles.length === 0 && s.status === "skipped");
+  if (!open.length && !rejected.length) return null;
+  return (
+    <section className="mt-10" aria-label="Scheme document requests">
+      <h2 className="text-[13px] font-semibold uppercase tracking-[0.08em] text-muted">
+        Scheme document requests · {open.length} open
+      </h2>
+      <p className="mt-1 text-[13px] text-muted">
+        Schemes detected on a supplier or employee record where no person is named in the ledger yet. Each request needs
+        explicit approval before any unit is spent.
+      </p>
+      <div className="mt-2 space-y-2">
+        {open.map((s) => (
+          <RequestCard key={s.suggestion_id} s={s} plan={plan} />
+        ))}
+      </div>
+      {rejected.length > 0 && (
+        <ul className="mt-3 divide-y divide-line border-y border-line text-[13px] text-ink-2">
+          {rejected.map((s) => (
+            <li key={s.suggestion_id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+              <span>
+                Rejected <span className="font-medium text-ink">{s.purpose}</span>
+                {s.decided && (
+                  <span className="text-muted">
+                    {" "}
+                    · by {s.decided.by}
+                    {s.decided.reason ? ` (“${s.decided.reason}”)` : ""} · 0 units spent
+                  </span>
+                )}
+              </span>
+              {canApprove && s.decided?.decision_id && (
+                <Btn
+                  size="sm"
+                  kind="ghost"
+                  onClick={() => void undo(s.decided!.decision_id, "Reopened scheme request")}
+                >
+                  Undo rejection
+                </Btn>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 
