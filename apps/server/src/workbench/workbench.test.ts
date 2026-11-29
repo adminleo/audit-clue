@@ -104,7 +104,7 @@ test("actions are checked: a dismissal needs a reason and fraud is a valid concl
   expect((await wb.cases()).find((c) => c.case_id === "c-p-00001")!.state).toBe("investigating");
 });
 
-test("sending a suggested request in dry run logs it and spends nothing; sending can't be undone", async () => {
+test("rejecting a suggested request blocks sending until undone; approving records the approver", async () => {
   const plan = await wb.requests();
   const suggestion = plan.suggestions.find((s) => s.suggestion_id === "s-pay_spike")!;
   const approval = {
@@ -114,15 +114,51 @@ test("sending a suggested request in dry run logs it and spends nothing; sending
     max_units: 0,
     dry_run: true,
   };
+  // Rejecting requires a written reason.
+  const noReason = await wb
+    .decide(
+      { target: { kind: "suggestion", id: suggestion.suggestion_id }, action: "reject", reason: null, value: null },
+      AUDITOR,
+    )
+    .catch((err: Error) => err.message);
+  expect(noReason).toContain("needs a reason");
+
+  // Rejecting marks the suggestion skipped with who rejected it, spends 0 units, and blocks sending.
+  const rejected = await wb.decide(
+    {
+      target: { kind: "suggestion", id: suggestion.suggestion_id },
+      action: "reject",
+      reason: "Already covered by another request",
+      value: null,
+    },
+    AUDITOR,
+  );
+  const afterReject = (await wb.requests()).suggestions.find((s) => s.suggestion_id === "s-pay_spike")!;
+  expect(afterReject.status).toBe("skipped");
+  expect(afterReject.decided).toMatchObject({
+    decision_id: rejected.decision_id,
+    action: "reject",
+    by: "Test Auditor",
+    reason: "Already covered by another request",
+  });
+  const blockedSend = await wb.send(suggestion.suggestion_id, AUDITOR, approval).catch((err: Error) => err.message);
+  expect(blockedSend).toContain("no longer open");
+
+  // Undoing the rejection re-opens it; stale review params are rejected before sending.
+  wb.undo(rejected.decision_id, AUDITOR, "Reopened to verify");
   const stale = await wb
     .send(suggestion.suggestion_id, AUDITOR, { ...approval, tx_ids: ["GJ-2025-0999999"] })
     .catch((err: Error) => err.message);
   expect(stale).toContain("Review the entries");
+
+  // Approving in dry run logs it, attributes the approver on the suggestion, and cannot be undone.
   const sent = await wb.send(suggestion.suggestion_id, AUDITOR, approval);
   expect(sent).toMatchObject({ mode: "dry_run", units: 0 });
   const decision = wb.decisions.all().find((d) => d.action === "send")!;
   expect(() => wb.undo(decision.decision_id, AUDITOR, null)).toThrow("cannot be undone");
-  expect((await wb.requests()).suggestions.find((s) => s.suggestion_id === "s-pay_spike")?.status).toBe("sent");
+  const afterSend = (await wb.requests()).suggestions.find((s) => s.suggestion_id === "s-pay_spike")!;
+  expect(afterSend.status).toBe("sent");
+  expect(afterSend.decided).toMatchObject({ action: "send", by: "Test Auditor" });
 });
 
 test("extra person-attributed detector leads produce request suggestions and stop once the person is proven", async () => {

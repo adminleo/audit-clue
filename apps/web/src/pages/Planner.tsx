@@ -6,6 +6,7 @@ import { api, useApi } from "../api.ts";
 import { useLlmEnabled, useLlmNextStep } from "../components/llm.ts";
 import { RequestReason } from "../components/RequestReason.tsx";
 import { Async } from "../Layout.tsx";
+import { useSession } from "../session.tsx";
 import { useWbCtx } from "../wb/data.tsx";
 import { ConfirmDialog } from "../wb/ui.tsx";
 
@@ -20,6 +21,8 @@ type ManualReview = {
 };
 
 export function Planner() {
+  const { user } = useSession();
+  const canApprove = user.role === "admin" || user.role === "auditor";
   const { refresh } = useWbCtx();
   const llmEnabled = useLlmEnabled();
   const [llmTick, setLlmTick] = useState(0);
@@ -157,8 +160,11 @@ export function Planner() {
         }}
       </Async>
       <h2>Request supporting records</h2>
+      {!canApprove && (
+        <p className="mb-2 text-[13px] text-muted">Only admins and auditors can approve document requests.</p>
+      )}
       <form onSubmit={reviewRequest} className="max-w-2xl rounded-xl border border-line bg-panel p-4">
-        <fieldset disabled={!!review}>
+        <fieldset disabled={!!review || !canApprove}>
           <label className="block text-[13px] font-medium">
             Ledger entry numbers
             <input
@@ -206,8 +212,8 @@ export function Planner() {
       </form>
       {review && (
         <ConfirmDialog
-          title="Review document request"
-          confirm={busy ? "Sending…" : review.dry_run ? "Run dry run" : "Approve & request"}
+          title="Approve document request"
+          confirm={busy ? "Sending…" : review.dry_run ? "Approve dry run" : "Approve & request"}
           busy={busy}
           onCancel={() => {
             if (!busy) setReview(null);

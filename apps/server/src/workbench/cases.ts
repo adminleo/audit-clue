@@ -597,7 +597,7 @@ export function caseFile(ctx: CaseContext, caseId: string): WbCaseFile | null {
     (s) =>
       s.settles.includes(caseId) &&
       !s.tx_ids.every((t) => ctx.sentTx.has(t)) &&
-      !ctx.decisions.latest({ kind: "suggestion", id: s.suggestion_id }, ["skip"], live),
+      !ctx.decisions.latest({ kind: "suggestion", id: s.suggestion_id }, ["skip", "reject"], live),
   );
   const explains = explanations.find((e) => e.status === "explains");
   const yourCall: WbCaseFile["your_call"] = suggestion
