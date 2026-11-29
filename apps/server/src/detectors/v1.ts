@@ -169,18 +169,21 @@ function isAlteredInvoiceRef(a: string, b: string): boolean {
   return da.length >= 4 && da === db;
 }
 
-/** Parses POL-PROC three-way match threshold dynamically from policy HTML if present (multi-currency). */
+/** Parses POL-PROC three-way match threshold dynamically from policy HTML/Markdown if present (multi-currency). */
 export function parseGoodsThreeWayLimit(policies: Record<string, string>, fallback = 25_000): number {
-  const html = policies["policy/POL-PROC.html"] ?? "";
+  const html =
+    policies["policy/POL-PROC.html"] ??
+    Object.entries(policies).find(([k]) => /POL-PROC|policy-proc/i.test(k))?.[1] ??
+    "";
   const m = html.match(/below\s+(?:(?:USD|EUR|GBP|CHF|CAD|AUD)\s*|[€£$]\s*)([\d,]+(?:\.\d+)?)/i);
   if (!m) return fallback;
   const parsed = Number(m[1]!.replaceAll(",", ""));
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-/** Expense second-approval limit from the expense policy HTML ("Second approval from … <CCY> n"). */
+/** Expense second-approval limit from the expense policy HTML/Markdown ("Second approval from … <CCY> n"). */
 export function parseExpenseLimit(policies: Record<string, string>, fallback = 500): number {
-  const html = Object.entries(policies).find(([k]) => /POL-EXP/i.test(k))?.[1] ?? "";
+  const html = Object.entries(policies).find(([k]) => /POL-EXP|policy-exp/i.test(k))?.[1] ?? "";
   const m = html.match(
     /Second approval from[\s\S]{0,80}?(?:(?:USD|EUR|GBP|CHF|CAD|AUD)\s*|[€£$]\s*)([\d,]+(?:\.\d+)?)/i,
   );
@@ -222,9 +225,9 @@ const isWagesAcct = (a: string) =>
   /\b(?:wages?|salar\w*|payroll\s+(?:exp|cost)|staff\s+costs?|compensation)\b/i.test(a) &&
   !/\b(?:payable|accrued|tax|withholding)\b/i.test(a);
 
-/** Default payment terms (days) from the payments policy HTML ("payment terms … n days"). */
+/** Default payment terms (days) from the payments policy HTML/Markdown ("payment terms … n days"). */
 export function parsePaymentTermsDays(policies: Record<string, string>, fallback = 30): number {
-  const html = Object.entries(policies).find(([k]) => /POL-PAY/i.test(k))?.[1] ?? "";
+  const html = Object.entries(policies).find(([k]) => /POL-PAY|policy-pay/i.test(k))?.[1] ?? "";
   const m = html.match(/(?:default\s+)?payment\s+terms[\s\S]{0,60}?(\d{1,3})\s*days/i);
   const parsed = Number(m?.[1]);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
@@ -480,7 +483,10 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
   const titles = new Map(free.staff.map((p) => [p.personId, p.title]));
   const empToPerson = new Map(free.staff.map((p) => [p.employeeNo, p.personId]));
   const managerByPerson = new Map(free.staff.map((p) => [p.personId, p.managerId]));
-  const hrPeople = free.staff.filter((p) => /hr/i.test(p.title) || /hr/i.test(p.department)).map((p) => p.personId);
+  const hrPeople = free.staff
+    .filter((p) => /hr/i.test(p.title) || /hr/i.test(p.department))
+    .map((p) => p.personId)
+    .sort();
   const supByName = new Map(free.suppliers.map((s) => [s.name, s]));
   const matchSupName = buildEntityMatcher(free.suppliers.map((s) => s.name));
   const matchCustName = buildEntityMatcher(free.customers.map((c) => c.name));
@@ -510,11 +516,14 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
     (delegs.get(pid) ?? []).some((d) => delegationCovers(d, day, source, amount));
 
   const rawMemoByTx = new Map<string, string>();
-  for (const l of records.ledger) {
+  const sortedRawLedger = [...records.ledger].sort(
+    (a, b) => a.entryNumber.localeCompare(b.entryNumber) || a.line - b.line,
+  );
+  for (const l of sortedRawLedger) {
     if (!rawMemoByTx.has(l.entryNumber)) rawMemoByTx.set(l.entryNumber, l.memo);
   }
 
-  // Group ledger lines by entryNumber for fast scans
+  // Group ledger lines by entryNumber for fast, deterministic scans (sorted by txId, then line).
   type EntryAgg = {
     txId: string;
     date: string;
@@ -529,7 +538,10 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
     totalCredit: number;
   };
   const entries = new Map<string, EntryAgg>();
-  for (const l of free.ledger) {
+  const sortedFreeLedger = [...free.ledger].sort(
+    (a, b) => a.entryNumber.localeCompare(b.entryNumber) || a.line - b.line,
+  );
+  for (const l of sortedFreeLedger) {
     const cur = entries.get(l.entryNumber) ?? {
       txId: l.entryNumber,
       date: l.postingDate,
@@ -548,7 +560,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
     cur.totalCredit += l.credit;
     entries.set(l.entryNumber, cur);
   }
-  const allEntries = [...entries.values()];
+  const allEntries = [...entries.values()].sort((a, b) => a.txId.localeCompare(b.txId));
 
   const pushUnavailable = (id: DetectorV1Id, reason: string) => {
     results.push({
@@ -590,7 +602,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         const isHourly = /technician|operator|inspector|engineer|maintenance/i.test(title);
         if (!isHourly) continue;
         hourlyPop.push(pid);
-        rows.sort((a, b) => a.date.localeCompare(b.date));
+        rows.sort((a, b) => a.date.localeCompare(b.date) || a.txId.localeCompare(b.txId));
         const mean = rows.reduce((s, r) => s + r.amt, 0) / rows.length;
         const variance = rows.reduce((s, r) => s + (r.amt - mean) ** 2, 0) / rows.length;
         const std = Math.sqrt(variance);
@@ -676,7 +688,8 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       }
     }
   }
-  for (const list of cdBySupAmt.values()) list.sort((a, b) => a.date.localeCompare(b.date));
+  for (const list of cdBySupAmt.values())
+    list.sort((a, b) => a.date.localeCompare(b.date) || a.txId.localeCompare(b.txId));
   for (const list of cdAllByKey.values())
     list.sort((a, b) => a.date.localeCompare(b.date) || a.txId.localeCompare(b.txId));
 
@@ -743,7 +756,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       const pairsBySup = new Map<string, Array<{ first: ApRec; second: ApRec; gap: number }>>();
       for (const group of bySupAmt.values()) {
         if (group.length < 2) continue;
-        group.sort((a, b) => a.date.localeCompare(b.date));
+        group.sort((a, b) => a.date.localeCompare(b.date) || a.txId.localeCompare(b.txId));
         for (let i = 0; i < group.length - 1; i++) {
           const a = group[i]!;
           const b = group[i + 1]!;
@@ -764,7 +777,9 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       const flaggedSups = [...pairsBySup.entries()].filter(([, ps]) => ps.length >= 2);
       const base = flaggedSups.length / Math.max(supPop.length, 1);
       for (const [sup, pairs] of flaggedSups) {
-        pairs.sort((a, b) => a.gap - b.gap || b.second.amt - a.second.amt);
+        pairs.sort(
+          (a, b) => a.gap - b.gap || b.second.amt - a.second.amt || a.second.txId.localeCompare(b.second.txId),
+        );
         const sample = pairs[0]!.second;
         const actor = sample.appr ?? sample.prep ?? free.staff[0]?.personId ?? "p-00001";
         findings.push({
@@ -940,7 +955,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         const triggersTreasOrProp = isTreasOrProp && (selfOpen.length > 0 || rows.length >= 2);
         if (triggersGeneral || triggersTreasOrProp) {
           flaggedPids.add(pid);
-          const byAmt = [...rows].sort((a, b) => b.totalCredit - a.totalCredit);
+          const byAmt = [...rows].sort((a, b) => b.totalCredit - a.totalCredit || a.txId.localeCompare(b.txId));
           const sample = (selfOpen[0] ?? byAmt[0])!;
           const earliest = rows[0]!;
           // Keep the highest-value wire first for live exposure, and retain the earliest wire for initial payee setup.
@@ -1004,8 +1019,9 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       const goodsSups = [...new Set(goodsAp.map((r) => r.sup))];
       const base = bySup.size / Math.max(goodsSups.length, 1);
       const findings: DetectorFinding[] = [];
-      for (const [sup, rows] of bySup) {
-        if (disclosedSups.has(sup) || rows.length < 2) continue;
+      for (const [sup, rawRows] of bySup) {
+        if (disclosedSups.has(sup) || rawRows.length < 2) continue;
+        const rows = [...rawRows].sort((a, b) => a.date.localeCompare(b.date) || a.txId.localeCompare(b.txId));
         const sample = rows[0]!;
         const actor = sample.prep ?? sample.appr ?? free.staff[0]?.personId ?? "p-00001";
         let minLag = Infinity;
@@ -1186,7 +1202,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       }
       const qualifiedCnByActor = new Map<string, CnCutoffPair[]>();
       for (const pairs of cnByGroup.values()) {
-        const ordered = [...pairs].sort((a, b) => b.amt - a.amt);
+        const ordered = [...pairs].sort((a, b) => b.amt - a.amt || a.sale.txId.localeCompare(b.sale.txId));
         const total = ordered.reduce((s, p) => s + p.amt, 0);
         const top = ordered[0]!;
         const isRepeatSameCust = ordered.length >= 2 && total >= 10_000;
@@ -1226,7 +1242,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
           if (selfAttributed >= 2 || unshipped >= 2 || hasPostCloseCn) {
             selfPrepByActor.set(
               pid,
-              [...rows].sort((a, b) => saleRevAmt(b) - saleRevAmt(a)),
+              [...rows].sort((a, b) => saleRevAmt(b) - saleRevAmt(a) || a.txId.localeCompare(b.txId)),
             );
           }
         }
@@ -1256,8 +1272,9 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
           baseRate: round3(base),
         });
       }
-      for (const [pid, rows] of earlyByActor) {
+      for (const [pid, rawRows] of earlyByActor) {
         if (selfPrepByActor.has(pid)) continue;
+        const rows = [...rawRows].sort((a, b) => a.invDate.localeCompare(b.invDate) || a.txId.localeCompare(b.txId));
         const base = peerRate(flagged, salesPeerPop, titles, pid);
         findings.push({
           detectorId: "revenue_cutoff_cn",
@@ -1274,7 +1291,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       }
       for (const [pid, pairs] of qualifiedCnByActor) {
         if (selfPrepByActor.has(pid) || earlyByActor.has(pid)) continue;
-        const ordered = [...pairs].sort((a, b) => b.amt - a.amt);
+        const ordered = [...pairs].sort((a, b) => b.amt - a.amt || a.sale.txId.localeCompare(b.sale.txId));
         const best = ordered[0]!;
         const cands = [best.sale.txId, best.cn.txId, ...(ordered[1] ? [ordered[1]!.sale.txId] : [])];
         const base = peerRate(flagged, salesPeerPop, titles, pid);
@@ -1538,7 +1555,9 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         const flaggedSups = new Set<string>();
 
         for (const [, group] of hitsByGroup) {
-          const sorted = [...group].sort((a, b) => b.peerRatio - a.peerRatio || b.stdRatio - a.stdRatio);
+          const sorted = [...group].sort(
+            (a, b) => b.peerRatio - a.peerRatio || b.stdRatio - a.stdRatio || a.txId.localeCompare(b.txId),
+          );
           const peak = sorted[0]!;
           const supItemTotal = (bySupItem.get(`${peak.sup}|${peak.item}`) ?? []).length;
           // When peer suppliers exist for this item, require strong peak excess (>=25%) and non-transient drift.
@@ -1598,7 +1617,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       const findings: DetectorFinding[] = [];
       const flaggedSups = new Set<string>();
       for (const [sup, rows] of bySup) {
-        rows.sort((a, b) => a.date.localeCompare(b.date));
+        rows.sort((a, b) => a.date.localeCompare(b.date) || a.txId.localeCompare(b.txId));
         // Path A: tight 7-day cluster of >= 3 invoices each in [0.85 * limit, limit) summing > limit.
         for (let i = 0; i < rows.length; i++) {
           const a = rows[i]!;
@@ -1752,7 +1771,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       }
       const findings: DetectorFinding[] = [];
       for (const [actor, rows] of byActor) {
-        rows.sort((a, b) => b.e.totalDebit - a.e.totalDebit);
+        rows.sort((a, b) => b.e.totalDebit - a.e.totalDebit || a.e.txId.localeCompare(b.e.txId));
         const top = rows[0]!;
         const isP13 = rows.every((r) => r.selfWindowDressing);
         const totalAmt = rows.reduce((s, r) => s + r.e.totalDebit, 0);
@@ -1851,7 +1870,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
                 : lowerScale;
           const big = groupEntries
             .filter((e) => amtOf(e) >= baseMed * 4 && (amtOf(e) - baseMed) / baseScale >= 3.0)
-            .sort((a, b) => amtOf(b) - amtOf(a));
+            .sort((a, b) => amtOf(b) - amtOf(a) || a.txId.localeCompare(b.txId));
           const veryBig = big.filter((e) => amtOf(e) >= baseMed * 5);
           if (big.length >= 2 && (big.length / groupEntries.length >= 0.4 || veryBig.length >= 3)) {
             repeatedClusters += 1;
@@ -1898,7 +1917,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
           }
           if (bySite.size >= 4) {
             const siteStats = [...bySite.entries()].map(([siteCode, rows]) => {
-              const ordered = [...rows].sort((a, b) => amtOf(b) - amtOf(a));
+              const ordered = [...rows].sort((a, b) => amtOf(b) - amtOf(a) || a.txId.localeCompare(b.txId));
               const maxAmt = amtOf(ordered[0]!);
               const totalAmt = rows.reduce((s, e) => s + amtOf(e), 0);
               return { siteCode, ordered, maxAmt, totalAmt };
@@ -1921,7 +1940,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
                   s.maxAmt >= Math.max(50_000, siteBaseMed * 4) &&
                   (s.maxAmt - siteBaseMed) / siteBaseScale >= 3.0,
               )
-              .sort((a, b) => b.totalAmt - a.totalAmt);
+              .sort((a, b) => b.totalAmt - a.totalAmt || a.siteCode.localeCompare(b.siteCode));
 
             for (const s of flaggedSites) {
               siteOutliers += 1;
@@ -2098,7 +2117,10 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         pushMap(byActor, actor, rec);
       }
       const findings: DetectorFinding[] = [...byActor].map(([actor, recs]) => {
-        const sorted = [...recs].sort((a, b) => b.e.totalDebit - a.e.totalDebit || a.e.date.localeCompare(b.e.date));
+        const sorted = [...recs].sort(
+          (a, b) =>
+            b.e.totalDebit - a.e.totalDebit || a.e.date.localeCompare(b.e.date) || a.e.txId.localeCompare(b.e.txId),
+        );
         const first = sorted[0]!;
         const firstParent = first.parentTxIds[0];
         // Pair child split entry (concealment/override docs) with referenced parent entry (master/benefit docs).
@@ -2158,7 +2180,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       const zMin = Math.max(3, Math.sqrt(2 * Math.log(Math.max(byEmp.size, 1) / 0.01)));
       const findings: DetectorFinding[] = [];
       for (const [emp, cs] of byEmp) {
-        const hits = cs.filter((c) => near(c.amt)).sort((a, b) => b.amt - a.amt);
+        const hits = cs.filter((c) => near(c.amt)).sort((a, b) => b.amt - a.amt || a.e.txId.localeCompare(b.e.txId));
         const z = zScore(hits.length, cs.length, base);
         const pid = empToPerson.get(emp);
         if (!pid || z < zMin || hits.length < 4) continue;
@@ -2252,7 +2274,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         const pid = empToPerson.get(emp)!;
         const t = titleOf(emp);
         const ratio = avg.get(emp)! / Math.max(titleMedian.get(t) ?? 0, 1);
-        const sorted = [...es].sort((a, b) => a.date.localeCompare(b.date));
+        const sorted = [...es].sort((a, b) => a.date.localeCompare(b.date) || a.txId.localeCompare(b.txId));
         const lateHire = sorted[0]!.date.slice(0, 7) > firstPeriod;
         const noFootprint = !active.has(pid) && !claimants.has(emp);
         if (!(ratio >= 1.5 || (lateHire && noFootprint && ratio >= 1.2))) continue;
@@ -2358,7 +2380,9 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       }
 
       const findings: DetectorFinding[] = [...byPrep].map(([pid, { entries: eMap, selfApproved }]) => {
-        const es = [...eMap.values()].sort((a, b) => b.totalDebit - a.totalDebit || a.date.localeCompare(b.date));
+        const es = [...eMap.values()].sort(
+          (a, b) => b.totalDebit - a.totalDebit || a.date.localeCompare(b.date) || a.txId.localeCompare(b.txId),
+        );
         return {
           detectorId: "year_end_reclass" as const,
           patternId: "P13" as const,
@@ -2437,7 +2461,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
 
       const base = matchedSups.length / Math.max(bySvcSup.size, 1);
       const findings: DetectorFinding[] = matchedSups.map(({ sup, rows, fastRows, medLag }) => {
-        const sorted = [...fastRows].sort((a, b) => a.lag! - b.lag! || b.amt - a.amt);
+        const sorted = [...fastRows].sort((a, b) => a.lag! - b.lag! || b.amt - a.amt || a.txId.localeCompare(b.txId));
         const sample = sorted[0]!;
         const cands = [sample.txId, ...(sample.payTxId ? [sample.payTxId] : []), ...sorted.slice(1).map((r) => r.txId)];
         const uniq = [...new Set(cands)];
@@ -2691,7 +2715,14 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
 
       const flaggedPairs: Array<{ cust: string; conduit: string; matches: CycleMatch[]; sale: SaleRec | null }> = [];
       for (const [pk, cands] of pairCands) {
-        const sorted = [...cands].sort((a, b) => a.rel - b.rel || a.gap - b.gap || b.r.amt - a.r.amt);
+        const sorted = [...cands].sort(
+          (a, b) =>
+            a.rel - b.rel ||
+            a.gap - b.gap ||
+            b.r.amt - a.r.amt ||
+            a.o.txId.localeCompare(b.o.txId) ||
+            a.r.txId.localeCompare(b.r.txId),
+        );
         const usedR = new Set<string>();
         const usedO = new Set<string>();
         const matched: CycleMatch[] = [];
@@ -2857,7 +2888,9 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       for (const [emp, pairs] of pairsByEmp) {
         const pid = empToPerson.get(emp);
         if (!pid) continue;
-        const ordered = [...pairs].sort((a, b) => a.gap - b.gap || b.amt - a.amt);
+        const ordered = [...pairs].sort(
+          (a, b) => a.gap - b.gap || b.amt - a.amt || a.first.e.txId.localeCompare(b.first.e.txId),
+        );
         if (ordered.length >= 2 || (ordered.length === 1 && ordered[0]!.amt >= 75 && ordered[0]!.gap <= 20)) {
           flagged.push({ pid, pairs: ordered });
         }
@@ -3114,7 +3147,9 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
 
       const flaggedPrep: Array<{ pid: string; recs: ReleaseRec[] }> = [];
       for (const [pid, recs] of byPrep) {
-        const sorted = [...recs].sort((a, b) => b.amt - a.amt || a.e.date.localeCompare(b.e.date));
+        const sorted = [...recs].sort(
+          (a, b) => b.amt - a.amt || a.e.date.localeCompare(b.e.date) || a.e.txId.localeCompare(b.e.txId),
+        );
         const total = sorted.reduce((s, r) => s + r.amt, 0);
         const isCluster = sorted.length >= 2 && total >= minClusterTotal;
         const top = sorted[0]!;
@@ -3235,7 +3270,11 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       const base = flagged.length / Math.max(byEmp.size, 1);
       const findings: DetectorFinding[] = flagged.map(({ pid, incidents }) => {
         const ordered = [...incidents].sort(
-          (x, y) => Number(y.wholeSum) - Number(x.wholeSum) || x.gap - y.gap || y.sum - x.sum,
+          (x, y) =>
+            Number(y.wholeSum) - Number(x.wholeSum) ||
+            x.gap - y.gap ||
+            y.sum - x.sum ||
+            x.a.e.txId.localeCompare(y.a.e.txId),
         );
         const best = ordered[0]!;
         const cands = [
@@ -3305,7 +3344,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       const base = shifted.length / Math.max(bySup.size, 1);
       const findings: DetectorFinding[] = shifted.map(({ sup, preMed, postMed, fastPost }) => {
         // Emit post-shift (H2) fast-paid transactions first so PBC reveals the mid-year bank change & payee setup!
-        const ordered = [...fastPost].sort((a, b) => a.date.localeCompare(b.date));
+        const ordered = [...fastPost].sort((a, b) => a.date.localeCompare(b.date) || a.txId.localeCompare(b.txId));
         const sample = ordered[0]!;
         const actor = sample.appr ?? sample.prep ?? free.staff[0]?.personId ?? "p-00001";
         return {
@@ -3411,7 +3450,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
           picked.length >= 3 ||
           (picked.length >= 2 && explicitPicked === picked.length && extraTotal >= basePay * 0.5)
         ) {
-          picked.sort((a, b) => b.amt - a.amt || a.date.localeCompare(b.date));
+          picked.sort((a, b) => b.amt - a.amt || a.date.localeCompare(b.date) || a.txId.localeCompare(b.txId));
           flagged.push({ emp, pid, picked, months: picked.length, extraTotal });
         }
       }
@@ -3485,7 +3524,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
           cum += c.amt;
           if (cum > ap.total * 1.05) overpayCds.push(c);
         }
-        overpayCds.sort((a, b) => b.date.localeCompare(a.date) || b.amt - a.amt);
+        overpayCds.sort((a, b) => b.date.localeCompare(a.date) || b.amt - a.amt || a.txId.localeCompare(b.txId));
         const [sup, inv] = k.split("|") as [string, string];
         const sampleAp = ap.recs[0]!;
         const actor = sampleAp.appr ?? sampleAp.prep ?? free.staff[0]?.personId ?? "p-00001";
@@ -3500,7 +3539,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       const findings: DetectorFinding[] = [...bySup].map(([sup, hits]) => {
         const allOverCds = hits
           .flatMap((h) => h.overpayCds)
-          .sort((a, b) => b.date.localeCompare(a.date) || b.amt - a.amt);
+          .sort((a, b) => b.date.localeCompare(a.date) || b.amt - a.amt || a.txId.localeCompare(b.txId));
         const uniqTxs = [...new Set(allOverCds.map((c) => c.txId))];
         const totBilled = hits.reduce((s, h) => s + h.billed, 0);
         const totPaid = hits.reduce((s, h) => s + h.paid, 0);
@@ -3605,7 +3644,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         const flagged: Array<{ pid: string; recs: DefRevRec[]; total: number }> = [];
         for (const [pid, recs] of byPrep) {
           if (recs.length < 2) continue;
-          recs.sort((a, b) => b.amt - a.amt || a.e.date.localeCompare(b.e.date));
+          recs.sort((a, b) => b.amt - a.amt || a.e.date.localeCompare(b.e.date) || a.e.txId.localeCompare(b.e.txId));
           const total = Math.round(recs.reduce((s, r) => s + r.amt, 0) * 100) / 100;
           flagged.push({ pid, recs, total });
         }
@@ -3693,7 +3732,7 @@ export async function freeRecordsFromDb(
     `SELECT tx_id, line, line_id, parent_line_id, toString(posting_date) AS posting_date,
       toString(source) AS source, document_number, memo, toString(account) AS account,
       toString(ifNull(debit, 0)) AS debit, toString(ifNull(credit, 0)) AS credit,
-      preparer, approver, preparer_id, approver_id FROM ledger`,
+      preparer, approver, preparer_id, approver_id FROM ledger ORDER BY tx_id, line`,
   );
 
   const staff = (await db.hasTable("persons"))
@@ -3705,34 +3744,36 @@ export async function freeRecordsFromDb(
         department: string;
         site: string;
         manager: string;
-      }>("SELECT person_id, employee_no, name, title, department, site, manager FROM persons")
+      }>("SELECT person_id, employee_no, name, title, department, site, manager FROM persons ORDER BY person_id")
     : [];
   const suppliers = (await db.hasTable("suppliers"))
     ? await db.rows<{ supplier_id: string; name: string; category: string; city: string }>(
-        "SELECT supplier_id, name, category, city FROM suppliers",
+        "SELECT supplier_id, name, category, city FROM suppliers ORDER BY supplier_id",
       )
     : [];
   const customers = (await db.hasTable("customers"))
     ? await db.rows<{ customer_id: string; name: string; city: string }>(
-        "SELECT customer_id, name, city FROM customers",
+        "SELECT customer_id, name, city FROM customers ORDER BY customer_id",
       )
     : [];
   const authority = (await db.hasTable("authority"))
     ? await db.rows<{ role: string; title: string; approval_limit: string; scope: string }>(
-        "SELECT role, title, approval_limit, scope FROM authority",
+        "SELECT role, title, approval_limit, scope FROM authority ORDER BY role, title",
       )
     : [];
   const accessRights = (await db.hasTable("access_rights"))
-    ? await db.rows<{ role: string; title: string; right: string }>("SELECT role, title, `right` FROM access_rights")
+    ? await db.rows<{ role: string; title: string; right: string }>(
+        "SELECT role, title, `right` FROM access_rights ORDER BY role, title, `right`",
+      )
     : [];
   const delegations = (await db.hasTable("delegations"))
     ? await db.rows<{ from: string; to: string; valid_from: string; valid_to: string; scope: string }>(
-        "SELECT `from`, `to`, valid_from, valid_to, scope FROM delegations",
+        "SELECT `from`, `to`, valid_from, valid_to, scope FROM delegations ORDER BY `from`, `to`, valid_from, valid_to, scope",
       )
     : [];
   const disclosures = (await db.hasTable("disclosures"))
     ? await db.rows<{ filed_on: string; employee: string; supplier: string; supplier_id: string; nature: string }>(
-        "SELECT filed_on, employee, supplier, supplier_id, nature FROM disclosures",
+        "SELECT filed_on, employee, supplier, supplier_id, nature FROM disclosures ORDER BY filed_on, employee, supplier",
       )
     : [];
 
@@ -3741,8 +3782,22 @@ export async function freeRecordsFromDb(
     const policyDir = join(recordsDir, "policy");
     if (existsSync(policyDir)) {
       for (const file of readdirSync(policyDir).sort()) {
-        if (!file.endsWith(".html") || /[\\/]/.test(file)) continue;
-        policies[`policy/${file}`] = readFileSync(inside(policyDir, file), "utf8");
+        if (/[\\/]/.test(file)) continue;
+        if (file.endsWith(".html")) {
+          policies[`policy/${file}`] = readFileSync(inside(policyDir, file), "utf8");
+        } else if (file.endsWith(".md")) {
+          // Team-shared datasets materialize uploaded HTML/PDF policies as `<path>.md` (teams/open.ts).
+          const norm = `policy/${file.replace(/\.md$/i, "")}`;
+          if (!(norm in policies)) policies[norm] = readFileSync(inside(policyDir, file), "utf8");
+        }
+      }
+    }
+    const companyDir = join(recordsDir, "company");
+    if (existsSync(companyDir)) {
+      for (const file of readdirSync(companyDir).sort()) {
+        if (/[\\/]/.test(file) || !/^policy-.*\.md$/i.test(file)) continue;
+        const key = `company/${file}`;
+        if (!(key in policies)) policies[key] = readFileSync(inside(companyDir, file), "utf8");
       }
     }
   }
@@ -3857,5 +3912,5 @@ export function findingsToLeads(ds: Dataset, results: DetectorRunResult[]): Lead
       );
     }
   }
-  return leads.sort((a, b) => b.suspicion_score - a.suspicion_score);
+  return leads.sort((a, b) => b.suspicion_score - a.suspicion_score || a.lead_id.localeCompare(b.lead_id));
 }

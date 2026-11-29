@@ -2,7 +2,7 @@
  * `bun run eval:rehearsal`: the Final run played through on the adversarial scenarios (#107): up to 500 staff,
  * 20-culprit companies, look-alike decoys, documents that come back unavailable, and a sealed meta-holdout half.
  * Budget per scenario follows the Final plan: one request per culprit for the first round, the same again as
- * reserve. Compares the pipeline's default order with the Final order (top 2 leads per scheme first) and reports
+ * reserve. Compares the pipeline's default order (one detector family after another) with the Final order (top 2 leads per scheme first) and reports
  * found / wrong / requests overall and per scheme (P-codes, as on Final). Writes `state/eval/rehearsal.json`, which
  * the Evaluation dashboard shows. Never calls the Audit Clue API and spends no units.
  */

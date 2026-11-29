@@ -88,11 +88,16 @@ export function schemeFirst(results: DetectorRunResult[], free: FreeRecords): De
   }
   const staff = new Map(free.staff.map((p) => [p.personId, p]));
   const byEmpNo = new Map(free.staff.map((p) => [p.employeeNo, p]));
-  const suppliers = [...free.suppliers].sort((a, b) => b.name.length - a.name.length);
-  const rightsOf = (title: string) => free.accessRights.filter((r) => r.title === title).map((r) => r.right);
-  const titlesWith = (re: RegExp) => [
-    ...new Set(free.accessRights.filter((r) => re.test(r.right)).map((r) => r.title)),
-  ];
+  const suppliers = [...free.suppliers].sort(
+    (a, b) => b.name.length - a.name.length || a.supplierId.localeCompare(b.supplierId),
+  );
+  const rightsOf = (title: string) =>
+    free.accessRights
+      .filter((r) => r.title === title)
+      .map((r) => r.right)
+      .sort();
+  const titlesWith = (re: RegExp) =>
+    [...new Set(free.accessRights.filter((r) => re.test(r.right)).map((r) => r.title))].sort();
 
   return results.map((r) => {
     const scheme = SCHEMES[r.detectorId];
@@ -106,7 +111,7 @@ export function schemeFirst(results: DetectorRunResult[], free: FreeRecords): De
       const actors = new Set([...txs.flatMap((t) => [...(byEntry.get(t)?.actors ?? [])]), f.personId]);
       actors.delete("");
       actors.delete(subject.id);
-      const neighbours: Neighbour[] = [...actors].flatMap((pid) => {
+      const neighbours: Neighbour[] = [...actors].sort().flatMap((pid) => {
         const p = staff.get(pid);
         if (!p) return [];
         const right = rightsOf(p.title).find((x) => scheme.upstream.test(x));
@@ -177,10 +182,11 @@ export function schemeFirstLeads(leads: Lead[], free: FreeRecords): Lead[] {
     actorsOf.set(l.entryNumber, a);
   }
   const staff = new Map(free.staff.map((p) => [p.personId, p]));
-  const suppliers = [...free.suppliers].sort((a, b) => b.name.length - a.name.length);
-  const titlesWith = (re: RegExp) => [
-    ...new Set(free.accessRights.filter((r) => re.test(r.right)).map((r) => r.title)),
-  ];
+  const suppliers = [...free.suppliers].sort(
+    (a, b) => b.name.length - a.name.length || a.supplierId.localeCompare(b.supplierId),
+  );
+  const titlesWith = (re: RegExp) =>
+    [...new Set(free.accessRights.filter((r) => re.test(r.right)).map((r) => r.title))].sort();
   return leads.map((lead) => {
     const scheme = LEAD_SCHEMES[lead.signals[0]?.detector_id ?? ""];
     if (!scheme || !lead.person_id) return lead;

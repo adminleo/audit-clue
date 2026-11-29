@@ -1,11 +1,18 @@
 import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DEFAULT_PROFILES, generateSyntheticCompany } from "../benchmark/generator.ts";
+import { computePairPMI } from "../graph/analytics.ts";
+import { readControls } from "./controls.ts";
+import { mergeLeads } from "./run.ts";
 import type { SchemeFinding } from "./scheme-first.ts";
 import {
   DETECTOR_V1_IDS,
   findingsToLeads,
   parseExpenseLimit,
   parseGoodsThreeWayLimit,
+  parsePaymentTermsDays,
   runDetectorsV1OnFree,
 } from "./v1.ts";
 
@@ -3502,5 +3509,61 @@ test("scale-precision fixes: AE commission normalization, site stock-count infla
     expect(wireFindings.some((f) => f.reason.includes("Shared Lab Partners"))).toBe(false);
   } finally {
     world.oracle.cleanup();
+  }
+});
+
+test("v1 detectors, mergeLeads, and PMI are deterministic regardless of ledger/table row order", () => {
+  const world = generateSyntheticCompany(DEFAULT_PROFILES[0]!);
+  try {
+    const a = world.freeRecords;
+    const b = {
+      ...a,
+      ledger: [...a.ledger].reverse(),
+      staff: [...a.staff].reverse(),
+      suppliers: [...a.suppliers].reverse(),
+      customers: [...a.customers].reverse(),
+      accessRights: [...a.accessRights].reverse(),
+    };
+    const stripTs = (leads: ReturnType<typeof mergeLeads>) =>
+      leads.map(({ created_at: _c, updated_at: _u, ...rest }) => rest);
+    const leadsA = stripTs(mergeLeads(findingsToLeads("practice", runDetectorsV1OnFree(a))));
+    const leadsB = stripTs(mergeLeads(findingsToLeads("practice", runDetectorsV1OnFree(b))));
+    expect(leadsB).toEqual(leadsA);
+
+    const pairs = [
+      { leftId: "p-1", rightId: "p-2", highRisk: true, txId: "GJ-2025-0000009" },
+      { leftId: "p-1", rightId: "p-2", highRisk: true, txId: "GJ-2025-0000002" },
+      { leftId: "p-1", rightId: "p-2", highRisk: true, txId: "GJ-2025-0000005" },
+      { leftId: "p-3", rightId: "p-4", highRisk: false, txId: "GJ-2025-0000001" },
+    ];
+    expect(computePairPMI([...pairs].reverse(), "preparer_approver")).toEqual(
+      computePairPMI(pairs, "preparer_approver"),
+    );
+  } finally {
+    world.oracle.cleanup();
+  }
+});
+
+test("policy threshold parsers and readControls fall back to team-shared Markdown policy files", async () => {
+  const mdPolicies = {
+    "company/policy-proc.pdf.md": "# Procurement Policy\nThree-way match waived below USD 18,500.\n",
+    "company/policy-exp.pdf.md": "# Expense Policy\n### Second approval from\nUSD 750\n",
+    "company/policy-pay.pdf.md": "# Payments Policy\nDefault payment terms: 45 days.\n",
+  };
+  expect(parseGoodsThreeWayLimit(mdPolicies)).toBe(18_500);
+  expect(parseExpenseLimit(mdPolicies)).toBe(750);
+  expect(parsePaymentTermsDays(mdPolicies)).toBe(45);
+
+  const dir = mkdtempSync(join(tmpdir(), "controls-md-"));
+  try {
+    mkdirSync(join(dir, "company"), { recursive: true });
+    writeFileSync(
+      join(dir, "company", "policy-exp.pdf.md"),
+      "# Travel & Expense Policy\n\nSecond approval from: USD 625\n",
+    );
+    const controls = await readControls(dir);
+    expect(controls.expense).toEqual({ amount: 625, path: "company/policy-exp.pdf.md" });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

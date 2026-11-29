@@ -40,6 +40,7 @@ const RECORDS_BY_PATTERN: Record<string, string[]> = {
   P5: ["company/staff-directory.csv", "company/policy-pay.pdf"],
   P6: ["company/authority-matrix.csv", "company/policy-proc.pdf"],
   P8: ["company/customer-list.csv", "company/policy-rev.pdf"],
+  P10: ["access_rights/all.csv", "company/staff-directory.csv", "company/policy-proc.pdf"],
   P11: ["chart_of_accounts/all.csv", "company/policy-cap.pdf"],
   P12: ["company/customer-list.csv", "company/supplier-list.csv"],
   P13: ["company/authority-matrix.csv", "company/policy-doa.pdf"],

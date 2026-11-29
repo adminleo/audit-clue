@@ -360,6 +360,13 @@ export function createServer(
   }
   const workbench: Record<string, RouteValue> = {
     ...syntheticBenchmarkRoutes,
+    "/api/datasets/configured": () =>
+      Response.json({
+        dataset: baseCfg.dataset,
+        challenge: baseCfg.dataset === "practice" || baseCfg.dataset === "final",
+        env: baseCfg.env,
+        preview: Boolean(preview),
+      }),
     "/api/config": async (req) => {
       const { cfg, pbc } = await context(req);
       const used = pbc.unitsUsed();

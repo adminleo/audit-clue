@@ -137,6 +137,8 @@ test("Final rehearsal: both suites added up per order and budget, sealed half an
   expect(page).toContain("With reserve: 135 of 136 culprits proven, 0 incorrect");
   expect(page).toContain("sealed half: 67 of 68");
   expect(page).toContain("First round alone: 115 of 136.");
+  expect(page).toContain("Engine order (family by family)");
+  expect(page).toContain("Engine order, per scheme.");
   expect(page).toContain("102 of 136");
   expect(page).toContain("P6");
   expect(page).toContain("abc1234");

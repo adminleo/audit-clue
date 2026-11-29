@@ -296,6 +296,15 @@ export const ConfigResponse = z.object({
   budget: z.object({ limit: z.int(), used: z.int(), remaining: z.int() }),
 });
 
+/** Lightweight metadata about the server's configured dataset (no chDB/detector work on read). */
+export const ConfiguredDatasetResponse = z.object({
+  dataset: Dataset,
+  challenge: z.boolean(),
+  env: z.enum(["local", "production"]),
+  preview: z.boolean(),
+});
+export type ConfiguredDataset = z.infer<typeof ConfiguredDatasetResponse>;
+
 export const EntryPersonRelation = z.enum(["preparer", "approver", "memo_employee", "sales_rep", "document"]);
 
 export const LedgerEntry = z.object({

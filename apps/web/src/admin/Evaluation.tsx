@@ -643,7 +643,7 @@ export function RehearsalScores({ r }: { r: Rehearsal | null }) {
                   return (
                     <tr key={`${order}-${budget}`} className="border-t border-line">
                       <th scope="row" className="py-2.5 pr-4 font-medium">
-                        {order === "default" ? "Score order" : "Top 2 per scheme first"}
+                        {order === "default" ? "Engine order (family by family)" : "Top 2 per scheme first"}
                       </th>
                       <td className="py-2.5 pr-4">{budget}</td>
                       <td className="py-2.5 pr-4 tabular-nums">
@@ -682,7 +682,7 @@ export function RehearsalScores({ r }: { r: Rehearsal | null }) {
             </tbody>
           </table>
           <p className="mt-3 text-[12px] text-muted">
-            Score order, per scheme. Commit {r.commit}, run{" "}
+            Engine order, per scheme. Commit {r.commit}, run{" "}
             <time dateTime={r.generated_at}>{when(r.generated_at, true)}</time>.
           </p>
         </div>
