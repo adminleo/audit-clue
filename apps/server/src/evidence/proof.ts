@@ -59,14 +59,18 @@ type Finding = { why: string; items: EvidenceItem[] };
 const BENEFIT: { field: RegExp; text?: RegExp; label: string }[] = [
   { field: /\.first_payment$/, label: "account first paid as their payroll or refund" },
   {
-    field: /\.(keyed_address|holder_address)$/,
+    field: /\.(keyed_address|holder_address|address)$/,
     text: /home address/i,
-    label: "account registered at their home address",
+    label: "account or counterparty registered at their home address",
   },
   { field: /\.bank_change$/, label: "bank details redirected" },
   { field: /\.(line|amount)$/, text: /overclaimed/i, label: "claimed more than the receipts" },
   { field: /\.(owner|officer)$/, text: /^employee /i, label: "owns or manages the counterparty (undeclared)" },
-  { field: /\.bank_account$/, text: /also used by p-\d+/i, label: "shares an account with another employee's pay" },
+  {
+    field: /\.(bank_account|account_holder)$/,
+    text: /also used by (?:p-\d+|supplier-\d+|customer-\d+)/i,
+    label: "shares a bank account with a counterparty or another employee",
+  },
 ];
 
 /** Reader findings that show a bypassed control or a false record. */
@@ -81,7 +85,21 @@ const CONCEALMENT: { field: RegExp; text?: RegExp; label: string }[] = [
     text: /directed uncovered billing hold release/i,
     label: "directed a billing hold release without contract cover",
   },
-  { field: /\.(keyed_address|holder_address)$/, text: /home address/i, label: "payee set up under another name" },
+  {
+    field: /\.(keyed_address|holder_address|address)$/,
+    text: /home address/i,
+    label: "payee set up under another name",
+  },
+  {
+    field: /\.(bank_account|account_holder)$/,
+    text: /also used by (?:supplier-\d+|customer-\d+)/i,
+    label: "counterparty paid to employee's own bank account",
+  },
+  {
+    field: /\.entered_by$/,
+    text: /tied to own/i,
+    label: "entered payee setup tied to their own account or address",
+  },
   { field: /\.first_payment$/, label: "payee account set up under another name" },
   { field: /\.(line|amount)$/, text: /overclaimed/i, label: "claim above its receipt (false statement)" },
   { field: /\.none$/, label: "no interest declared despite ownership" },
@@ -90,6 +108,9 @@ const CONCEALMENT: { field: RegExp; text?: RegExp; label: string }[] = [
   { field: /\.onboarded_by$/, label: "onboarded their own company" },
   { field: /\.self_handling$/, label: "says they handled it themselves" },
 ];
+
+const acctRefs = (i: EvidenceItem): string[] =>
+  `${i.extracted_value ?? ""} ${i.compared_to?.value ?? ""}`.match(/ACCT-\d+/g) ?? [];
 
 function match(rules: typeof BENEFIT, items: EvidenceItem[]): Finding[] {
   // "also used by <the same person>" is their own account in two records, not a link to someone else.
@@ -111,6 +132,18 @@ function match(rules: typeof BENEFIT, items: EvidenceItem[]): Finding[] {
  * distinct supporting documents establish BOTH benefit and concealment (matching `checkProof()`).
  */
 export function isProvenByEvidence(personId: string, evidence: readonly EvidenceItem[]): boolean {
+  // A person record created without an HR action by someone else is a ghost instrument, never the culprit.
+  if (
+    evidence.some(
+      (e) =>
+        e.stance === "supports" &&
+        /\.record_created$/.test(e.field) &&
+        e.extracted_value === personId &&
+        e.person_id !== personId,
+    )
+  ) {
+    return false;
+  }
   const supporting = evidence.filter(
     (e) => e.person_id === personId && e.source === "pbc" && e.stance === "supports" && e.document_id,
   );
@@ -118,11 +151,15 @@ export function isProvenByEvidence(personId: string, evidence: readonly Evidence
   const conceal = match(CONCEALMENT, supporting);
   const selfApproval = supporting.filter((i) => i.field.endsWith(".self_approval"));
   if (!benefit.length || (!conceal.length && !selfApproval.length)) return false;
-  const accounts = new Set(
-    benefit.flatMap((b) => b.items.flatMap((i) => (i.extracted_value ?? "").match(/ACCT-\d+/g) ?? [])),
-  );
-  const corroborating = supporting.filter((i) =>
-    ((i.extracted_value ?? "").match(/ACCT-\d+/g) ?? []).some((a) => accounts.has(a)),
+  const accounts = new Set(benefit.flatMap((b) => b.items.flatMap(acctRefs)));
+  // Corroborate only with the person's own documents or counterparty (unattributed) bank records, never another employee's file.
+  const corroborating = evidence.filter(
+    (i) =>
+      i.source === "pbc" &&
+      i.stance === "supports" &&
+      i.document_id &&
+      (!i.person_id || i.person_id === personId) &&
+      acctRefs(i).some((a) => accounts.has(a)),
   );
   const docs = new Set(
     [...benefit, ...conceal, { why: "", items: [...selfApproval, ...corroborating] }].flatMap((f) =>
@@ -215,11 +252,9 @@ export function checkProof(draft: Draft, built: BuildResult, ctx: ProofContext):
   if (!conceal.length) missing.push("a bypassed control or false record: change history, journal voucher, disclosures");
 
   // A second record of the same account (holder, payee setup, statement) corroborates the benefit.
-  const accounts = new Set(
-    benefit.flatMap((b) => b.items.flatMap((i) => (i.extracted_value ?? "").match(/ACCT-\d+/g) ?? [])),
-  );
+  const accounts = new Set(benefit.flatMap((b) => b.items.flatMap(acctRefs)));
   const corroborating = items.filter(
-    (i) => i.stance === "supports" && ((i.extracted_value ?? "").match(/ACCT-\d+/g) ?? []).some((a) => accounts.has(a)),
+    (i) => i.stance === "supports" && (!i.person_id || i.person_id === p) && acctRefs(i).some((a) => accounts.has(a)),
   );
   const supportingDocs = new Set(
     [...benefit, ...conceal, { why: "", items: corroborating }].flatMap((f) => f.items.map((i) => i.document_id)),

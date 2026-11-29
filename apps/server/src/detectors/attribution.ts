@@ -10,7 +10,7 @@ import type { EvidenceItem, Lead } from "@audit-clue/contracts";
 
 /** Findings that show someone acting on the scheme's object, not just keying an entry. */
 const ACTED =
-  /\.(bank_change|record_created|hr_actions_none|onboarded_by|requested_by|accepted_by|keyed_address|holder_address|account_holder|first_payment|forged_approval|self_handling)$/;
+  /\.(bank_change|record_created|hr_actions_none|onboarded_by|requested_by|accepted_by|keyed_address|holder_address|address|account_holder|bank_account|owner|officer|entered_by|first_payment|forged_approval|self_approval|self_handling)$/;
 const ON_INSTRUCTION = /\b(on (his|her|their) instruction|acted on instruction|as instructed by|at the request of)\b/i;
 
 export type ReceivedDoc = { document_id: string; tx_ids: string[]; text: string };

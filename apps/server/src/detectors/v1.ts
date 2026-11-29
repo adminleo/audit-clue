@@ -1,7 +1,7 @@
 /**
  * Component 1 — Independently switchable Deterministic ClickHouse Detectors (v1).
  *
- * Implements 13 generic forensic detectors beyond v0:
+ * Implements 15 generic forensic detectors beyond v0:
  *   1. ghost_payroll               — mid-year hourly hires with zero pay variance & zero expenses
  *   2. duplicate_ap_altered        — same (supplier, amount) within 3–30 d under altered invoice numbers (excl. reversals)
  *   3. manual_wires                — manual GL WIRE- journals to undisclosed single payees / self-approved outside delegation
@@ -15,6 +15,8 @@
  *  11. expense_near_limit          — many non-whole claims just under the expense policy's second-approval limit
  *  12. payroll_peer_outlier        — pay far above the title median, or a mid-year hire with no other footprint
  *  13. year_end_reclass            — self-approved year-end journals moving expense into assets, outside delegations
+ *  14. shell_service_supplier      — sparse round-dollar service AP below authority limit paid far faster than norm
+ *  15. roundtrip_sales_funding     — recurring company cash outflows followed within days by matching customer receipts
  *
  * Every detector:
  *   - Can be switched ON/OFF independently via `DetectorV1Switches`.
@@ -45,6 +47,8 @@ export const DETECTOR_V1_IDS = [
   "expense_near_limit",
   "payroll_peer_outlier",
   "year_end_reclass",
+  "shell_service_supplier",
+  "roundtrip_sales_funding",
 ] as const;
 
 export type DetectorV1Id = (typeof DETECTOR_V1_IDS)[number];
@@ -142,11 +146,68 @@ export function parseExpenseLimit(policies: Record<string, string>, fallback = 5
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+/** Default payment terms (days) from the payments policy HTML ("payment terms … n days"). */
+export function parsePaymentTermsDays(policies: Record<string, string>, fallback = 30): number {
+  const html = Object.entries(policies).find(([k]) => /POL-PAY/i.test(k))?.[1] ?? "";
+  const m = html.match(/(?:default\s+)?payment\s+terms[\s\S]{0,60}?(\d{1,3})\s*days/i);
+  const parsed = Number(m?.[1]);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+/** O(1)-amortized format-free company name matcher indexed by longest alphanumeric token. */
+function buildEntityMatcher(names: string[]): (memo: string) => string | null {
+  const sorted = [...new Set(names.filter(Boolean))].sort((a, b) => b.length - a.length);
+  const byToken = new Map<string, Array<{ name: string; lower: string }>>();
+  const fallback: Array<{ name: string; lower: string }> = [];
+  for (const name of sorted) {
+    const lower = name.toLowerCase();
+    const toks = lower.match(/[a-z0-9]{2,}/g) ?? [];
+    if (!toks.length) {
+      fallback.push({ name, lower });
+      continue;
+    }
+    let bestTok = toks[0]!;
+    for (const t of toks) if (t.length > bestTok.length) bestTok = t;
+    const list = byToken.get(bestTok);
+    if (list) list.push({ name, lower });
+    else byToken.set(bestTok, [{ name, lower }]);
+  }
+  return (memo: string): string | null => {
+    const lower = memo.toLowerCase();
+    const toks = lower.match(/[a-z0-9]{2,}/g);
+    let best: string | null = null;
+    if (toks) {
+      const seenTok = new Set<string>();
+      for (const t of toks) {
+        if (seenTok.has(t)) continue;
+        seenTok.add(t);
+        const list = byToken.get(t);
+        if (!list) continue;
+        for (const cand of list) {
+          if (best && cand.name.length <= best.length) break;
+          if (lower.includes(cand.lower)) {
+            best = cand.name;
+            break;
+          }
+        }
+      }
+    }
+    for (const cand of fallback) {
+      if (best && cand.name.length <= best.length) break;
+      if (lower.includes(cand.lower)) {
+        best = cand.name;
+        break;
+      }
+    }
+    return best;
+  };
+}
+
 /** How many standard deviations `k` of `n` lies above a base rate `p` (binomial normal approximation). */
 const zScore = (k: number, n: number, p: number) =>
   n && p > 0 && p < 1 ? (k - n * p) / Math.sqrt(n * p * (1 - p)) : 0;
 
-/** Reference ClickHouse SQL templates for each of the 13 v1 detectors (all strictly read-only). */
+/** Reference ClickHouse SQL templates for each of the 15 v1 detectors (all strictly read-only). */
 export const DETECTOR_SQL_TEMPLATES: Record<DetectorV1Id, string> = {
   ghost_payroll: `WITH pay AS (
     SELECT extract(memo, 'employee ([0-9]+)') AS emp, count() AS n, min(posting_date) AS first_d,
@@ -238,6 +299,29 @@ export const DETECTOR_SQL_TEMPLATES: Record<DetectorV1Id, string> = {
   FROM ledger GROUP BY tx_id
   HAVING prep = appr AND abs(dateDiff('day', dt, toDate({fiscal_year_end:String}))) <= 30
     AND arrayExists(a -> a ILIKE '%asset%', dr) AND NOT arrayExists(a -> a ILIKE '%cash%' OR a ILIKE '%payable%', cr)`,
+
+  shell_service_supplier: `WITH ap AS (
+    SELECT tx_id, min(posting_date) AS inv_d, any(extract(memo, '^(.*) inv ')) AS sup,
+      any(document_number) AS inv, round(sum(toFloat64(credit)), 2) AS amt, any(approver_id) AS appr
+    FROM ledger WHERE source = 'Accounts Payable' AND credit > 0 GROUP BY tx_id
+  ), cd AS (
+    SELECT any(extract(memo, 'AP pymt - (.*) inv ')) AS sup, any(extract(memo, ' inv (\\\\S+)$')) AS inv, min(posting_date) AS pay_d
+    FROM ledger WHERE source = 'Cash Disbursements' AND debit > 0 GROUP BY tx_id
+  )
+  SELECT ap.sup, count() AS n, quantileExact(0.5)(dateDiff('day', ap.inv_d, cd.pay_d)) AS med_lag, any(ap.tx_id) AS sample_tx
+  FROM ap JOIN suppliers AS s ON s.name = ap.sup JOIN cd ON cd.sup = ap.sup AND cd.inv = ap.inv
+  WHERE s.category = 'services' AND round(ap.amt * 100) % 1000 = 0
+  GROUP BY ap.sup HAVING n BETWEEN 2 AND 12 AND med_lag <= 12`,
+
+  roundtrip_sales_funding: `WITH cr AS (
+    SELECT tx_id, min(posting_date) AS dt, any(memo) AS memo, round(sumIf(toFloat64(debit), account ILIKE '%cash%'), 2) AS amt
+    FROM ledger WHERE source = 'Cash Receipts' GROUP BY tx_id HAVING amt > 0
+  ), outf AS (
+    SELECT tx_id, min(posting_date) AS dt, any(memo) AS memo, round(sumIf(toFloat64(credit), account ILIKE '%cash%'), 2) AS amt
+    FROM ledger WHERE source IN ('Cash Disbursements', 'General') GROUP BY tx_id HAVING amt > 0
+  )
+  SELECT cr.tx_id AS receipt_tx, outf.tx_id AS outflow_tx, outf.dt AS out_d, cr.dt AS rec_d, outf.amt AS out_amt, cr.amt AS rec_amt
+  FROM cr JOIN outf ON abs(outf.amt - cr.amt) <= cr.amt * 0.03 AND dateDiff('day', outf.dt, cr.dt) BETWEEN 0 AND 6`,
 };
 
 function peerRate(flagged: Set<string>, pop: string[], titles: Map<string, string>, pid: string): number {
@@ -258,9 +342,12 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
   const managerByPerson = new Map(free.staff.map((p) => [p.personId, p.managerId]));
   const hrPeople = free.staff.filter((p) => /hr/i.test(p.title) || /hr/i.test(p.department)).map((p) => p.personId);
   const supByName = new Map(free.suppliers.map((s) => [s.name, s]));
-  const sortedSupNames = free.suppliers.map((s) => s.name).sort((a, b) => b.length - a.length);
+  const matchSupName = buildEntityMatcher(free.suppliers.map((s) => s.name));
+  const matchCustName = buildEntityMatcher(free.customers.map((c) => c.name));
   const disclosedSups = new Set(free.disclosures.map((d) => d.supplier));
+  const disclosedSupIds = new Set(free.disclosures.map((d) => d.supplierId).filter(Boolean));
   const goodsLimit = opts.goodsThreeWayLimit ?? parseGoodsThreeWayLimit(free.policies, 25_000);
+  const policyPaymentTerms = parsePaymentTermsDays(free.policies, 30);
   const fyEnd = opts.fiscalYearEnd ?? free.fiscalYearEnd;
 
   // Format-free entity extractors: match against free directories so reworded memos work identically.
@@ -268,13 +355,9 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
     (memo.match(/\d{4,}/g) ?? []).find((t) => empToPerson.has(t)) ??
     memo.match(/(?:employee|emp\s*#|SR)\s*(\d+)/i)?.[1] ??
     null;
-  const extractSupName = (memo: string): string | null => {
-    const lower = memo.toLowerCase();
-    for (const name of sortedSupNames) {
-      if (lower.includes(name.toLowerCase())) return name;
-    }
-    return memo.match(/^(.+?)\s+inv\s+/i)?.[1]?.trim() ?? null;
-  };
+  const extractSupName = (memo: string): string | null =>
+    matchSupName(memo) ?? memo.match(/^(.+?)\s+inv\s+/i)?.[1]?.trim() ?? null;
+  const extractCustName = (memo: string): string | null => matchCustName(memo);
   const extractInvTokens = (memo: string): string[] => memo.match(/[A-Za-z0-9][\w/-]*\d[\w/-]*/g) ?? [];
 
   // Delegations map
@@ -415,20 +498,35 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
     prep: string | null;
     appr: string | null;
     payDate: string | null;
+    payTxId: string | null;
     lag: number | null;
   };
-  const cdDateByKey = new Map<string, string>();
+  const cdByKey = new Map<string, { date: string; txId: string }>();
+  const cdBySupAmt = new Map<string, Array<{ date: string; txId: string }>>();
   for (const e of allEntries) {
     if (e.source !== "Cash Disbursements") continue;
     const sup = extractSupName(e.memo);
     if (!sup) continue;
+    const cashCr = e.lines.filter((l) => /\bcash\b/i.test(l.account) && l.credit > 0).reduce((s, l) => s + l.credit, 0);
+    const amt = Math.round((cashCr || e.totalCredit) * 100) / 100;
+    if (amt > 0) {
+      const ak = `${sup}|${amt.toFixed(2)}`;
+      const list = cdBySupAmt.get(ak);
+      if (list) list.push({ date: e.date, txId: e.txId });
+      else cdBySupAmt.set(ak, [{ date: e.date, txId: e.txId }]);
+    }
     for (const tok of extractInvTokens(e.memo)) {
       const k = `${sup}|${tok}`;
-      const prev = cdDateByKey.get(k);
-      if (!prev || e.date < prev) cdDateByKey.set(k, e.date);
+      const prev = cdByKey.get(k);
+      if (!prev || e.date < prev.date) cdByKey.set(k, { date: e.date, txId: e.txId });
     }
   }
+  for (const list of cdBySupAmt.values()) list.sort((a, b) => a.date.localeCompare(b.date));
+
   const apRecs: ApRec[] = [];
+  const apBySupInv = new Map<string, ApRec>();
+  const apBySupAmt = new Map<string, ApRec[]>();
+  const usedCdFallback = new Set<string>();
   for (const e of allEntries) {
     if (e.source !== "Accounts Payable" || reversedEntries.has(e.txId)) continue;
     if (/\b(reversal|void|credit note|correction)\b/i.test(e.memo)) continue;
@@ -439,19 +537,43 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
     const sup = extractSupName(e.memo);
     const inv = e.docNo || e.memo.match(/\binv\s+(\S+)/i)?.[1] || "";
     if (!sup || !inv) continue;
-    const payDate = cdDateByKey.get(`${sup}|${inv}`) ?? null;
+    const amt = Math.round(apCr * 100) / 100;
+    let pay = cdByKey.get(`${sup}|${inv}`) ?? null;
+    if (!pay) {
+      const cands = cdBySupAmt.get(`${sup}|${amt.toFixed(2)}`);
+      if (cands) {
+        for (const c of cands) {
+          if (usedCdFallback.has(c.txId)) continue;
+          const g = daysBetween(e.date, c.date);
+          if (g >= 0 && g <= 90) {
+            pay = c;
+            usedCdFallback.add(c.txId);
+            break;
+          }
+        }
+      }
+    }
+    const payDate = pay?.date ?? null;
+    const payTxId = pay?.txId ?? null;
     const lag = payDate ? daysBetween(e.date, payDate) : null;
-    apRecs.push({
+    const rec: ApRec = {
       txId: e.txId,
       date: e.date,
       sup,
       inv,
-      amt: Math.round(apCr * 100) / 100,
+      amt,
       prep: e.preparerId,
       appr: e.approverId,
       payDate,
+      payTxId,
       lag,
-    });
+    };
+    apRecs.push(rec);
+    if (!apBySupInv.has(`${sup}|${inv}`)) apBySupInv.set(`${sup}|${inv}`, rec);
+    const ak = `${sup}|${amt.toFixed(2)}`;
+    const list = apBySupAmt.get(ak);
+    if (list) list.push(rec);
+    else apBySupAmt.set(ak, [rec]);
   }
 
   // ---- 2. duplicate_ap_altered ----
@@ -1062,6 +1184,388 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         unavailableReason: null,
         findings,
         sqlTemplate: DETECTOR_SQL_TEMPLATES.year_end_reclass,
+      });
+    }
+  }
+
+  // ---- 14. shell_service_supplier (P4) ----
+  if (isEnabled("shell_service_supplier", switches)) {
+    const svcAp = apRecs.filter((r) => supByName.get(r.sup)?.category === "services");
+    if (!svcAp.length) {
+      pushUnavailable("shell_service_supplier", "missing services-category supplier AP entries");
+    } else {
+      const limitByTitle = new Map<string, number>();
+      for (const a of free.authority) {
+        if (/unlimited/i.test(a.approvalLimit)) continue;
+        const num = Number(a.approvalLimit.replaceAll(",", ""));
+        if (Number.isFinite(num) && num > 0) limitByTitle.set(a.title, num);
+      }
+      const maxFiniteLimit = limitByTitle.size ? Math.max(...limitByTitle.values()) : goodsLimit;
+
+      const svcLags = svcAp.map((r) => r.lag).filter((x): x is number => x !== null && x >= 0);
+      const allLags = apRecs.map((r) => r.lag).filter((x): x is number => x !== null && x >= 0);
+      const peerMedLag = (svcLags.length >= 5 ? median(svcLags) : median(allLags)) || policyPaymentTerms;
+      // Notably faster than peer/standard payment terms (e.g. <=12d on 30d terms, <=6d on 15d terms, <=14d on 45-60d terms).
+      const fastThreshold = Math.min(14, peerMedLag * 0.4);
+      const isRoundDollar = (amt: number) =>
+        amt >= 250 && Math.abs(amt - Math.round(amt)) < 0.005 && Math.round(amt) % 10 === 0;
+
+      const bySvcSup = new Map<string, ApRec[]>();
+      for (const r of svcAp) {
+        const list = bySvcSup.get(r.sup);
+        if (list) list.push(r);
+        else bySvcSup.set(r.sup, [r]);
+      }
+
+      const matchedSups: Array<{ sup: string; rows: ApRec[]; fastRows: ApRec[]; medLag: number }> = [];
+      for (const [sup, rows] of bySvcSup) {
+        const supObj = supByName.get(sup);
+        if (disclosedSups.has(sup) || (supObj && disclosedSupIds.has(supObj.supplierId))) continue;
+        if (rows.length < 2 || rows.length > 12) continue;
+        const roundRows = rows.filter((r) => isRoundDollar(r.amt));
+        if (roundRows.length < 2 || roundRows.length / rows.length < 0.75) continue;
+        const belowLimitRows = rows.filter((r) => {
+          const apprTitle = r.appr ? titles.get(r.appr) : undefined;
+          const cap = (apprTitle ? limitByTitle.get(apprTitle) : undefined) ?? maxFiniteLimit;
+          return r.amt <= cap;
+        });
+        if (belowLimitRows.length < 2 || belowLimitRows.length / rows.length < 0.75) continue;
+        const paidRows = rows.filter((r) => r.lag !== null && r.lag >= 0);
+        if (paidRows.length < 2) continue;
+        const supMedLag = median(paidRows.map((r) => r.lag!));
+        const fastRows = paidRows.filter((r) => r.lag! <= fastThreshold);
+        if (supMedLag <= fastThreshold && fastRows.length >= 2 && fastRows.length / paidRows.length >= 0.6) {
+          matchedSups.push({ sup, rows, fastRows, medLag: supMedLag });
+        }
+      }
+
+      const base = matchedSups.length / Math.max(bySvcSup.size, 1);
+      const findings: DetectorFinding[] = matchedSups.map(({ sup, rows, fastRows, medLag }) => {
+        const sorted = [...fastRows].sort((a, b) => a.lag! - b.lag! || b.amt - a.amt);
+        const sample = sorted[0]!;
+        const cands = [sample.txId, ...(sample.payTxId ? [sample.payTxId] : []), ...sorted.slice(1).map((r) => r.txId)];
+        const uniq = [...new Set(cands)];
+        const actor = sample.appr ?? sample.prep ?? free.staff[0]?.personId ?? "p-00001";
+        return {
+          detectorId: "shell_service_supplier",
+          patternId: "P4",
+          personId: actor,
+          txId: uniq[0]!,
+          additionalTxIds: uniq.slice(1, 3),
+          reason: `${rows.length} sparse round-dollar service AP invoices for ${sup} kept within approval limit and paid fast (median ${medLag.toFixed(0)} d vs peer ${peerMedLag.toFixed(0)} d)`,
+          settlingDocument:
+            "vendor_master + registry_extract + payee_setup + account_holder + personnel_file + disclosures",
+          zipPaths: ["company/supplier-list.csv", "disclosures/all.csv", "policy/POL-PAY.html"],
+          weight: round3(clamp(0.68 + 0.06 * rows.length)),
+          baseRate: round3(base),
+        };
+      });
+      results.push({
+        detectorId: "shell_service_supplier",
+        available: true,
+        unavailableReason: null,
+        findings,
+        sqlTemplate: DETECTOR_SQL_TEMPLATES.shell_service_supplier,
+      });
+    }
+  }
+
+  // ---- 15. roundtrip_sales_funding (P12) ----
+  if (isEnabled("roundtrip_sales_funding", switches)) {
+    const dayNumOf = (iso: string): number => {
+      const ts = Date.parse(`${iso}T00:00:00Z`);
+      return Number.isFinite(ts) ? Math.floor(ts / 86_400_000) : NaN;
+    };
+    type ReceiptRec = {
+      txId: string;
+      date: string;
+      dayNum: number;
+      cust: string;
+      amt: number;
+      memo: string;
+      prep: string | null;
+      appr: string | null;
+    };
+    type OutflowRec = {
+      txId: string;
+      date: string;
+      dayNum: number;
+      conduit: string;
+      isSupplier: boolean;
+      apTxId: string | null;
+      amt: number;
+      prep: string | null;
+      appr: string | null;
+    };
+    type SaleRec = {
+      txId: string;
+      date: string;
+      dayNum: number;
+      docNo: string;
+      amt: number;
+      prep: string | null;
+      srEmp: string | null;
+    };
+
+    const receipts: ReceiptRec[] = [];
+    const outflows: OutflowRec[] = [];
+    const salesByCust = new Map<string, SaleRec[]>();
+    const custReceiptCount = new Map<string, number>();
+    const conduitOutflowCount = new Map<string, number>();
+
+    for (const e of allEntries) {
+      if (reversedEntries.has(e.txId)) continue;
+      if (/\b(reversal|void|nsf|bounced|correction)\b/i.test(e.memo)) continue;
+      const dayNum = dayNumOf(e.date);
+      if (!Number.isFinite(dayNum)) continue;
+
+      const cashDr = e.lines.filter((l) => /\bcash\b/i.test(l.account) && l.debit > 0).reduce((s, l) => s + l.debit, 0);
+      const cashCr = e.lines
+        .filter((l) => /\bcash\b/i.test(l.account) && l.credit > 0)
+        .reduce((s, l) => s + l.credit, 0);
+      const hasArCr = e.lines.some(
+        (l) => /\b(ar\s*\d+|accounts?\s+receivable|receivable)\b/i.test(l.account) && l.credit > 0,
+      );
+      const hasRevCr = e.lines.some((l) => /revenue|product sales/i.test(l.account) && l.credit > 0);
+
+      if (cashDr > 0 && (/receipt/i.test(e.source) || hasArCr)) {
+        const cust = extractCustName(e.memo);
+        if (cust) {
+          const amt = Math.round(cashDr * 100) / 100;
+          receipts.push({
+            txId: e.txId,
+            date: e.date,
+            dayNum,
+            cust,
+            amt,
+            memo: e.memo,
+            prep: e.preparerId,
+            appr: e.approverId,
+          });
+          custReceiptCount.set(cust, (custReceiptCount.get(cust) ?? 0) + 1);
+        }
+      } else if (cashCr > 0 && !/payroll|expense|bank|sales|receipt/i.test(e.source)) {
+        const sup = matchSupName(e.memo);
+        let conduit: string | null = sup;
+        let isSupplier = Boolean(sup);
+        let apTxId: string | null = null;
+        const amt = Math.round(cashCr * 100) / 100;
+        if (sup) {
+          if (/disburse/i.test(e.source)) {
+            for (const tok of extractInvTokens(e.memo)) {
+              const hit = apBySupInv.get(`${sup}|${tok}`);
+              if (hit) {
+                apTxId = hit.txId;
+                break;
+              }
+            }
+            if (!apTxId) {
+              const apCands = apBySupAmt.get(`${sup}|${amt.toFixed(2)}`);
+              if (apCands) {
+                for (const ap of apCands) {
+                  const g = daysBetween(ap.date, e.date);
+                  if (g >= 0 && g <= 90) {
+                    apTxId = ap.txId;
+                    break;
+                  }
+                }
+              }
+            }
+          }
+        } else if (e.source === "General" || /wire|treasury/i.test(e.source)) {
+          if (/\b(revenue|tax|treasury|customs|irs|loan interest)\b/i.test(e.memo)) continue;
+          const payee = e.memo
+            .replace(/^(?:Wire payment|Transfer|Payment|Manual wire|ACH|Disbursement)\s*[-:]\s*/i, "")
+            .split(/\s+(?:retainer|fee|settlement|rent|dues|inv\b|invoice|per\b|ref\b|#\d|\d{4}-\d{2})/i)[0]!
+            .trim();
+          if (payee && !disclosedSups.has(payee)) {
+            conduit = payee;
+            isSupplier = false;
+          }
+        }
+        if (conduit && amt > 0) {
+          outflows.push({
+            txId: e.txId,
+            date: e.date,
+            dayNum,
+            conduit,
+            isSupplier,
+            apTxId,
+            amt,
+            prep: e.preparerId,
+            appr: e.approverId,
+          });
+          conduitOutflowCount.set(conduit, (conduitOutflowCount.get(conduit) ?? 0) + 1);
+        }
+      } else if ((/^sales/i.test(e.source) || hasRevCr) && !/\bcredit note\b/i.test(e.memo)) {
+        const cust = extractCustName(e.memo);
+        if (cust) {
+          const revAmt = e.lines
+            .filter((l) => /revenue|product sales/i.test(l.account) && l.credit > 0)
+            .reduce((s, l) => s + l.credit, 0);
+          const amt = Math.round((revAmt || e.totalDebit) * 100) / 100;
+          if (amt > 0) {
+            const list = salesByCust.get(cust);
+            const rec: SaleRec = {
+              txId: e.txId,
+              date: e.date,
+              dayNum,
+              docNo: e.docNo,
+              amt,
+              prep: e.preparerId,
+              srEmp: extractEmpNo(e.memo),
+            };
+            if (list) list.push(rec);
+            else salesByCust.set(cust, [rec]);
+          }
+        }
+      }
+    }
+
+    if (!receipts.length || !outflows.length) {
+      pushUnavailable("roundtrip_sales_funding", "missing customer cash receipts or company cash outflows");
+    } else {
+      // O(N) date x log-amount bucketed join: probes 7 days x 3 log-amount buckets per receipt.
+      const LOG_STEP = Math.log(1.03);
+      const MAX_GAP_DAYS = 6;
+      const MAX_REL_DIFF = 0.03;
+      const MIN_ROUNDTRIP_AMT = 100;
+      const amtBucket = (a: number) => Math.floor(Math.log(a) / LOG_STEP);
+
+      const outflowBuckets = new Map<string, OutflowRec[]>();
+      for (const o of outflows) {
+        if (o.amt < MIN_ROUNDTRIP_AMT) continue;
+        const bk = `${o.dayNum}|${amtBucket(o.amt)}`;
+        const list = outflowBuckets.get(bk);
+        if (list) list.push(o);
+        else outflowBuckets.set(bk, [o]);
+      }
+
+      type CycleMatch = { r: ReceiptRec; o: OutflowRec; gap: number; diff: number; rel: number };
+      const pairCands = new Map<string, CycleMatch[]>();
+      for (const r of receipts) {
+        if (r.amt < MIN_ROUNDTRIP_AMT) continue;
+        const bR = amtBucket(r.amt);
+        for (let d = r.dayNum - MAX_GAP_DAYS; d <= r.dayNum; d++) {
+          for (let b = bR - 1; b <= bR + 1; b++) {
+            const bucket = outflowBuckets.get(`${d}|${b}`);
+            if (!bucket) continue;
+            for (const o of bucket) {
+              const diff = Math.abs(o.amt - r.amt);
+              const rel = diff / Math.max(o.amt, r.amt);
+              if (rel > MAX_REL_DIFF) continue;
+              const pk = `${r.cust}|${o.conduit}`;
+              const list = pairCands.get(pk);
+              const hit: CycleMatch = { r, o, gap: r.dayNum - o.dayNum, diff, rel };
+              if (list) list.push(hit);
+              else pairCands.set(pk, [hit]);
+            }
+          }
+        }
+      }
+
+      const findMatchingSale = (r: ReceiptRec): SaleRec | null => {
+        const sales = salesByCust.get(r.cust);
+        if (!sales?.length) return null;
+        const tokens = new Set(extractInvTokens(r.memo));
+        let best: SaleRec | null = null;
+        let bestScore = Infinity;
+        for (const s of sales) {
+          if (s.docNo && tokens.has(s.docNo)) return s;
+          const lag = r.dayNum - s.dayNum;
+          if (lag < -2 || lag > 90) continue;
+          const rel = Math.abs(s.amt - r.amt) / Math.max(s.amt, r.amt);
+          if (rel > MAX_REL_DIFF) continue;
+          const score = rel * 1000 + Math.abs(lag);
+          if (score < bestScore) {
+            bestScore = score;
+            best = s;
+          }
+        }
+        return best;
+      };
+
+      const flaggedPairs: Array<{ cust: string; conduit: string; matches: CycleMatch[]; sale: SaleRec | null }> = [];
+      for (const [pk, cands] of pairCands) {
+        const sorted = [...cands].sort((a, b) => a.rel - b.rel || a.gap - b.gap || b.r.amt - a.r.amt);
+        const usedR = new Set<string>();
+        const usedO = new Set<string>();
+        const matched: CycleMatch[] = [];
+        for (const m of sorted) {
+          if (usedR.has(m.r.txId) || usedO.has(m.o.txId)) continue;
+          usedR.add(m.r.txId);
+          usedO.add(m.o.txId);
+          matched.push(m);
+        }
+        if (matched.length < 2) continue;
+        const [cust, conduit] = pk.split("|") as [string, string];
+        if (!(salesByCust.get(cust)?.length ?? 0)) continue;
+
+        const nC = custReceiptCount.get(cust) ?? matched.length;
+        const nV = conduitOutflowCount.get(conduit) ?? matched.length;
+        const shareC = matched.length / nC;
+        const shareV = matched.length / nV;
+        const minShare = Math.min(shareC, shareV);
+        const maxShare = Math.max(shareC, shareV);
+        const exactMatches = matched.filter((m) => m.diff <= 0.01);
+        const nonRoundExact = exactMatches.filter((m) => Math.abs(m.r.amt - Math.round(m.r.amt)) >= 0.005).length;
+
+        const passesExact =
+          exactMatches.length >= 2 &&
+          minShare >= 0.02 &&
+          (maxShare >= 0.25 || nonRoundExact >= 2 || (exactMatches.length >= 3 && minShare >= 0.05));
+        const passesNear =
+          matched.length >= 2 &&
+          (minShare >= 0.25 ||
+            (maxShare >= 0.6 && minShare >= 0.1) ||
+            (matched.length >= 3 && maxShare >= 0.5 && minShare >= 0.15));
+        if (!passesExact && !passesNear) continue;
+
+        const bestCycle = matched[0]!;
+        const sale = findMatchingSale(bestCycle.r);
+        flaggedPairs.push({ cust, conduit, matches: matched, sale });
+      }
+
+      const base = flaggedPairs.length / Math.max(custReceiptCount.size, 1);
+      const findings: DetectorFinding[] = flaggedPairs.map(({ cust, conduit, matches, sale }) => {
+        const best = matches[0]!;
+        const cands = [
+          ...(best.o.apTxId ? [best.o.apTxId] : []),
+          ...(sale ? [sale.txId] : []),
+          best.o.txId,
+          best.r.txId,
+        ];
+        const uniq = [...new Set(cands)];
+        const saleActor = sale?.prep ?? (sale?.srEmp ? empToPerson.get(sale.srEmp) : null) ?? null;
+        const actor =
+          (!best.o.isSupplier ? best.o.prep : null) ??
+          best.o.appr ??
+          saleActor ??
+          best.o.prep ??
+          best.r.prep ??
+          free.staff[0]?.personId ??
+          "p-00001";
+        const maxGap = Math.max(...matches.map((m) => m.gap));
+        return {
+          detectorId: "roundtrip_sales_funding",
+          patternId: "P12",
+          personId: actor,
+          txId: uniq[0]!,
+          additionalTxIds: uniq.slice(1, 4),
+          reason: `${matches.length} recurring round-trip cash cycles: outflows to ${conduit} followed within 0-${maxGap} d by matching receipts from customer ${cust} (e.g. USD ${best.o.amt.toFixed(2)} -> USD ${best.r.amt.toFixed(2)})`,
+          settlingDocument:
+            "vendor_master + registry_extract + payee_setup + account_holder + correspondence + change_history",
+          zipPaths: ["company/supplier-list.csv", "company/customer-list.csv", "policy/POL-REV.html"],
+          weight: round3(clamp(0.72 + 0.08 * matches.length)),
+          baseRate: round3(base),
+        };
+      });
+      results.push({
+        detectorId: "roundtrip_sales_funding",
+        available: true,
+        unavailableReason: null,
+        findings,
+        sqlTemplate: DETECTOR_SQL_TEMPLATES.roundtrip_sales_funding,
       });
     }
   }

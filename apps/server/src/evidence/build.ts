@@ -254,13 +254,16 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
 
   // Shared bank account: the same ACCT linked to two distinct, resolved parties (two suppliers, supplier + employee).
   const accounts = drafts.filter((d) => d.fact.target?.kind === "bank_account");
+  const acctId = (d: Draft) => d.fact.target?.id ?? d.fact.value;
   const isUnresolvedPlaceholder = (id: string) => /^supplier:(?:name\s+as\s+keyed|none\b|n\/a\b)/i.test(id);
+  const sharedAcctLinks: Array<{ pid: string; subject: string; doc: DocFacts; acct: string }> = [];
   for (const dr of accounts) {
     const holder = dr.subject ?? dr.item.person_id;
-    if (!holder || isUnresolvedPlaceholder(holder)) continue;
+    const acct = acctId(dr);
+    if (!holder || !acct || isUnresolvedPlaceholder(holder)) continue;
     const holderNorm = dr.item.person_id ? normName(personName.get(dr.item.person_id) ?? "") : "";
     const other = accounts.find((o) => {
-      if (o.fact.value !== dr.fact.value) return false;
+      if (acctId(o) !== acct) return false;
       const otherHolder = o.subject ?? o.item.person_id;
       if (!otherHolder || otherHolder === holder || isUnresolvedPlaceholder(otherHolder)) return false;
       if (
@@ -270,15 +273,21 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
       ) {
         return false;
       }
+      const otherNorm = o.item.person_id ? normName(personName.get(o.item.person_id) ?? "") : "";
+      if (otherNorm && holder.startsWith("supplier:") && normName(holder.slice("supplier:".length)) === otherNorm) {
+        return false;
+      }
+      // Respect declared outside interests between an employee and a supplier.
+      if (!dr.subject && dr.item.person_id && o.subject && declared(dr.item.person_id, o.subject)) return false;
+      if (dr.subject && !o.subject && o.item.person_id && declared(o.item.person_id, dr.subject)) return false;
       return true;
     });
-    if (other)
-      set(
-        dr,
-        "supports",
-        docLabel(other.doc),
-        `${dr.fact.value} also used by ${other.subject ?? other.item.person_id}`,
-      );
+    if (other) {
+      set(dr, "supports", docLabel(other.doc), `${acct} also used by ${other.subject ?? other.item.person_id}`);
+      if (!dr.subject && dr.item.person_id && other.subject) {
+        sharedAcctLinks.push({ pid: dr.item.person_id, subject: other.subject, doc: dr.doc, acct });
+      }
+    }
   }
 
   // Terms vs. ledger payment timing (e.g. 30-day terms paid in 5 days).
@@ -300,6 +309,7 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
   const invSw = ctx.invariants ?? {};
 
   // ---- Invariant 1: Address consistency (payee/bank setup vs. employee home & corporate registry) ----
+  const sharedAddrLinks: Array<{ pid: string; subject: string; doc: DocFacts }> = [];
   if (invSw.addressConflicts !== false) {
     const personHomeAddrs = drafts.filter(
       (d) =>
@@ -328,9 +338,11 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
       const empMatch = personHomeAddrs.find((p) => normAddr(p.fact.value) === keyed);
       if (empMatch && empMatch.item.person_id) {
         const pid = empMatch.item.person_id;
+        if (declared(pid, dr.subject)) continue;
         const empLabel = `${pid} ${personName.get(pid) ?? pid}`;
         dr.item.person_id = pid;
         set(dr, "supports", docLabel(empMatch.doc), `matches home address of employee ${empLabel}`);
+        if (dr.subject) sharedAddrLinks.push({ pid, subject: dr.subject, doc: dr.doc });
         continue;
       }
       const regMatch = regAddrs.find((r) => r.subject === dr.subject);
@@ -345,6 +357,60 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
           );
         }
       }
+    }
+    // Registered/supplier address matching an employee's undeclared home address (e.g. shell service supplier).
+    for (const dr of regAddrs) {
+      const addr = normAddr(dr.fact.value);
+      if (!addr || !dr.subject) continue;
+      const empMatch = personHomeAddrs.find((p) => normAddr(p.fact.value) === addr);
+      if (empMatch && empMatch.item.person_id && !declared(empMatch.item.person_id, dr.subject)) {
+        const pid = empMatch.item.person_id;
+        const empLabel = `${pid} ${personName.get(pid) ?? pid}`;
+        dr.item.person_id = pid;
+        set(dr, "supports", docLabel(empMatch.doc), `matches home address of employee ${empLabel}`);
+        sharedAddrLinks.push({ pid, subject: dr.subject, doc: dr.doc });
+      }
+    }
+  }
+
+  // Secondary cross-links: self-onboarding, missing disclosure, or self-entered payee setup on hidden employee↔counterparty links.
+  for (const dr of byField(".onboarded_by").filter((d) => d.party?.person_id && d.item.stance === "neutral")) {
+    const pid = dr.party!.person_id!;
+    const subj = dr.fact.target?.id ?? dr.subject;
+    if (!subj || declared(pid, subj)) continue;
+    const own = owners.find((o) => o.party?.person_id === pid && o.subject === subj && o.item.stance === "supports");
+    const bankLink = sharedAcctLinks.find((l) => l.pid === pid && l.subject === subj);
+    const addrLink = sharedAddrLinks.find((l) => l.pid === pid && l.subject === subj);
+    if (own) set(dr, "supports", `${docLabel(own.doc)} member`, who(own.party!));
+    else if (bankLink) set(dr, "supports", docLabel(bankLink.doc), `onboarded counterparty sharing ${bankLink.acct}`);
+    else if (addrLink) set(dr, "supports", docLabel(addrLink.doc), `onboarded counterparty at employee home address`);
+  }
+  for (const dr of byField(".none").filter((d) => d.party?.person_id && d.item.stance === "neutral")) {
+    const pid = dr.party!.person_id!;
+    const bankLink = sharedAcctLinks.find((l) => l.pid === pid);
+    const addrLink = sharedAddrLinks.find((l) => l.pid === pid);
+    if (bankLink)
+      set(
+        dr,
+        "supports",
+        docLabel(bankLink.doc),
+        `no interest declared despite sharing ${bankLink.acct} with ${nodes.get(bankLink.subject)?.label ?? bankLink.subject}`,
+      );
+    else if (addrLink)
+      set(
+        dr,
+        "supports",
+        docLabel(addrLink.doc),
+        `no interest declared despite home address match with ${nodes.get(addrLink.subject)?.label ?? addrLink.subject}`,
+      );
+  }
+  for (const dr of byField("payee_setup.entered_by").filter((d) => d.party?.person_id && d.item.stance === "neutral")) {
+    const pid = dr.party!.person_id!;
+    const selfConflict = drafts.find(
+      (o) => o !== dr && o.doc === dr.doc && o.item.stance === "supports" && o.item.person_id === pid,
+    );
+    if (selfConflict) {
+      set(dr, "supports", docLabel(dr.doc), `entered payee setup tied to own account or address (${who(dr.party!)})`);
     }
   }
 
