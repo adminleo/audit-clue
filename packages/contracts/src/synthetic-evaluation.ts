@@ -63,7 +63,7 @@ export type SyntheticEvaluation = z.infer<typeof SyntheticEvaluation>;
 
 /**
  * The Final run played through offline on the adversarial scenarios (`bun run eval:rehearsal`): one request per
- * culprit for the first round, the same again as reserve, in the pipeline's default order and in the Final order
+ * culprit for the first round, the same again as reserve, in the pipeline's default order (one detector family after another) and in the Final order
  * (top 2 leads per scheme first).
  */
 export const RehearsalRow = z.object({
