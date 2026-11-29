@@ -2474,6 +2474,8 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
             (maxShare >= 0.6 && minShare >= 0.1) ||
             (matched.length >= 3 && maxShare >= 0.5 && minShare >= 0.15));
         if (!passesExact && !passesNear) continue;
+        // Two matching amounts in a large ledger happen by chance: a round trip needs a third cycle.
+        if (matched.length < 3) continue;
 
         const bestCycle = matched[0]!;
         const sale = findMatchingSale(bestCycle.r);
@@ -2925,6 +2927,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       const byEmp = new Map<string, ClaimRec[]>();
       for (const c of claims) pushMap(byEmp, c.emp, c);
       const flagged: Array<{ pid: string; incidents: SplitPair[] }> = [];
+      const candidates: Array<{ pid: string; incidents: SplitPair[]; claims: number }> = [];
       for (const [emp, list] of byEmp) {
         const pid = empToPerson.get(emp);
         if (!pid || list.length < 4) continue;
@@ -2950,10 +2953,24 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
           lastIncidentDate = b.e.date;
           i += 1;
         }
-        const compCount = incidents.filter((p) => p.wholeSum).length;
-        if (incidents.length >= 3 || compCount >= 2) {
-          flagged.push({ pid, incidents });
-        }
+        candidates.push({ pid, incidents, claims: list.length });
+      }
+      // Frequent travellers collect a few such pairs by chance: a person stands out only when their rate of split
+      // pairs per claim is unusual against people with the same title (binomial z), or two pairs add up to whole
+      // amounts. Titles with fewer than 5 claimants are compared with everyone.
+      const rateOf = (cs: typeof candidates) =>
+        cs.reduce((s, c) => s + c.incidents.length, 0) /
+        Math.max(
+          cs.reduce((s, c) => s + c.claims, 0),
+          1,
+        );
+      const overall = rateOf(candidates);
+      for (const c of candidates) {
+        const peers = candidates.filter((x) => titles.get(x.pid) === titles.get(c.pid));
+        const rate = peers.length >= 5 ? rateOf(peers) : overall;
+        const compCount = c.incidents.filter((p) => p.wholeSum).length;
+        if ((c.incidents.length >= 3 && zScore(c.incidents.length, c.claims, rate) >= 3) || compCount >= 2)
+          flagged.push({ pid: c.pid, incidents: c.incidents });
       }
 
       const base = flagged.length / Math.max(byEmp.size, 1);
