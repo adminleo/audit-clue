@@ -1,6 +1,6 @@
 # wb/ — the auditor workbench (web)
 
-Read this before changing anything under `apps/web/src/wb`. Screen-by-screen detail and the API each screen reads: [PAGES.md](../../../../PAGES.md). Server side: `apps/server/src/workbench` (`/api/wb/*`).
+Read this before changing anything under `apps/web/src/wb`. How each screen looks and behaves, and the API it reads, is in its code here. Server side: `apps/server/src/workbench` (`/api/wb/*`).
 
 ## Navigation in one picture
 
@@ -70,7 +70,7 @@ Use **Re-scan & update** in **Admin → Evaluation** to rerun the local investig
 
 ## Motion and phones
 
-- **Motion** (`../motion.tsx`, the Motion library; rules in PAGES.md, "Visual and interaction rules"): screen changes are instant; the clicked Previous/Next slides the case page sideways (`.wb-page-next` / `.wb-page-prev`, direction in the navigation state; the arrow keys change cases instantly). Tab indicators slide (`TabIndicator`), content that opens below something grows its height (`Reveal`), list rows glide when the list changes (`layout`) and fold away when removed (`rowExit`), and overlays leave the way they came. A thin bar under the header runs while any `/api/wb/*` read is in flight (`useLoading()` in `data.tsx`), shown after 150 ms so quick loads never flash it. Reduced motion (system setting) removes movement and keeps fades.
+- **Motion** (`../motion.tsx`, the Motion library): screen changes are instant; the clicked Previous/Next slides the case page sideways (`.wb-page-next` / `.wb-page-prev`, direction in the navigation state; the arrow keys change cases instantly). Tab indicators slide (`TabIndicator`), content that opens below something grows its height (`Reveal`), list rows glide when the list changes (`layout`) and fold away when removed (`rowExit`), and overlays leave the way they came. A thin bar under the header runs while any `/api/wb/*` read is in flight (`useLoading()` in `data.tsx`), shown after 150 ms so quick loads never flash it. Reduced motion (system setting) removes movement and keeps fades.
 - **Phones and tablets** (< 1024 px, `useWide()` in `ui.tsx`): evidence opens as a bottom sheet instead of a docked column and does not open by itself; the header pill shows the logo, the dataset badge and the profile menu; case rows and the case file stack into one column. Workflow screens in the menu get the padding pass only (wide tables scroll sideways).
 
 ## Run it locally next to another checkout
