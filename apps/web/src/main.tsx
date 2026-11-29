@@ -4,6 +4,7 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router";
 import { MotionConfig } from "motion/react";
 import { Evaluation } from "./admin/Evaluation.tsx";
 import { UsersAdmin } from "./admin/UsersAdmin.tsx";
+import { Datasets } from "./datasets/DatasetsScreen.tsx";
 import { Layout } from "./Layout.tsx";
 import { DocumentViewer } from "./pages/DocumentViewer.tsx";
 import { Entry } from "./pages/Entry.tsx";
@@ -122,11 +123,13 @@ createRoot(document.getElementById("root")!).render(
             }
           />
           <Route path="account" element={<Account />} />
+          <Route path="datasets" element={<Datasets />} />
           <Route path="settings" element={<DesktopSettings />} />
           <Route path="users" element={<Navigate to="/app/account" replace />} />
         </Route>
         <Route path="admin" element={<Layout />}>
           <Route index element={<Evaluation />} />
+          <Route path="datasets" element={<Navigate to="/app/datasets" replace />} />
           <Route path="users" element={<UsersAdmin />} />
           <Route path="*" element={<Navigate to="/admin" replace />} />
         </Route>

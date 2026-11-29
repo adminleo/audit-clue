@@ -7,7 +7,7 @@ import { PAGE, PAGE_MAX } from "./page.ts";
 
 /** Admin pages (Evaluation, Users) under the same floating pill as the workbench, at the top right. */
 function Shell() {
-  const { user } = useSession();
+  const { viewRole } = useSession();
   return (
     <div className="min-h-full">
       <header className="pointer-events-none sticky top-0 z-30 pt-3">
@@ -16,8 +16,9 @@ function Shell() {
         </div>
       </header>
       <main className={PAGE}>
-        {/* Evaluation names the culprits, which would bias anyone working the cases: admins only. */}
-        {user.role === "admin" ? <Outlet /> : <Navigate to="/app/cases" replace />}
+        {/* Evaluation names the culprits, which would bias anyone working the cases: admins only (and not while an
+            admin views the app as an analyst). */}
+        {viewRole === "admin" ? <Outlet /> : <Navigate to="/app/cases" replace />}
       </main>
     </div>
   );

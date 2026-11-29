@@ -14,7 +14,7 @@ Demo path (target < 60 s): **Cases → a case (breadcrumbs) → its evidence bes
 | `/app/cases/{case_id}`                                                    | One case: breadcrumbs, previous/next, case file + evidence | overview row, Red flags names                         |
 | `/app/tests`                                                              | Red flags                                                  | "found by" links on cases, overview                   |
 | `/app/intake`, `/app/rules`, `/app/requests`, `/app/report`, `/app/graph` | Workflow screens                                           | user menu, links inside screens                       |
-| `/app/account`, `/admin`                                                  | Account and passkeys, Evaluation (admins)                  | user menu                                             |
+| `/app/account`, `/app/datasets`, `/admin`                                 | Account and team, Datasets (everyone), Evaluation (admins) | user menu, pill tabs                                  |
 
 ## Landing — `/`
 
@@ -24,7 +24,7 @@ Demo path (target < 60 s): **Cases → a case (breadcrumbs) → its evidence bes
 
 ## Shell (every `/app` screen)
 
-- **Nav:** one floating pill, centred at the top, like fentlig.se's: the logo (to Analyst; its title is the engagement, "Anron Manufacturing · FY2025"), the dataset badge (PRACTICE grey, **FINAL red**, always visible, phones included; hover says when it is a dry run), and last the profile button (your picture, or initials). Its menu: your name and email, **Account**, **Admin portal** (admins only), **Log out**; Esc closes it. ⌘K opens Jump anywhere. No stepper, no header search.
+- **Nav:** one floating pill at the top right: the logo (to Analyst; its title is the engagement, "Anron Manufacturing · FY2025"), the tabs (**Analyst · Datasets** for everyone; **Evaluation · Users** added for admins), a badge only for the **FINAL (red)** dataset or a SYNTHETIC company (Practice carries none; hover says when it is a dry run), an **Analyst view** chip while an admin views the app as an analyst (click to switch back), and last the profile button (your picture, or initials). Its menu: your name and email, **Account**, for admins **View as Admin | Analyst** (what is shown only; the server still checks the real role), **Log out**; Esc closes it. ⌘K opens Jump anywhere. No stepper, no header search.
 - **Evidence drawer:** every source chip and every clickable number opens it, **one thing first**: the original itself on paper (PDF page via MuPDF, the company's HTML document made inert and scaled to fit, a CSV as a ruled sheet), the quotes the evidence relies on swept with a highlighter; for a ledger entry, **the paper behind this entry**: every document already received for it as tabs, a document (not a data sheet) open first. Without an original: the chart where the shape is the story and the key rows (highlighted ones, "Show all N rows"). Entry numbers in a table open that entry. Opening from a chip is drawn like a pen: a loop around the chip, a line to the panel, then a loop around the exact content the claim rests on, never the title: the marked quote, else the highlighted row (circled at its entry number), else the place in the original that names the entry or the person (marked with the highlighter). The three marks then stay tied to what they mark: they move when the case page or the panel scrolls (the connector follows both ends) and hide while their end is scrolled out of view, until the source is closed or another opens; the line keeps its highlight (none of it drawn with reduced motion). Only received or records-zip files are read; nothing requests a document. Slides in from the right (≈200 ms), a third of the width; Esc closes it.
 - **Leaving a page closes its evidence**, so it never floats over the next screen. On Cases the evidence is docked as a column beside the content, never over it.
 - **Reads:** `GET /api/wb/progress`, `GET /api/config`, `GET /api/wb/source?id=`.
@@ -111,10 +111,21 @@ Admins manage other people in the Admin portal's **Users** tab. `/app/users` red
 
 The stored evidence graph (shared accounts, clusters, paths); edge sources open the evidence drawer.
 
+## Datasets — `/app/datasets`, everyone signed in
+
+- **Purpose:** bring a company's raw files in and, in a team, share the result with it. Reading runs entirely in the browser (`apps/web/src/datasets/README.md`); the dropped files are never uploaded.
+- **Layout:** left, a drop card ("Drop the ledger and the records here"; files can land anywhere on the page) and, under it, the dropped files, each with what it is, a progress bar and where reading stands; an archive opens to its entries, each ticking off as it is read. Right: the processing widget, its stages (Unpack, Ledger, Tables, Documents, OCR) on a rail that fills as each finishes, the clock, the OCR models' first download, and what reading found (columns, lines and entries, debits against credits, dates, files not read). Documents become Markdown with docling.rs in WebAssembly; scans and text-less pages go through docling's on-device OCR.
+- **Save:** **Confirm dataset** opens once every file is read; then a name (suggested from the ledger's company and years) and, in a team, **Share with ‹team›** (the processed result goes to the server and into ClickHouse, with a sending bar; listed for the whole team only once fully stored), else **Save on this device** (IndexedDB). **Shared with ‹team›** lists the team's datasets with who added them; the uploader or the team's creator can remove one. **Saved on this device** lists local ones with size and Remove. No Audit Clue service call, no units.
+- **Reads/writes:** `GET/POST /api/team/datasets`, `DELETE /api/team/datasets/:id` (apps/server/src/teams).
+
+## Account → Team
+
+- One team per person. Not in one: **Create a team** (a name; it gets a 6-letter code) and **Join with a code**. In one: the team's name, its code with Copy, the members, and **Leave team** (the last member leaving deletes the team and its shared datasets, after a confirmation that says so).
+
 ## (g) Admin portal — `/admin` (Evaluation) and `/admin/users` (Users), admins only
 
-- **Purpose:** how well the app finds the culprits, judged by the challenge server, not by us. Admins only: it names the culprits, which would bias anyone working the cases.
-- **Shell:** a header with the logo (back to the workbench), pill tabs **Evaluation · Users**, the dataset badge, Workbench, the user and Log out. No sidebar. Other `/admin/*` paths redirect to `/admin`.
+- **Purpose:** how well the app finds the culprits, judged by the challenge server, not by us. Admins only: it names the culprits, which would bias anyone working the cases. An admin viewing the app as an analyst is sent back to Analyst.
+- **Shell:** the same floating pill as the workbench. Other `/admin/*` paths redirect to `/admin`; `/admin/datasets` goes to `/app/datasets`.
 - **Users tab:** pending signups (approve with a role, or reject), everyone else (enable or disable), create a user, and the whole sign-in log (`GET /api/admin/users`, `GET /api/admin/events`).
 - **Reads:** `GET /api/admin/evaluation` returns the investigation evaluation and summaries of synthetic companies scored by this server. **Refresh** requests `?fresh=1`. **Re-scan & update** requests `?fresh=1&rescan=1`, scans the investigation, and regenerates and scores the six published synthetic companies and the three never-tuned holdouts. Each published company links to its Analyst report with the completion time; holdouts are never linked or listed elsewhere, so nobody tunes on them. The server reads `GET /api/{dataset}/team` with the team token (no units).
 - **Records:** every opening is one run in the team's ClickHouse Cloud service, table `audit_clue.eval_runs`: time, dataset, git commit and branch (and whether tracked files had edits), machine, who opened it, every score and the culprit status counts. No names leave the machine.

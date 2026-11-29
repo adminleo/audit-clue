@@ -1,7 +1,7 @@
 /**
- * Your account (/app/account): profile and picture, how you sign in (passkeys, password), the phone your second
- * factor goes to, where you are signed in, and your own recent sign-in activity. Admins manage other people in the
- * Admin portal (Users), not here.
+ * Your account (/app/account): profile and picture, your team (its code and members), how you sign in (passkeys,
+ * password), the phone your second factor goes to, where you are signed in, and your own recent sign-in activity.
+ * Admins manage other people in the Admin portal (Users), not here.
  */
 import { type FormEvent, type ReactNode, useRef, useState } from "react";
 import { browserSupportsWebAuthn, startRegistration } from "@simplewebauthn/browser";
@@ -26,6 +26,7 @@ import { when } from "../wb/format.ts";
 import { Btn } from "../wb/ui.tsx";
 import { MOVE, Reveal, rowExit } from "../motion.tsx";
 import { PAGE } from "../page.ts";
+import { TeamSection } from "./TeamSection.tsx";
 
 const send = (method: string, body?: unknown): RequestInit => ({
   method,
@@ -53,6 +54,13 @@ export function Account() {
         </div>
       </header>
       <Profile />
+      <TeamSection
+        section={(title, note, body) => (
+          <Section title={title} note={note}>
+            {body}
+          </Section>
+        )}
+      />
       <SignIn />
       <TwoStep />
       <Sessions />

@@ -1,11 +1,11 @@
 /**
  * The one nav, on every screen (workbench and admin): a floating pill at the top right with the logo, the tabs
- * (Analyst first; Evaluation and Users for admins), the dataset badge and, last, the profile button. It reads only
+ * (Analyst first; Evaluation, Datasets and Users for admins), the dataset badge and, last, the profile button. It reads only
  * the session and /api/config, so it works outside the workbench's data provider too.
  */
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Link, NavLink, useLocation } from "react-router";
+import { Link, NavLink, useLocation, useNavigate } from "react-router";
 import { ConfigResponse } from "@audit-clue/contracts";
 import { useApi } from "../api.ts";
 import { useDesktop } from "../desktop.ts";
@@ -15,9 +15,11 @@ import { Avatar } from "./Avatar.tsx";
 import { Mark } from "./Brand.tsx";
 import { PreviewRevision } from "./PreviewRevision.tsx";
 
-/** The profile button: who you are, your account, and log out. */
+/** The profile button: who you are, your account, for admins the view switch, and log out. */
 function UserMenu() {
-  const { user, logout } = useSession();
+  const { user, logout, userView, setUserView } = useSession();
+  const navigate = useNavigate();
+  const location = useLocation();
   // The desktop app has one local user: Settings (keys, data) instead of logging out.
   const desktop = Boolean(useDesktop().data);
   const [open, setOpen] = useState(false);
@@ -63,6 +65,39 @@ function UserMenu() {
             <Link role="menuitem" to="/app/account" onClick={() => setOpen(false)} className={item}>
               Account
             </Link>
+            {user.role === "admin" && (
+              <div className="px-3 pb-1.5 pt-2">
+                <p id="view-as" className="text-[12px] text-muted">
+                  View as
+                </p>
+                <div
+                  role="radiogroup"
+                  aria-labelledby="view-as"
+                  className="relative mt-1.5 grid grid-cols-2 rounded-full border border-line bg-bg p-0.5"
+                >
+                  {[
+                    { label: "Admin", on: !userView, pick: false },
+                    { label: "Analyst", on: userView, pick: true },
+                  ].map((o) => (
+                    <button
+                      key={o.label}
+                      type="button"
+                      role="radio"
+                      aria-checked={o.on}
+                      onClick={() => {
+                        setUserView(o.pick);
+                        // The analyst view has no admin pages: leave one when switching to it.
+                        if (o.pick && location.pathname.startsWith("/admin")) void navigate("/app/cases");
+                      }}
+                      className={`relative rounded-full px-3 py-1 text-[13px] transition-colors focus-visible:outline-2 focus-visible:outline-accent ${o.on ? "font-medium text-ink" : "text-muted hover:text-ink"}`}
+                    >
+                      {o.on && <TabIndicator id="view-as" className="inset-0 rounded-full bg-panel shadow-sm" />}
+                      <span className="relative z-10">{o.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             {desktop ? (
               <Link role="menuitem" to="/app/settings" onClick={() => setOpen(false)} className={item}>
                 Settings
@@ -90,7 +125,7 @@ const tab = ({ isActive }: { isActive: boolean }) =>
  * titles the logo.
  */
 export function NavPill({ flat = false, engagement }: { flat?: boolean; engagement?: string }) {
-  const { user } = useSession();
+  const { user, viewRole, userView, setUserView } = useSession();
   const config = useApi("/api/config", ConfigResponse);
   const location = useLocation();
   // A synthetic company: its overview (?example=…) and its people's case cards (/app/cases/x-<company>~<person>).
@@ -98,9 +133,12 @@ export function NavPill({ flat = false, engagement }: { flat?: boolean; engageme
     (location.pathname.replace(/\/$/, "") === "/app/cases" && !!new URLSearchParams(location.search).get("example")) ||
     location.pathname.startsWith("/app/cases/x-");
   const final = config.data?.dataset === "final";
+  // Everyone gets Analyst and Datasets (process a company's files, share them with the team); admins also get
+  // Evaluation and Users, unless they view the app as an analyst.
   const tabs = [
     { to: "/app/cases", label: "Analyst", end: false },
-    ...(user.role === "admin"
+    { to: "/app/datasets", label: "Datasets", end: true },
+    ...(viewRole === "admin"
       ? [
           { to: "/admin", label: "Evaluation", end: true },
           { to: "/admin/users", label: "Users", end: true },
@@ -132,15 +170,26 @@ export function NavPill({ flat = false, engagement }: { flat?: boolean; engageme
           )}
         </NavLink>
       ))}
-      {config.data && (
+      {/* Practice needs no label; the Final (red, on every screen) and a synthetic company do. */}
+      {config.data && (final || synthetic) && (
         <span
-          className={`ml-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-bold tracking-[0.08em] ${final && !synthetic ? "bg-fraud text-white" : "hidden bg-bg text-ink-2 sm:inline"}`}
+          className={`ml-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-bold tracking-[0.08em] ${final && !synthetic ? "bg-fraud text-white" : "bg-bg text-ink-2"}`}
           title={
             synthetic ? "Simulated ledger and documents" : config.data.dry_run ? "Dry run: nothing is sent" : undefined
           }
         >
-          {synthetic ? "SYNTHETIC" : final ? "FINAL" : config.data.dataset.startsWith("local-") ? "LOCAL" : "PRACTICE"}
+          {synthetic ? "SYNTHETIC" : "FINAL"}
         </span>
+      )}
+      {userView && (
+        <button
+          type="button"
+          onClick={() => setUserView(false)}
+          title={`You are seeing the app as an analyst does. Back to the admin view (${user.name}).`}
+          className="ml-1 whitespace-nowrap rounded-full border border-line-2 px-2 py-0.5 text-[11px] font-semibold tracking-[0.04em] text-ink-2 hover:border-ink-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
+        >
+          Analyst view
+        </button>
       )}
       <PreviewRevision />
       <span className="ml-1">

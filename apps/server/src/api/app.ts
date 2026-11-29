@@ -12,6 +12,7 @@ import {
   ProofOverride,
 } from "@audit-clue/contracts";
 import { type Config, homeDir, loadConfig, ROOT } from "../config.ts";
+import { Cloud } from "../cloud.ts";
 import { syntheticBenchmarkRoutes } from "../benchmark/routes.ts";
 import { type Db, openDb } from "../db.ts";
 import { ensureDetectorLeads } from "../detectors/run.ts";
@@ -38,6 +39,7 @@ import { narrativeRunner } from "../llm/narrative.ts";
 import { loadLlmConfig } from "../llm/model.ts";
 import { opinionRunner } from "../llm/second_opinion.ts";
 import type { PreviewRuntime } from "../preview/runtime.ts";
+import { teamRoutes } from "../teams/routes.ts";
 import { WbError, workbenchFor, workbenchRoutes } from "../workbench/routes.ts";
 
 type Ctx = { cfg: Config; db: Db; pbc: PbcClient; store: Store; figures: FigureStore };
@@ -175,10 +177,12 @@ export function createServer(
   options: { preview?: PreviewRuntime; hostname?: string; desktop?: DesktopOptions } = {},
 ) {
   const preview = options.preview;
-  const espressoCfg = (preview?.cfg ?? loadConfig()).espresso;
+  const baseCfg = preview?.cfg ?? loadConfig();
+  const espressoCfg = baseCfg.espresso;
   const espresso = new EspressoClient(espressoCfg.apiKey, espressoCfg.baseUrl);
   let espressoStatus: { at: number; status: EspressoStatus } | null = null;
   const context = makeContext(espresso, preview);
+  // The preview has no accounts, so it has no store and no teams.
   const authStore = preview ? null : new AuthStore(join(homeDir(), "state"));
   // Desktop app only: a local single user and the key status page (desktop/runtime.ts).
   const desktop = options.desktop && authStore ? desktopRoutes(options.desktop, authStore, Bun.env) : null;
@@ -189,6 +193,10 @@ export function createServer(
       draftExists: async (req, draftId) => (await context(req)).store.drafts().some((d) => d.draft_id === draftId),
       draftProven: async (req, draftId) => latestVerdicts((await context(req)).cfg).get(draftId)?.verdict === "proven",
     });
+  // Teams and their datasets (teams/): the datasets live in ClickHouse Cloud when it is configured.
+  const teams = authStore
+    ? teamRoutes(authStore, baseCfg.clickhouse ? new Cloud(baseCfg.clickhouse) : null, auth.requireUser)
+    : {};
   const workbench: Record<string, RouteValue> = {
     ...syntheticBenchmarkRoutes,
     "/api/config": async (req) => {
@@ -490,6 +498,8 @@ export function createServer(
 
     ...desktop?.guarded,
 
+    ...teams,
+
     "/api/*": () => {
       throw new HttpError(404, "no such endpoint");
     },
@@ -498,8 +508,9 @@ export function createServer(
   return Bun.serve({
     port,
     hostname: options.desktop ? "127.0.0.1" : (options.hostname ?? Bun.env.AUDIT_CLUE_HOST),
-    // Gemini answers (ask, second opinion) take 10-60 s; Bun's default 10 s idle timeout cut them off mid-call.
-    idleTimeout: 120,
+    // Gemini answers (ask, second opinion) take 10-60 s and a team dataset upload waits for ClickHouse for up to 180 s;
+    // Bun's default 10 s idle timeout cut them off mid-call.
+    idleTimeout: 200,
     routes: mapHandlers(
       {
         // Liveness only (Docker HEALTHCHECK): no data, no login.
