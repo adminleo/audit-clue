@@ -9,11 +9,11 @@ import {
   listDatasets,
   parseUpload,
   storeDataset,
-  TABLE,
 } from "./datasets.ts";
 import { type Call, fakeCloud, labels } from "./fake-cloud.ts";
+import { TABLE } from "./schema.ts";
 
-const USER = { user_id: "u-1", name: "Ada Tester" };
+const USER = { email: "ada@example.org", name: "Ada Tester" };
 const TEAM = "t-0123456789ab";
 const CSV = 'date,payee,amount\n2026-01-01,Acme,10.00\n2026-01-02,"Bolt, Inc",20.50\n2026-01-03,Cog,5.00\n';
 
@@ -76,17 +76,22 @@ describe("storeDataset", () => {
       `INSERT ${TABLE.documents}`,
       `INSERT ${TABLE.datasets}`,
     ]);
-    // The database and the four tables are created first, once per process and client.
-    expect(calls.filter((c) => c.sql.startsWith("CREATE")).map((c) => c.sql.split("\n")[0])).toEqual([
+    // The database and its six tables are created first, once per process and client.
+    const creates = calls.filter((c) => c.sql.startsWith("CREATE"));
+    expect(creates.map((c) => c.sql.split("\n")[0])).toEqual([
       "CREATE DATABASE IF NOT EXISTS audit_clue_teams",
+      `CREATE TABLE IF NOT EXISTS ${TABLE.teams} (`,
+      `CREATE TABLE IF NOT EXISTS ${TABLE.members} (`,
       `CREATE TABLE IF NOT EXISTS ${TABLE.datasets} (`,
       `CREATE TABLE IF NOT EXISTS ${TABLE.ledger} (`,
       `CREATE TABLE IF NOT EXISTS ${TABLE.tables} (`,
       `CREATE TABLE IF NOT EXISTS ${TABLE.documents} (`,
     ]);
-    expect(labels(calls.slice(0, 5))).toEqual(Array(5).fill("CREATE"));
-    for (const call of calls.filter((c) => c.sql.startsWith("CREATE TABLE")))
-      expect(call.sql).toContain("ENGINE = MergeTree ORDER BY (team_id, dataset_id");
+    expect(labels(calls.slice(0, 7))).toEqual(Array(7).fill("CREATE"));
+    for (const call of creates.slice(1)) expect(call.sql).toMatch(/ENGINE = MergeTree ORDER BY \(?team_id[,)]?/);
+    expect(creates[1]!.sql).toContain("team_id String, name String, code String, created_at DateTime64(3, 'UTC')");
+    expect(creates[2]!.sql).toContain("team_id String, email String, name String, joined_at DateTime64(3, 'UTC')");
+    expect(creates[2]!.sql).toEndWith("ENGINE = MergeTree ORDER BY (team_id, email)");
 
     expect(stored).toMatchObject({
       name: "Q1 ledger",
@@ -130,7 +135,7 @@ describe("storeDataset", () => {
       tables: [{ path: evil, title: evil, meta: [[evil, evil]], columns: [evil], rows: [[evil]] }],
       documents: [{ path: evil, title: evil, format: evil, method: "ocr", markdown: evil }],
     });
-    await storeDataset(cloud, { teamId: evil, user: { user_id: evil, name: evil }, upload: up });
+    await storeDataset(cloud, { teamId: evil, user: { email: evil, name: evil }, upload: up });
     await listDatasets(cloud, evil);
     await datasetUploader(cloud, evil, evil);
     await deleteDataset(cloud, evil, evil);
@@ -171,7 +176,7 @@ describe("storeDataset", () => {
     expect(row).toMatchObject({
       ...ids,
       name: "Q1 ledger",
-      created_by: "u-1",
+      created_by: "ada@example.org",
       created_by_name: "Ada Tester",
       env: "test",
       ledger_columns: ["date", "payee", "amount"],
@@ -310,7 +315,7 @@ describe("listing and deleting", () => {
           dataset_id: "d-2",
           name: "Newer",
           created_ms: "1795000000123",
-          created_by: "u-2",
+          created_by: "bob@example.org",
           created_by_name: "Bob",
           rows: "42",
           tables: 1,
@@ -327,7 +332,7 @@ describe("listing and deleting", () => {
         dataset_id: "d-2",
         name: "Newer",
         created_at: new Date(1795000000123).toISOString(),
-        created_by: { user_id: "u-2", name: "Bob" },
+        created_by: { email: "bob@example.org", name: "Bob" },
         rows: 42,
         tables: 1,
         documents: 0,
@@ -342,8 +347,8 @@ describe("listing and deleting", () => {
   });
 
   test("finds who uploaded a dataset, inside the team only", async () => {
-    const { cloud } = fakeCloud({ datasets: [{ team_id: TEAM, dataset_id: "d-1", created_by: "u-9" }] });
-    expect(await datasetUploader(cloud, TEAM, "d-1")).toBe("u-9");
+    const { cloud } = fakeCloud({ datasets: [{ team_id: TEAM, dataset_id: "d-1", created_by: "eve@example.org" }] });
+    expect(await datasetUploader(cloud, TEAM, "d-1")).toBe("eve@example.org");
     expect(await datasetUploader(cloud, "t-other", "d-1")).toBeNull();
     expect(await datasetUploader(cloud, TEAM, "d-2")).toBeNull();
   });

@@ -1,20 +1,22 @@
 /**
- * Teams and their datasets (`/api/team*`). Every route needs a logged-in user (app.ts wraps them in `protect`).
- * Teams live in the auth SQLite (auth/store.ts); the datasets live in ClickHouse Cloud (datasets.ts).
+ * Teams and their datasets (`/api/team*`). Every route needs a logged-in user (app.ts wraps them in `protect`) and
+ * ClickHouse Cloud: teams (teams.ts) and datasets (datasets.ts) both live there, shared by every local server, and
+ * members are identified by email. The auth SQLite is only used for its sign-in log.
  */
 import { z } from "zod";
 import type { RouteValue } from "../api/app.ts";
 import { SlidingWindow } from "../auth/limits.ts";
 import { AuthError } from "../auth/routes.ts";
-import type { AuthStore, Team } from "../auth/store.ts";
+import type { AuthStore } from "../auth/store.ts";
 import type { Cloud } from "../cloud.ts";
-import { datasetUploader, deleteDataset, deleteTeamData, listDatasets, parseUpload, storeDataset } from "./datasets.ts";
+import { datasetUploader, deleteDataset, listDatasets, parseUpload, storeDataset } from "./datasets.ts";
+import { createTeam, joinTeam, leaveTeam, type Team, teamOf, type Who } from "./teams.ts";
 
-/** Wrong join codes per user before the 429; the code is the only secret that lets someone into a team. */
+/** Wrong join codes per person before the 429; the code is the only secret that lets someone into a team. */
 export const JOIN_LIMIT = { limit: 10, windowMs: 60 * 60 * 1000 };
 
 type Req = Request & { params: Record<string, string> };
-type Who = { user_id: string; name: string; email: string };
+type Account = { user_id: string; name: string; email: string };
 
 const CreateBody = z.object({
   name: z
@@ -47,77 +49,90 @@ async function fieldText(form: Form, name: string): Promise<string | null> {
 export function teamRoutes(
   store: AuthStore,
   cloud: Cloud | null,
-  requireUser: (req: Request) => Who,
+  requireUser: (req: Request) => Account,
 ): Record<string, RouteValue> {
   const wrongCodes = new SlidingWindow(JOIN_LIMIT.limit, JOIN_LIMIT.windowMs);
 
-  const needTeam = (user: Who): Team => {
-    const team = store.teamOf(user.user_id);
+  /** The logged-in user as the teams know them (by email); 503 when this server has no ClickHouse. */
+  function session(req: Request) {
+    const user = requireUser(req);
+    if (!cloud) throw new AuthError(503, "Teams need ClickHouse; it is not configured on this server.");
+    const who: Who = { email: user.email.trim().toLowerCase(), name: user.name };
+    const log = (event: string, detail: string | null = null) => store.log(user.user_id, who.email, event, detail);
+    return { cloud, who, log };
+  }
+
+  async function needTeam(c: Cloud, who: Who): Promise<Team> {
+    const team = await teamOf(c, who.email);
     if (!team) throw new AuthError(403, "Join a team first.");
     return team;
-  };
-  const needCloud = (): Cloud => {
-    if (!cloud) throw new AuthError(503, "Team datasets need ClickHouse Cloud, which is not set up on this server.");
-    return cloud;
-  };
+  }
 
   return {
     "/api/team": {
-      GET: (req: Req) => Response.json({ team: store.teamOf(requireUser(req).user_id) }),
+      GET: async (req: Req) => {
+        const { cloud: c, who } = session(req);
+        return Response.json({ team: await teamOf(c, who.email) });
+      },
 
       POST: async (req: Req) => {
-        const user = requireUser(req);
+        const { cloud: c, who, log } = session(req);
         const { name } = await readBody(req, CreateBody);
-        const made = store.createTeam(user.user_id, name);
+        const made = await createTeam(c, who, name);
         if ("refused" in made)
           throw new AuthError(409, "You are already in a team. Leave it before you create another.");
+        log("team_created", `team=${made.team.team_id}`);
         return Response.json({ team: made.team }, { status: 201 });
       },
     },
 
     "/api/team/join": {
       POST: async (req: Req) => {
-        const user = requireUser(req);
-        if (wrongCodes.blocked(user.user_id)) {
-          store.log(user.user_id, user.email, "team_join_limited");
+        const { cloud: c, who, log } = session(req);
+        if (wrongCodes.blocked(who.email)) {
+          log("team_join_limited");
           throw new AuthError(429, "Too many wrong team codes. Try again later.");
         }
         const { code } = await readBody(req, JoinBody);
-        const joined = store.joinTeam(user.user_id, code);
-        if ("team" in joined) return Response.json({ team: joined.team });
+        const joined = await joinTeam(c, who, code);
+        if ("team" in joined) {
+          log("team_joined", `team=${joined.team.team_id}`);
+          return Response.json({ team: joined.team });
+        }
         if (joined.refused === "in_team")
           throw new AuthError(409, "You are already in a team. Leave it before you join another.");
-        wrongCodes.hit(user.user_id);
-        store.log(user.user_id, user.email, "team_join_failed");
+        wrongCodes.hit(who.email);
+        log("team_join_failed");
         throw new AuthError(404, "No team has this code.");
       },
     },
 
     "/api/team/leave": {
       POST: async (req: Req) => {
-        const user = requireUser(req);
-        const mine = store.teamOf(user.user_id);
-        if (!mine) return Response.json({ team: null });
-        // The last member dissolves the team: its datasets go first, so a failure leaves everything as it was.
-        if (mine.members.length === 1 && cloud) {
-          await deleteTeamData(cloud, mine.team_id);
-          store.log(user.user_id, user.email, "team_data_deleted", `team=${mine.team_id}`);
+        const { cloud: c, who, log } = session(req);
+        // The last member leaving dissolves the team: its datasets go first, so a failure leaves them still a member.
+        const left = await leaveTeam(c, who.email);
+        if (left?.dissolved) {
+          log("team_data_deleted", `team=${left.team_id}`);
+          log("team_dissolved", `team=${left.team_id}`);
+        } else if (left) {
+          log("team_left", `team=${left.team_id}`);
+          if (left.owner_changed) log("team_owner_changed", `team=${left.team_id} to=${left.owner_email}`);
         }
-        store.leaveTeam(user.user_id);
         return Response.json({ team: null });
       },
     },
 
     "/api/team/datasets": {
       GET: async (req: Req) => {
-        const team = needTeam(requireUser(req));
-        return Response.json({ datasets: await listDatasets(needCloud(), team.team_id) });
+        const { cloud: c, who } = session(req);
+        const team = await needTeam(c, who);
+        return Response.json({ datasets: await listDatasets(c, team.team_id) });
       },
 
       POST: async (req: Req) => {
-        const user = requireUser(req);
-        const team = needTeam(user);
-        const target = needCloud();
+        const { cloud: c, who, log } = session(req);
+        const team = await needTeam(c, who);
         const form = await req.formData().catch(() => {
           throw new AuthError(400, "Send the dataset as multipart/form-data.");
         });
@@ -133,12 +148,11 @@ export function teamRoutes(
           ledger: bytes?.length ? bytes : null,
         });
         try {
-          const dataset = await storeDataset(target, { teamId: team.team_id, user, upload });
-          const detail = `team=${team.team_id} dataset=${dataset.dataset_id}`;
-          store.log(user.user_id, user.email, "team_dataset_added", detail);
+          const dataset = await storeDataset(c, { teamId: team.team_id, user: who, upload });
+          log("team_dataset_added", `team=${team.team_id} dataset=${dataset.dataset_id}`);
           return Response.json({ dataset }, { status: 201 });
         } catch (err) {
-          store.log(user.user_id, user.email, "team_dataset_failed", `team=${team.team_id}`);
+          log("team_dataset_failed", `team=${team.team_id}`);
           throw err;
         }
       },
@@ -146,16 +160,15 @@ export function teamRoutes(
 
     "/api/team/datasets/:dataset_id": {
       DELETE: async (req: Req) => {
-        const user = requireUser(req);
-        const team = needTeam(user);
-        const target = needCloud();
+        const { cloud: c, who, log } = session(req);
+        const team = await needTeam(c, who);
         const datasetId = req.params.dataset_id ?? "";
-        const uploader = await datasetUploader(target, team.team_id, datasetId);
+        const uploader = await datasetUploader(c, team.team_id, datasetId);
         if (uploader === null) throw new AuthError(404, "Your team has no such dataset.");
-        if (uploader !== user.user_id && team.owner_id !== user.user_id)
+        if (uploader !== who.email && team.owner_email !== who.email)
           throw new AuthError(403, "Only the person who uploaded a dataset or the team owner can delete it.");
-        await deleteDataset(target, team.team_id, datasetId);
-        store.log(user.user_id, user.email, "team_dataset_deleted", `team=${team.team_id} dataset=${datasetId}`);
+        await deleteDataset(c, team.team_id, datasetId);
+        log("team_dataset_deleted", `team=${team.team_id} dataset=${datasetId}`);
         return Response.json({ ok: true });
       },
     },
