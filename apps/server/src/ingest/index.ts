@@ -2,7 +2,7 @@
  * Loads the free data (ledger + records zip, no token, no units) into chDB.
  * Downloads it first when data/{dataset}/raw is empty.
  */
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { $ } from "bun";
 import type { Config } from "../config.ts";
@@ -92,8 +92,18 @@ async function download(cfg: Config, rawDir: string, recordsDir: string) {
     await Bun.write(join(rawDir, file), res);
   }
   if (!existsSync(recordsDir)) {
-    mkdirSync(recordsDir, { recursive: true });
-    await $`unzip -qo ${join(rawDir, "records.zip")} -d ${recordsDir}`.quiet();
+    // Unpack beside the target and rename only on success: a failed unzip must not leave an empty
+    // records folder that every later start would take as "already unpacked".
+    const partial = `${recordsDir}.partial`;
+    rmSync(partial, { recursive: true, force: true });
+    mkdirSync(partial, { recursive: true });
+    try {
+      await $`unzip -qo ${join(rawDir, "records.zip")} -d ${partial}`.quiet();
+    } catch (err) {
+      rmSync(partial, { recursive: true, force: true });
+      throw new Error(`could not unpack ${join(rawDir, "records.zip")}: ${(err as Error).message}`);
+    }
+    renameSync(partial, recordsDir);
   }
 }
 
