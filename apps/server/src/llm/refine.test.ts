@@ -264,7 +264,16 @@ test("HTTP /api/llm/refine returns 503 without GEMINI_API_KEY and persists repor
       suggestions: async () => [],
     };
     const disabled = llmRoutes(async () => ctx, {
-      llm: { apiKey: null, modelReason: "m", modelExtract: "m", modelTrail: "m", timeoutMs: 5000, baseUrl: "" },
+      llm: {
+        provider: "gemini",
+        enabled: false,
+        apiKey: null,
+        modelReason: "m",
+        modelExtract: "m",
+        modelTrail: "m",
+        timeoutMs: 5000,
+        baseUrl: "",
+      },
     });
     const r503 = await disabled["/api/llm/refine"].POST(
       new Request("http://localhost/api/llm/refine", { method: "POST" }),

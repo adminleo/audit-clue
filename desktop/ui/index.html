@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Audit Clue</title>
+    <style>
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        background: #f7f5f1;
+        color: #0e0f11;
+        font:
+          14px/1.5 -apple-system,
+          BlinkMacSystemFont,
+          "Helvetica Neue",
+          sans-serif;
+      }
+      main {
+        display: grid;
+        height: 100%;
+        place-items: center;
+        text-align: center;
+      }
+      p {
+        color: #6b6862;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- Shown while the local backend starts; the shell then opens the app from 127.0.0.1. -->
+    <main>
+      <div>
+        <h1 style="font-size: 20px; font-weight: 600">Audit Clue</h1>
+        <p id="status">Starting the local backend…</p>
+      </div>
+    </main>
+  </body>
+</html>

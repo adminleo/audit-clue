@@ -15,7 +15,7 @@ import { ingest } from "../ingest/index.ts";
 import { PbcClient } from "../pbc/client.ts";
 import { Store } from "../store.ts";
 import { chdbLog, loggedModel } from "./log.ts";
-import { geminiModel, loadLlmConfig, type Model } from "./model.ts";
+import { llmModel, loadLlmConfig, type Model } from "./model.ts";
 import { buildLiveRefineDeps, runRefinementCycle, saveRefinementReport } from "./refine.ts";
 import { toolDeps } from "./routes.ts";
 
@@ -56,7 +56,7 @@ if (import.meta.main) {
 
   const cfg = loadConfig(values.dataset);
   const llm = loadLlmConfig({ ...Bun.env, GEMINI_TIMEOUT_MS: Bun.env.GEMINI_TIMEOUT_MS ?? "90000" });
-  if (!values.fake && !llm.apiKey) {
+  if (!values.fake && !llm.enabled) {
     console.error("refine: GEMINI_API_KEY is not set in .env (use --fake for an offline dry run).");
     process.exit(1);
   }
@@ -87,7 +87,7 @@ if (import.meta.main) {
     });
     const refineDeps = buildLiveRefineDeps(cfg, db, store, pbc, baseDeps);
 
-    const baseModel = values.fake ? fakeRefineModel : geminiModel(llm);
+    const baseModel = values.fake ? fakeRefineModel : llmModel(llm);
     const modelName = values.fake ? "fake" : llm.modelReason;
     const model = values.fake
       ? baseModel

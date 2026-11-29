@@ -101,6 +101,7 @@ Never tune on the holdout companies; if a change is made because a holdout numbe
 | `apps/server/src/ingest/`, `graph/`                                        | free data → chDB; people ↔ entries (detectors in progress)                      |
 | `apps/server/src/planner/`, `api/`                                         | request planner, HTTP API (document reader in progress)                         |
 | `apps/web/`                                                                | auditor UI (Vite+ / React)                                                      |
+| [`desktop/`](desktop/README.md)                                            | macOS app (DMG): bring your own keys, data local; `bun run desktop:build`       |
 | `contracts/examples/mock.json`                                             | invented sample data in the contract shape                                      |
 | [SCOPE.md](SCOPE.md) · [CONTRACTS.md](CONTRACTS.md) · [PAGES.md](PAGES.md) | facts and API limits · interfaces · screens                                     |
 | [AGENTS.md](AGENTS.md)                                                     | working rules for everyone contributing to this repo                            |

@@ -10,7 +10,7 @@ import type { Dataset } from "@audit-clue/contracts";
 import type { Db } from "../db.ts";
 import type { Packet } from "../workbench/packet.ts";
 import { chdbLog, loggedModel } from "./log.ts";
-import { geminiModel, jsonSchema, type LlmConfig, LlmError, type Model, textOf } from "./model.ts";
+import { jsonSchema, type LlmConfig, LlmError, llmModel, type Model, textOf } from "./model.ts";
 
 const Point = z.object({
   text: z.string().describe("One plain sentence an auditor can check, with the numbers from the packet"),
@@ -147,8 +147,8 @@ export type OpinionRunner = (packet: Packet, meta: { db: Db; dataset: Dataset })
 
 /** The runner the workbench routes call; null without GEMINI_API_KEY. Every call lands in llm_calls. */
 export function opinionRunner(llm: LlmConfig, injected?: Model): OpinionRunner | null {
-  if (!injected && !llm.apiKey) return null;
-  const base = injected ?? geminiModel(llm);
+  if (!injected && !llm.enabled) return null;
+  const base = injected ?? llmModel(llm);
   return (packet, { db, dataset }) =>
     secondOpinion(
       loggedModel(base, chdbLog(db), { dataset, purpose: "reasoning", lead_id: packet.case_id }, llm.apiKey),

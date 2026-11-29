@@ -8,7 +8,7 @@ import type { Db } from "../db.ts";
 import { inside } from "../safe-path.ts";
 import { computePairPMI, type WorkflowPair } from "../graph/analytics.ts";
 import { chdbLog, loggedModel } from "../llm/log.ts";
-import { geminiModel, loadLlmConfig } from "../llm/model.ts";
+import { llmModel, loadLlmConfig } from "../llm/model.ts";
 import {
   createFixturePolicyModel,
   extractPolicyRules,
@@ -190,14 +190,14 @@ export async function runAllDetectors(
   }
   if (free && policyMode && Object.keys(free.policies).length > 0) {
     const llmCfg = loadLlmConfig();
-    if (policyMode === "fixture" || llmCfg.apiKey) {
+    if (policyMode === "fixture" || llmCfg.enabled) {
       try {
         const rules = extractPolicyRules(free.policies);
         const model =
           policyMode === "fixture"
             ? createFixturePolicyModel(rules)
             : loggedModel(
-                geminiModel(llmCfg),
+                llmModel(llmCfg),
                 chdbLog(db),
                 { dataset: ds, purpose: "hypothesis", lead_id: null },
                 llmCfg.apiKey,

@@ -19,7 +19,7 @@ import {
 import type { Dataset } from "@audit-clue/contracts";
 import type { Db } from "../db.ts";
 import { chdbLog, loggedModel } from "./log.ts";
-import { geminiModel, jsonSchema, type LlmConfig, LlmError, type Model, textOf } from "./model.ts";
+import { jsonSchema, type LlmConfig, LlmError, llmModel, type Model, textOf } from "./model.ts";
 import { JUDGING, numbers } from "./trail.ts";
 
 export type SectionId = WbNarrative["sections"][number]["id"];
@@ -277,10 +277,10 @@ const NARRATIVE_TIMEOUT_MS = 90_000;
  * answers inside the request timeout.
  */
 export function narrativeRunner(llm: LlmConfig, injected?: Model): NarrativeRunner | null {
-  if (!injected && !llm.apiKey) return null;
+  if (!injected && !llm.enabled) return null;
   // The facts show at once and the brief fades in when it arrives, so it may take longer than an interactive call
   // (within the server's 120 s idle timeout).
-  const base = injected ?? geminiModel({ ...llm, timeoutMs: Math.max(llm.timeoutMs, NARRATIVE_TIMEOUT_MS) });
+  const base = injected ?? llmModel({ ...llm, timeoutMs: Math.max(llm.timeoutMs, NARRATIVE_TIMEOUT_MS) });
   return (caseId, facts, { db, dataset }) =>
     wordNarrative(
       loggedModel(base, chdbLog(db), { dataset, purpose: "reasoning", lead_id: caseId }, llm.apiKey),
