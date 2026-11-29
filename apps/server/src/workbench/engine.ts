@@ -51,9 +51,6 @@ import type { OpinionRunner } from "../llm/second_opinion.ts";
 import { LlmError } from "../llm/model.ts";
 import { caseFacts, type Fact, factsHash, type NarrativeRunner, plainNarrative } from "../llm/narrative.ts";
 
-/** How often the team's shared request log is read (pbc/shared.ts). */
-const TEAM_SYNC_MS = 30_000;
-
 /** Gemini briefs per dataset and day; the rest show their facts as they are. */
 const NARRATIVE_DAILY_CAP = Number(Bun.env.NARRATIVE_DAILY_CAP ?? 60);
 type NarrativeStore = { cases: Record<string, WbNarrative>; calls: { day: string; count: number } };
@@ -166,31 +163,15 @@ export class Workbench {
     };
   }
 
-  private teamSyncAt = 0;
-  private teamSync: Promise<void> | null = null;
-
-  /**
-   * Reads the team's requests from ClickHouse Cloud (pbc/shared.ts), at most every 30 s and never twice at once.
-   * When teammates' answers came in, their documents are read like this app's own and the cases are weighed again.
-   */
-  syncTeam(): Promise<void> {
-    if (this.teamSync || Date.now() - this.teamSyncAt < TEAM_SYNC_MS) return this.teamSync ?? Promise.resolve();
-    this.teamSyncAt = Date.now();
-    this.teamSync = (async () => {
-      const added = await this.pbc.syncShared();
-      if (!added.responses && !added.entries) return;
-      if (added.responses)
-        await readReceived(this.cfg, this.db, this.pbc, { download: true }).catch((err) =>
-          console.warn(`[wb] reading the team's documents failed: ${err instanceof Error ? err.message : err}`),
-        );
-      this.analysisP = null;
-    })()
-      .catch((err: Error) => console.warn(`[wb] team requests not read: ${err.message}`))
-      .finally(() => (this.teamSync = null));
-    return this.teamSync;
-  }
+  /** The request client's generation the cached analysis was built on (pbc/client.ts `generation`). */
+  private analysedAt = -1;
 
   analysis(): Promise<Analysis> {
+    // The team's requests, answers or documents came in (api/app.ts team sync): weigh the cases again.
+    if (this.analysedAt !== this.pbc.generation) {
+      this.analysedAt = this.pbc.generation;
+      this.analysisP = null;
+    }
     this.analysisP ??= analyse(this.cfg, this.db, this.store.leads()).catch((err) => {
       this.analysisP = null;
       throw err;
@@ -466,7 +447,12 @@ export class Workbench {
     if (!found) throw new WbError(404, `document ${documentId} was not received`);
     // A received document is fetched on first view, like /api/documents/:id/raw: downloads are not metered (F10).
     const path = await this.pbc.download(found).catch((err: Error) => {
-      throw new WbError(404, `document ${documentId} could not be opened: ${err.message}`);
+      throw new WbError(
+        404,
+        this.cfg.token
+          ? `document ${documentId} could not be opened: ${err.message}`
+          : `document ${documentId} is on another machine: it was received there, and this app has no token to fetch it`,
+      );
     });
     const text = (await parseFile(new Uint8Array(readFileSync(path)), found.filename, found.content_type))?.text ?? "";
     const quotes = this.store.evidence().filter((e) => e.document_id === documentId);
@@ -829,7 +815,7 @@ export class Workbench {
       throw new WbError(409, "This suggestion is no longer open. Review the current requests.");
     const s = this.suggestions(await this.analysis()).find((x) => x.suggestion_id === suggestionId);
     if (!s) throw new WbError(404, `no suggestion ${suggestionId}`);
-    const entry = await this.pbc.request(s.tx_ids, s.purpose, s.lead_id ?? s.settles[0] ?? null, approval);
+    const entry = await this.pbc.request(s.tx_ids, s.purpose, s.lead_id ?? s.settles[0] ?? null, approval, actor.name);
     this.decisions.add(
       { target: { kind: "suggestion", id: suggestionId }, action: "send", reason: s.purpose, value: entry.mode },
       actor,

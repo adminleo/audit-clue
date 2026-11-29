@@ -64,6 +64,33 @@ const FIGURE_HEADERS = {
   "X-Content-Type-Options": "nosniff",
 };
 
+/** How often every machine reads the team's shared request log (pbc/shared.ts). */
+const TEAM_SYNC_MS = 30_000;
+const teamSyncs = new Map<string, Promise<void>>();
+
+/**
+ * The team's requests on this machine: pulls the shared log (pbc/shared.ts), fetches every document an answer lists
+ * that is not here yet (free, checksum-checked; without a token they stay on the other machine), and reads what
+ * arrived, so evidence, attribution and the accuse gates see it. One run at a time per dataset; never throws.
+ */
+function syncTeam(ctx: Ctx): Promise<void> {
+  const running = teamSyncs.get(ctx.cfg.dataset);
+  if (running) return running;
+  const run = (async () => {
+    const added = await ctx.pbc.syncShared();
+    const docs = await ctx.pbc.fetchMissingDocuments();
+    if (docs.elsewhere) console.info(`[pbc] ${docs.elsewhere} documents are on another machine (no token here)`);
+    if (added.responses || docs.fetched) {
+      await readReceived(ctx.cfg, ctx.db, ctx.pbc, { download: false });
+      ctx.pbc.generation += 1;
+    }
+  })()
+    .catch((err: Error) => console.warn(`[pbc] team requests not read: ${err.message}`))
+    .finally(() => teamSyncs.delete(ctx.cfg.dataset));
+  teamSyncs.set(ctx.cfg.dataset, run);
+  return run;
+}
+
 /** One chDB session, PBC client and store per dataset; ingests the free data on first use. */
 function makeContext(espresso: EspressoClient, preview?: PreviewRuntime) {
   const contexts = new Map<string, Promise<Ctx>>();
@@ -86,7 +113,14 @@ function makeContext(espresso: EspressoClient, preview?: PreviewRuntime) {
               ? new SharedRequests(new Cloud(cfg.clickhouse), cfg.dataset)
               : null;
           const pbc = new PbcClient(cfg, fetch, shared);
-          return { cfg, db, pbc, store: new Store(cfg), figures: new FigureStore(cfg, espresso) };
+          const ready: Ctx = { cfg, db, pbc, store: new Store(cfg), figures: new FigureStore(cfg, espresso) };
+          if (pbc.sharing) {
+            // Every machine (prod included) takes in the team's requests and their documents on its own clock,
+            // not only when someone opens a page: the reader, attribution and the accuse gates see them.
+            void syncTeam(ready);
+            setInterval(() => void syncTeam(ready), TEAM_SYNC_MS).unref();
+          }
+          return ready;
         } catch (error) {
           if (!preview) db.close();
           throw error;
@@ -216,6 +250,8 @@ export function createServer(
   /** The draft, its gates and the preview for one accusation (pbc/accuse.ts). */
   async function accuseCheck(req: Request, user: { role: string; user_id: string }) {
     const ctx = await context(req);
+    // A document a teammate's request brought in counts once it is here: read the team's log first (at most 10 s).
+    if (ctx.pbc.sharing) await Promise.race([syncTeam(ctx), Bun.sleep(10_000)]);
     const draftId = param(req as Request & { params: Record<string, string> }, "draft_id");
     const draft = ctx.store.drafts().find((d) => d.draft_id === draftId && d.dataset === ctx.cfg.dataset);
     if (!draft) throw new HttpError(404, "Draft not found");

@@ -27,8 +27,6 @@ export function workbenchFor(context: (req: Request) => Promise<WbCtx>) {
     const ctx = await context(req);
     let wb = benches.get(ctx.cfg.dataset);
     if (!wb) benches.set(ctx.cfg.dataset, (wb = new Workbench(ctx.cfg, ctx.db, ctx.pbc, ctx.store)));
-    // Teammates' requests come in the background; the page never waits for ClickHouse Cloud.
-    void wb.syncTeam();
     return wb;
   };
 }
