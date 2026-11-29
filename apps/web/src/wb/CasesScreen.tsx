@@ -13,19 +13,16 @@ import {
   PracticeResultsResponse,
   type WbCaseCard,
   WbCaseCard as WbCaseCardSchema,
-  WbProgress,
   WbTest,
 } from "@audit-clue/contracts";
 import { MOVE, Reveal, rowExit } from "../motion.tsx";
 import { useWb } from "./data.tsx";
 import { DrawerContent, useDrawer } from "./drawer.tsx";
 import { AuditReplay } from "./replay.tsx";
-import { CaseNarrative } from "./CaseNarrative.tsx";
 import { AccusationsLine, CaseAccusation, CaseAround, useAccusationStates } from "./CaseAccusation.tsx";
 import { caseShown, leaveCase } from "./morph.ts";
 import { AnalystDatasets } from "./AnalystDatasets.tsx";
 import { parseSyntheticCaseId, SyntheticCase } from "./SyntheticCase.tsx";
-import { PracticeEvaluation } from "./PracticeEvaluation.tsx";
 import { analystPeople, type AnalystPerson } from "./analyst-people.ts";
 import { AnalystColumnLabels, AnalystPersonRow } from "./AnalystPersonRow.tsx";
 import { n } from "./format.ts";
@@ -43,43 +40,6 @@ const KEY =
   "min-w-[22px] rounded-md border border-line-2 border-b-2 bg-panel px-1.5 py-0.5 text-center font-sans text-[11px] font-medium text-ink-2";
 
 /** Ranked investigation leads and checker evidence share one row per person. */
-/**
- * The efficiency line under the Analyst heading (a judging criterion): requests spent of the budget, people proven,
- * requests per proven person, and the way to the requests.
- */
-function Efficiency({ progress: p }: { progress: WbProgress }) {
-  const per = p.proven_people ? p.requests_used / p.proven_people : null;
-  return (
-    <p className="-mt-3 mb-6 flex flex-wrap items-center gap-x-2 gap-y-1 text-[14px] text-ink-2">
-      <span>
-        <span className="num font-medium text-ink">{n(p.requests_used)}</span> of{" "}
-        <span className="num">{n(p.request_budget)}</span> requests used
-      </span>
-      <span aria-hidden className="text-faint">
-        ·
-      </span>
-      <span>
-        <span className="num font-medium text-ink">{n(p.proven_people)}</span>{" "}
-        {p.proven_people === 1 ? "person" : "people"} proven
-      </span>
-      {per !== null && (
-        <>
-          <span aria-hidden className="text-faint">
-            ·
-          </span>
-          <span>
-            <span className="num font-medium text-ink">{per.toFixed(per % 1 ? 1 : 0)}</span>{" "}
-            {per === 1 ? "request" : "requests"} per proven person
-          </span>
-        </>
-      )}
-      <Link to="/app/requests" className="ml-1 font-medium text-accent hover:underline">
-        Requests →
-      </Link>
-    </p>
-  );
-}
-
 function CasesOverview({ dataset }: { dataset?: string }) {
   const navigate = useNavigate();
   const cards = useWb("/api/wb/cases", Cards);
@@ -89,10 +49,9 @@ function CasesOverview({ dataset }: { dataset?: string }) {
   );
   const isPractice = dataset === "practice" || (!dataset && !!practice.data);
   const reference = isPractice ? practice.data : null;
-  const progress = useWb("/api/wb/progress", WbProgress);
   const tests = useWb("/api/wb/tests", Tests);
   const flagsOf = useMemo(() => tests.data && flagsByPerson(tests.data), [tests.data]);
-  const { primary, others, detectedCount, detectedConfirmedCount } = useMemo(
+  const { primary, others } = useMemo(
     () => analystPeople(cards.data ?? [], flagsOf, reference?.people ?? []),
     [cards.data, flagsOf, reference],
   );
@@ -121,7 +80,6 @@ function CasesOverview({ dataset }: { dataset?: string }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [visible, selectedId, navigate]);
   const loading = cards.loading || tests.loading || practice.loading;
-  const p = progress.data;
   // Rows glide when a decision re-sorts the list and fold away when someone leaves it; J/K only moves the selection.
   const accusations = useAccusationStates();
   const row = (person: AnalystPerson) => (
@@ -136,35 +94,8 @@ function CasesOverview({ dataset }: { dataset?: string }) {
   );
   return (
     <>
-      {p && <Efficiency progress={p} />}
-      {isPractice && (
-        <PracticeEvaluation
-          result={practice.data}
-          error={practice.error}
-          detection={
-            cards.data && tests.data ? { matched: detectedConfirmedCount, reported: detectedCount } : undefined
-          }
-        />
-      )}
-      <section aria-labelledby="investigation-findings">
+      <section aria-label="Investigation findings">
         <div className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <h2 id="investigation-findings" className="text-[21px] font-semibold tracking-[-0.02em]">
-              Investigation findings
-            </h2>
-            {cards.data && tests.data && (
-              <p className="mt-1 max-w-[640px] text-[14px] text-muted">
-                {n(detectedCount)} investigation {detectedCount === 1 ? "lead" : "leads"} based on independent warning
-                signs, documentary proof, or an auditor’s decision.
-                {p && (
-                  <>
-                    {" "}
-                    Scanned {n(p.ledger_lines)} ledger lines and {n(p.record_files)} record files.
-                  </>
-                )}
-              </p>
-            )}
-          </div>
           <div className="flex items-center gap-4">
             <p
               className="hidden items-center gap-1.5 text-[12px] text-muted md:flex"
@@ -308,7 +239,6 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
       <div className={`grid min-h-0 flex-1 ${wide ? "grid-cols-[minmax(0,1fr)_minmax(380px,40%)]" : "grid-cols-1"}`}>
         <div className="min-h-0 overflow-y-auto bg-panel px-4 py-5 md:px-10 md:py-7">
           <div className="mx-auto max-w-[760px]">
-            {i >= 0 && <CaseNarrative caseId={caseId} />}
             {i >= 0 && <AuditReplay caseId={caseId} />}
             <div className={i >= 0 ? "mt-10" : ""}>
               <CaseAccusation personId={personId} />
