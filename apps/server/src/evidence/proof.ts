@@ -9,6 +9,7 @@
  */
 import type { EvidenceItem } from "@audit-clue/contracts";
 import type { BuildResult } from "./build.ts";
+import { normAccount } from "./facts.ts";
 import { verifyQuote } from "./quote.ts";
 
 export type Draft = {
@@ -18,6 +19,82 @@ export type Draft = {
   reasoning: string;
 };
 
+export type DelegationWindow =
+  | readonly [string, string]
+  | readonly [string, string, string]
+  | { validFrom: string; validTo: string; scope?: string | null; approvalLimit?: string | number | null };
+
+const DELEGATION_CAP_RE =
+  /(?:\b(?:up\s+to|max(?:imum)?|limit(?:\s+of)?|capped\s+at|under|below|not\s+to\s+exceed|nte)\b|<=|≤)\s*(?:(?:USD|EUR|GBP|CHF|CAD|AUD|JPY|SEK|NOK|DKK)\s*|[$€£]\s*)?([\d,]+(?:\.\d+)?)/i;
+
+const BROAD_DELEGATION_SCOPE_RE =
+  /^(?:all(?:\s+(?:transactions?|entries?|approvals?|domains?|sources?))?|unrestricted|full(?:\s+(?:authority|delegation|approvals?))?|general\s+approvals?|acting\s+\w+(?:\s+\w+)?|cover(?:age)?|delegation(?:\s+of\s+authority)?|company[- ]wide|own\s+function)$/i;
+
+const DELEGATION_DOMAINS: Array<{ scope: RegExp; source: RegExp }> = [
+  { scope: /\b(expense|travel|reimbursement|claims?|t&e)\b/i, source: /expense|travel|claim/i },
+  {
+    scope: /\b(purchase|po\b|procurement|payables?|ap\b|supplier|vendor|invoices?|disbursements?|payment\s+runs?)\b/i,
+    source: /payable|purchase|procure|disburse/i,
+  },
+  {
+    scope:
+      /\b(general(?:\s+ledger|\s+journal)?|journals?|gl\b|manual\s+journals?|adjusting|reclass\w*|accruals?|period[- ]end|month[- ]end|year[- ]end|close)\b/i,
+    source: /^general|journal/i,
+  },
+  { scope: /\b(payroll|salar\w*|wages?|hr|compensation)\b/i, source: /payroll/i },
+  {
+    scope: /\b(sales|revenue|receivables?|ar\b|billing|customers?|credit\s+notes?|cash\s+receipts?)\b/i,
+    source: /sales|receivable|receipt|billing/i,
+  },
+  { scope: /\b(treasury|cash\s+management|financing)\b/i, source: /treasury/i },
+  { scope: /\b(wires?|bank\s+transfers?)\b/i, source: /treasury|general|property/i },
+  { scope: /\b(property|lease|rent|facilities|real\s+estate)\b/i, source: /property/i },
+  { scope: /\b(inventory|stock|warehouse|goods\s+receipt|stores)\b/i, source: /inventory/i },
+];
+
+/**
+ * Checks whether a delegation covers an entry on `day` (inclusive of both boundary dates), respecting
+ * any domain restriction and currency-agnostic amount ceiling stated in `scope` or `approvalLimit`.
+ */
+export function delegationCovers(d: DelegationWindow, day: string, source?: string, amount?: number): boolean {
+  const from = "validFrom" in d ? d.validFrom : d[0];
+  const to = "validFrom" in d ? d.validTo : d[1];
+  const rawScope = ("validFrom" in d ? (d.scope ?? "") : (d[2] ?? "")).trim();
+  const rawLimit = "validFrom" in d ? (d.approvalLimit ?? null) : null;
+
+  if (!day || !from || !to || day < from || day > to) return false;
+
+  // Amount ceiling check (currency-agnostic, inclusive: amount <= cap).
+  if (amount !== undefined && Number.isFinite(amount)) {
+    let cap: number | null = null;
+    if (typeof rawLimit === "number" && Number.isFinite(rawLimit) && rawLimit > 0) {
+      cap = rawLimit;
+    } else if (typeof rawLimit === "string" && rawLimit.trim() && !/unlimited/i.test(rawLimit)) {
+      const n = Number(rawLimit.replaceAll(",", "").replace(/[^\d.]/g, ""));
+      if (Number.isFinite(n) && n > 0) cap = n;
+    }
+    const scopeCapMatch = !/unlimited/i.test(rawScope) ? rawScope.match(DELEGATION_CAP_RE) : null;
+    if (scopeCapMatch) {
+      const n = Number(scopeCapMatch[1]!.replaceAll(",", ""));
+      if (Number.isFinite(n) && n > 0) cap = cap === null ? n : Math.min(cap, n);
+    }
+    if (cap !== null && amount > cap + 1e-6) return false;
+  }
+
+  // Domain check when entry source is supplied and the scope names specific ledger domain(s).
+  if (source && rawScope) {
+    const domainText = rawScope.replace(DELEGATION_CAP_RE, "").trim();
+    if (domainText && !BROAD_DELEGATION_SCOPE_RE.test(domainText)) {
+      const matchedDomains = DELEGATION_DOMAINS.filter((dom) => dom.scope.test(domainText));
+      if (matchedDomains.length > 0) {
+        if (!matchedDomains.some((dom) => dom.source.test(source))) return false;
+      }
+    }
+  }
+
+  return true;
+}
+
 export type ProofContext = {
   /** Document IDs our team received (only those can be cited, API rule). */
   received: Set<string>;
@@ -25,8 +102,10 @@ export type ProofContext = {
   docText: Map<string, string>;
   /** Posting date per ledger entry; an entry missing here does not exist. */
   entryDate: Map<string, string>;
-  /** Delegation windows [from, to] (ISO dates) per person (delegations/all.csv). */
-  delegations: Map<string, [string, string][]>;
+  /** Optional entry source & amount metadata for scope- and ceiling-aware delegation checks. */
+  entryMeta?: Map<string, { source?: string; amount?: number }>;
+  /** Delegation windows per person (delegations/all.csv). */
+  delegations: Map<string, DelegationWindow[]>;
 };
 
 /** `document_ids`: the cited documents the check rests on, so each check can open its document. */
@@ -59,37 +138,94 @@ type Finding = { why: string; items: EvidenceItem[] };
 const BENEFIT: { field: RegExp; text?: RegExp; label: string }[] = [
   { field: /\.first_payment$/, label: "account first paid as their payroll or refund" },
   {
-    field: /\.(keyed_address|holder_address)$/,
+    field: /\.(keyed_address|holder_address|address)$/,
     text: /home address/i,
-    label: "account registered at their home address",
+    label: "account or counterparty registered at their home address",
+  },
+  {
+    field: /\.(phone|email)$/,
+    text: /matches personal (?:phone|email) of employee|shares personal (?:phone|email) with undisclosed counterparty/i,
+    label: "counterparty uses employee's personal phone or email (undeclared)",
   },
   { field: /\.bank_change$/, label: "bank details redirected" },
-  { field: /\.(line|amount)$/, text: /overclaimed/i, label: "claimed more than the receipts" },
-  { field: /\.(owner|officer)$/, text: /^employee /i, label: "owns or manages the counterparty (undeclared)" },
-  { field: /\.bank_account$/, text: /also used by p-\d+/i, label: "shares an account with another employee's pay" },
+  {
+    field: /\.(line|amount|claimed)$/,
+    text: /overclaimed|duplicate claim|split claim/i,
+    label: "claimed more than the receipts or claimed/split the same receipt twice",
+  },
+  {
+    field: /\.(owner|officer|account_holder|payee_name|household_member)$/,
+    text: /^(?:employee |household member|owns or controls undisclosed counterparty)/i,
+    label: "owns, manages, or controls the counterparty directly or via a household member (undeclared)",
+  },
+  {
+    field: /\.(bank_account|account_holder)$/,
+    text: /also used by (?:p-\d+|supplier-\d+|customer-\d+)/i,
+    label: "shares a bank account with a counterparty or another employee",
+  },
 ];
 
 /** Reader findings that show a bypassed control or a false record. */
 const CONCEALMENT: { field: RegExp; text?: RegExp; label: string }[] = [
-  { field: /\.forged_approval$/, label: "approval recorded under someone else's ID" },
+  { field: /\.(forged_approval|approval_override)$/, label: "approval recorded under someone else's ID" },
+  { field: /\.control_override$/, label: "control check overridden" },
   { field: /\.(record_created|hr_actions_none)$/, label: "record created without an approved HR action" },
   { field: /\.dup_override$/, label: "duplicate check overridden" },
   { field: /\.bank_change$/, text: /unverified bank notice|tied to/i, label: "bank change without a verified notice" },
   { field: /\.release_hold$/, label: "billing hold released without cover" },
   {
     field: /\.message$/,
-    text: /directed uncovered billing hold release/i,
-    label: "directed a billing hold release without contract cover",
+    text: /directed uncovered billing hold release|directed or coordinated control bypass|directed off-contract side-letter/i,
+    label: "directed or coordinated a control bypass or off-contract side-letter",
   },
-  { field: /\.(keyed_address|holder_address)$/, text: /home address/i, label: "payee set up under another name" },
+  {
+    field: /\.counted_by$/,
+    text: /own stock write-off|without independent verification/i,
+    label: "signed off an unverified or self-approved stock write-off",
+  },
+  {
+    field: /\.(keyed_address|holder_address|address)$/,
+    text: /home address/i,
+    label: "payee set up under another name",
+  },
+  {
+    field: /\.(phone|email)$/,
+    text: /matches personal (?:phone|email) of employee|shares personal (?:phone|email) with undisclosed counterparty/i,
+    label: "undeclared counterparty linked to employee's personal phone or email",
+  },
+  {
+    field: /\.(bank_account|account_holder)$/,
+    text: /also used by (?:supplier-\d+|customer-\d+)/i,
+    label: "counterparty paid to employee's own bank account",
+  },
+  {
+    field: /\.entered_by$/,
+    text: /tied to own/i,
+    label: "entered payee setup tied to their own account or address",
+  },
   { field: /\.first_payment$/, label: "payee account set up under another name" },
-  { field: /\.(line|amount)$/, text: /overclaimed/i, label: "claim above its receipt (false statement)" },
+  {
+    field: /\.(line|amount|claimed)$/,
+    text: /overclaimed|duplicate claim|split claim/i,
+    label: "false expense claim (overclaimed, duplicate, or split receipt)",
+  },
   { field: /\.none$/, label: "no interest declared despite ownership" },
-  { field: /\.(owner|officer)$/, text: /^employee /i, label: "undeclared interest in the counterparty" },
-  { field: /\.accepted_by$/, label: "accepted their own order" },
+  {
+    field: /\.(owner|officer|account_holder|payee_name|household_member)$/,
+    text: /^(?:employee |household member|owns or controls undisclosed counterparty)/i,
+    label: "undeclared interest in the counterparty (direct or via household member)",
+  },
+  { field: /\.accepted_by$/, label: "accepted own order or unlogged goods receipt" },
   { field: /\.onboarded_by$/, label: "onboarded their own company" },
   { field: /\.self_handling$/, label: "says they handled it themselves" },
 ];
+
+const acctRefs = (i: EvidenceItem): string[] =>
+  (
+    `${i.extracted_value ?? ""} ${i.compared_to?.value ?? ""}`.match(
+      /\b(?:[Aa][Cc][Cc][Tt](?:\s*-\s*|\s+)(?:\d[\s-]*){5,}\d|[A-Z]{2}\d{2}(?:[\s-]*[A-Z0-9]{4}){2,7}(?:[\s-]*[A-Z0-9]{1,4})?)\b/g,
+    ) ?? []
+  ).map(normAccount);
 
 function match(rules: typeof BENEFIT, items: EvidenceItem[]): Finding[] {
   // "also used by <the same person>" is their own account in two records, not a link to someone else.
@@ -111,6 +247,36 @@ function match(rules: typeof BENEFIT, items: EvidenceItem[]): Finding[] {
  * distinct supporting documents establish BOTH benefit and concealment (matching `checkProof()`).
  */
 export function isProvenByEvidence(personId: string, evidence: readonly EvidenceItem[]): boolean {
+  // A person record created without an HR action by someone else is a ghost instrument, never the culprit.
+  if (
+    evidence.some(
+      (e) =>
+        e.stance === "supports" &&
+        /\.record_created$/.test(e.field) &&
+        e.extracted_value === personId &&
+        e.person_id !== personId,
+    )
+  ) {
+    return false;
+  }
+  // A terminated employee whose payroll bank account was redirected by someone else is a victim/instrument, not the culprit.
+  const redirectedByOther = new Set(
+    evidence
+      .filter((e) => e.stance === "supports" && e.field === "change_history.bank_change" && e.person_id !== personId)
+      .flatMap(acctRefs),
+  );
+  if (
+    redirectedByOther.size > 0 &&
+    evidence.some(
+      (e) =>
+        e.stance === "supports" &&
+        e.field === "bank_change_history.payroll_bank_change" &&
+        e.person_id === personId &&
+        acctRefs(e).some((a) => redirectedByOther.has(a)),
+    )
+  ) {
+    return false;
+  }
   const supporting = evidence.filter(
     (e) => e.person_id === personId && e.source === "pbc" && e.stance === "supports" && e.document_id,
   );
@@ -118,11 +284,19 @@ export function isProvenByEvidence(personId: string, evidence: readonly Evidence
   const conceal = match(CONCEALMENT, supporting);
   const selfApproval = supporting.filter((i) => i.field.endsWith(".self_approval"));
   if (!benefit.length || (!conceal.length && !selfApproval.length)) return false;
-  const accounts = new Set(
-    benefit.flatMap((b) => b.items.flatMap((i) => (i.extracted_value ?? "").match(/ACCT-\d+/g) ?? [])),
-  );
-  const corroborating = supporting.filter((i) =>
-    ((i.extracted_value ?? "").match(/ACCT-\d+/g) ?? []).some((a) => accounts.has(a)),
+  const accounts = new Set(benefit.flatMap((b) => b.items.flatMap(acctRefs)));
+  const hasBankChange = benefit.some((b) => b.items.some((x) => x.field.endsWith(".bank_change")));
+  // Corroborate with the person's own documents, unattributed counterparty bank records, or the payroll bank change
+  // log for the exact account this person redirected (never an unrelated employee's file).
+  const corroborating = evidence.filter(
+    (i) =>
+      i.source === "pbc" &&
+      i.stance === "supports" &&
+      i.document_id &&
+      (!i.person_id ||
+        i.person_id === personId ||
+        (hasBankChange && i.field === "bank_change_history.payroll_bank_change")) &&
+      acctRefs(i).some((a) => accounts.has(a)),
   );
   const docs = new Set(
     [...benefit, ...conceal, { why: "", items: [...selfApproval, ...corroborating] }].flatMap((f) =>
@@ -193,12 +367,17 @@ export function checkProof(draft: Draft, built: BuildResult, ctx: ProofContext):
     );
 
   const conceal = match(CONCEALMENT, mine);
-  // Self-approval ("approved as" the actor's own ID) only counts outside every delegation window.
+  // Self-approval ("approved as" the actor's own ID or override route) only counts outside every delegation window.
   const windows = ctx.delegations.get(p) ?? [];
-  const self = naming.filter((i) => i.field.endsWith(".forged_approval") && i.stance !== "supports");
+  const self = naming.filter(
+    (i) =>
+      (i.field.endsWith(".forged_approval") && i.stance !== "supports") ||
+      (i.field.endsWith(".self_approval") && i.stance === "supports"),
+  );
   const uncovered = draft.transaction_ids.filter((t) => {
     const day = ctx.entryDate.get(t);
-    return !!day && !windows.some(([f, to]) => f <= day && day <= to);
+    const meta = ctx.entryMeta?.get(t);
+    return !!day && !windows.some((w) => delegationCovers(w, day, meta?.source, meta?.amount));
   });
   if (self.length && uncovered.length)
     conceal.push({
@@ -214,12 +393,14 @@ export function checkProof(draft: Draft, built: BuildResult, ctx: ProofContext):
   );
   if (!conceal.length) missing.push("a bypassed control or false record: change history, journal voucher, disclosures");
 
-  // A second record of the same account (holder, payee setup, statement) corroborates the benefit.
-  const accounts = new Set(
-    benefit.flatMap((b) => b.items.flatMap((i) => (i.extracted_value ?? "").match(/ACCT-\d+/g) ?? [])),
-  );
+  // A second record of the same account (holder, payee setup, statement, or payroll bank change log) corroborates the benefit.
+  const accounts = new Set(benefit.flatMap((b) => b.items.flatMap(acctRefs)));
+  const hasBankChange = benefit.some((b) => b.items.some((x) => x.field.endsWith(".bank_change")));
   const corroborating = items.filter(
-    (i) => i.stance === "supports" && ((i.extracted_value ?? "").match(/ACCT-\d+/g) ?? []).some((a) => accounts.has(a)),
+    (i) =>
+      i.stance === "supports" &&
+      (!i.person_id || i.person_id === p || (hasBankChange && i.field === "bank_change_history.payroll_bank_change")) &&
+      acctRefs(i).some((a) => accounts.has(a)),
   );
   const supportingDocs = new Set(
     [...benefit, ...conceal, { why: "", items: corroborating }].flatMap((f) => f.items.map((i) => i.document_id)),

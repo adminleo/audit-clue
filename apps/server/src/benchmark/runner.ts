@@ -10,6 +10,7 @@
 import type { EvidenceItem, GraphEdge, PatternId } from "@audit-clue/contracts";
 import { buildEvidence, type Directory } from "../evidence/build.ts";
 import { readBundle } from "../evidence/index.ts";
+import { delegationCovers, type DelegationWindow } from "../evidence/proof.ts";
 import type { DocFacts } from "../evidence/types.ts";
 import type { BenchmarkOracle, FreeRecords, InvestigatorResult, ProposedAccusation, RequestTrace } from "./types.ts";
 
@@ -32,7 +33,7 @@ const PERSON_ID_RE = /\((p-\d+)\)/;
 /** Reads the company's POL-EXP second-approval threshold dynamically from free policy HTML. */
 export function parsePolicyExpenseLimit(policies: Record<string, string>, fallback = 500): number {
   const html = policies["policy/POL-EXP.html"] ?? "";
-  const m = html.match(/Second approval[\s\S]{0,120}?(?:USD|EUR|GBP|[$€£])\s*([\d,]+(?:\.\d+)?)/i);
+  const m = html.match(/Second approval[\s\S]{0,120}?(?:USD|EUR|GBP|CHF|CAD|AUD|[$€£])\s*([\d,]+(?:\.\d+)?)/i);
   if (!m) return fallback;
   const parsed = Number(m[1]!.replaceAll(",", ""));
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
@@ -56,14 +57,19 @@ export function runBaselineV0Detectors(free: FreeRecords): CandidateLead[] {
   const titleByPerson = new Map(free.staff.map((p) => [p.personId, p.title]));
   const personByEmpNo = new Map(free.staff.map((p) => [p.employeeNo, p.personId]));
 
-  // Delegation windows by recipient person_id
-  const delegations = new Map<string, Array<[string, string]>>();
+  // Delegation windows by recipient person_id (date window + scope/amount ceiling)
+  const delegations = new Map<string, DelegationWindow[]>();
   for (const d of free.delegations) {
     const to = d.to.match(PERSON_ID_RE)?.[1];
-    if (to) delegations.set(to, [...(delegations.get(to) ?? []), [d.validFrom, d.validTo]]);
+    if (to) {
+      const win: DelegationWindow = { validFrom: d.validFrom, validTo: d.validTo, scope: d.scope };
+      const list = delegations.get(to);
+      if (list) list.push(win);
+      else delegations.set(to, [win]);
+    }
   }
-  const covered = (pid: string, day: string) =>
-    (delegations.get(pid) ?? []).some(([from, to]) => from <= day && day <= to);
+  const covered = (pid: string, day: string, source?: string, amt?: number) =>
+    (delegations.get(pid) ?? []).some((d) => delegationCovers(d, day, source, amt));
 
   // 1. Expense claims clustered in [0.90 * limit, limit) using the company's dynamic POL-EXP threshold
   const expLimit = parsePolicyExpenseLimit(free.policies, 500);
@@ -128,23 +134,30 @@ export function runBaselineV0Detectors(free: FreeRecords): CandidateLead[] {
   }
 
   // 2. Self-approvals outside written delegations
-  const entryMeta = new Map<string, { day: string; prep: string | null; appr: string | null; amt: number }>();
+  const entryMeta = new Map<
+    string,
+    { day: string; source: string; prep: string | null; appr: string | null; amt: number }
+  >();
   for (const line of free.ledger) {
-    const cur = entryMeta.get(line.entryNumber) ?? {
-      day: line.postingDate,
-      prep: line.preparerId,
-      appr: line.approverId,
-      amt: 0,
-    };
+    let cur = entryMeta.get(line.entryNumber);
+    if (!cur) {
+      cur = {
+        day: line.postingDate,
+        source: line.source,
+        prep: line.preparerId,
+        appr: line.approverId,
+        amt: 0,
+      };
+      entryMeta.set(line.entryNumber, cur);
+    }
     cur.amt += line.debit;
-    entryMeta.set(line.entryNumber, cur);
   }
   const selfStats = new Map<string, { n: number; open: string[] }>();
   for (const [txId, m] of entryMeta) {
     if (!m.prep || !titleByPerson.has(m.prep)) continue;
     const st = selfStats.get(m.prep) ?? { n: 0, open: [] };
     st.n += 1;
-    if (m.appr === m.prep && !covered(m.prep, m.day)) st.open.push(txId);
+    if (m.appr === m.prep && !covered(m.prep, m.day, m.source, m.amt)) st.open.push(txId);
     selfStats.set(m.prep, st);
   }
   const selfPop = [...selfStats.keys()];
@@ -178,8 +191,10 @@ export function runBaselineV0Detectors(free: FreeRecords): CandidateLead[] {
     if (!title) continue;
     apprTotal.set(m.appr, (apprTotal.get(m.appr) ?? 0) + 1);
     const limit = limits.get(title);
-    if (limit !== undefined && m.amt > limit && !covered(m.appr, m.day)) {
-      overHits.set(m.appr, [...(overHits.get(m.appr) ?? []), [m.amt, txId]]);
+    if (limit !== undefined && m.amt > limit && !covered(m.appr, m.day, m.source, m.amt)) {
+      const list = overHits.get(m.appr);
+      if (list) list.push([m.amt, txId]);
+      else overHits.set(m.appr, [[m.amt, txId]]);
     }
   }
   const overFlagged = new Set(overHits.keys());
@@ -308,7 +323,9 @@ export function buildAccusationsFromEvidence(leads: CandidateLead[], evidence: E
   const byPerson = new Map<string, EvidenceItem[]>();
   for (const item of evidence) {
     if (!item.person_id || !/^p-\d{5}$/.test(item.person_id) || ghostTargetIds.has(item.person_id)) continue;
-    byPerson.set(item.person_id, [...(byPerson.get(item.person_id) ?? []), item]);
+    const list = byPerson.get(item.person_id);
+    if (list) list.push(item);
+    else byPerson.set(item.person_id, [item]);
   }
   const leadByPerson = new Map<string, CandidateLead>();
   for (const l of leads) if (!leadByPerson.has(l.personId)) leadByPerson.set(l.personId, l);

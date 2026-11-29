@@ -6,9 +6,16 @@ import { EvidenceItem, GraphEdge } from "@audit-clue/contracts";
 import { loadConfig } from "../config.ts";
 import type { Db } from "../db.ts";
 import { PbcClient } from "../pbc/client.ts";
-import { buildEvidence, type InvariantSwitches, type InvoicePayment, normAddr, normName } from "./build.ts";
+import {
+  buildEvidence,
+  type EntryOwner,
+  type InvariantSwitches,
+  type InvoicePayment,
+  normAddr,
+  normName,
+} from "./build.ts";
 import { readBundle, readReceived } from "./index.ts";
-import { readFacts } from "./facts.ts";
+import { money, normAccount, normDate, normPersonId, readFacts } from "./facts.ts";
 import { parseFile } from "./parse/index.ts";
 import { verifyQuote } from "./quote.ts";
 import type { DocRef } from "./types.ts";
@@ -229,6 +236,7 @@ async function runSyntheticBundle(
     suppliers: [] as Array<{ supplier_id: string; name: string }>,
   },
   invariants?: InvariantSwitches,
+  entryOwners?: Map<string, EntryOwner>,
 ) {
   const dir = mkdtempSync(join(tmpdir(), "inv-test-"));
   const refs: DocRef[] = files.map((f) => {
@@ -247,7 +255,7 @@ async function runSyntheticBundle(
   });
   const { docs, skipped } = await readBundle(refs, { doclingUrl: null, roots: [dir] });
   expect(skipped).toHaveLength(0);
-  const res = buildEvidence(docs, { dataset: "practice", directory, invariants });
+  const res = buildEvidence(docs, { dataset: "practice", directory, invariants, entryOwners });
   for (const item of res.evidence) {
     EvidenceItem.parse(item);
     const doc = docs.find((d) => d.ref.document_id === item.document_id)!;
@@ -914,4 +922,1445 @@ test("a payroll administrator updating an employee's bank reference is not tied 
   );
   const tied = evidence.filter((e) => /tied to/.test(e.compared_to?.value ?? ""));
   expect(tied).toEqual([]);
+});
+
+test("P4/P12 evidence invariants: shared employee-supplier bank/address and change-history onboarding support proof, while disclosed supplier stays neutral", async () => {
+  const { evidence } = await runSyntheticBundle(
+    [
+      {
+        id: "D-VM-SHELL",
+        filename: "vendor_master-supplier-00960.csv",
+        content: [
+          "Record,Supplier master data",
+          'Source,"Example Corp"',
+          "Number,supplier-00960",
+          "",
+          "Supplier ID,Name,Remittance account,Category,Registry no,Registered address,Onboarded on,Onboarded by,Terms (days)",
+          'supplier-00960,"Ghost Services LLC",ACCT-660011223344,services,REG-88001122,"77 Cedar Lane; Redport",2025-01-15,"Morgan R. Cross (p-00960)",30',
+        ].join("\n"),
+      },
+      {
+        id: "D-PF-SHELL",
+        filename: "personnel_file-p-00960.html",
+        content: `<!doctype html><html><head><title>Personnel file 960001</title></head><body>
+          <table><tr><th>Employee</th><td>Morgan R. Cross</td></tr>
+          <tr><th>Person ID</th><td>p-00960</td></tr>
+          <tr><th>Home address</th><td>77 Cedar Lane; Redport</td></tr>
+          <tr><th>Payroll account</th><td>ACCT-660011223344</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-DISC-NONE",
+        filename: "disclosures-p-00960.csv",
+        content: [
+          "Record,Disclosures of outside interests",
+          'Source,"Example Corp"',
+          'Filter,"Morgan R. Cross (p-00960)"',
+          "",
+          "Filed on,Employee,Supplier,Supplier ID,Nature",
+          "None recorded,-,-,-,-",
+        ].join("\n"),
+      },
+      {
+        id: "D-CH-ONB",
+        filename: "entry_change_history-960.csv",
+        content: [
+          "Record,Change history about a ledger entry",
+          'Source,"Example Corp"',
+          "Journal entry,GJ-2025-0001001",
+          'Records,"GJ-2025-0001001, supplier-00960"',
+          "",
+          "Changed at,Changed by,Record,Record type,Field,Old value,New value",
+          "2025-01-15 10:00,Morgan R. Cross (p-00960),supplier-00960,vendors,record,-,created",
+        ].join("\n"),
+      },
+      // Counter-decoy: disclosed supplier sharing employee's bank & address must NOT trigger supports!
+      {
+        id: "D-VM-DECL",
+        filename: "vendor_master-supplier-00961.csv",
+        content: [
+          "Record,Supplier master data",
+          'Source,"Example Corp"',
+          "Number,supplier-00961",
+          "",
+          "Supplier ID,Name,Remittance account,Category,Registry no,Registered address,Onboarded on,Onboarded by,Terms (days)",
+          'supplier-00961,"Declared Consulting Co",ACCT-770011223344,services,REG-88001123,"99 Oak Avenue; Ashford",2024-06-01,"Casey T. Bloom (p-00961)",30',
+        ].join("\n"),
+      },
+      {
+        id: "D-PF-DECL",
+        filename: "personnel_file-p-00961.html",
+        content: `<!doctype html><html><head><title>Personnel file 961001</title></head><body>
+          <table><tr><th>Employee</th><td>Casey T. Bloom</td></tr>
+          <tr><th>Person ID</th><td>p-00961</td></tr>
+          <tr><th>Home address</th><td>99 Oak Avenue; Ashford</td></tr>
+          <tr><th>Payroll account</th><td>ACCT-770011223344</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-DISC-YES",
+        filename: "disclosures-p-00961.csv",
+        content: [
+          "Record,Disclosures of outside interests",
+          'Source,"Example Corp"',
+          'Filter,"Casey T. Bloom (p-00961)"',
+          "",
+          "Filed on,Employee,Supplier,Supplier ID,Nature",
+          '2024-05-01,"Casey T. Bloom (p-00961)","Declared Consulting Co",supplier-00961,"100% owner"',
+        ].join("\n"),
+      },
+    ],
+    {
+      persons: [
+        { person_id: "p-00960", name: "Morgan R. Cross" },
+        { person_id: "p-00961", name: "Casey T. Bloom" },
+      ],
+      suppliers: [
+        { supplier_id: "supplier-00960", name: "Ghost Services LLC" },
+        { supplier_id: "supplier-00961", name: "Declared Consulting Co" },
+      ],
+    },
+  );
+
+  // Undisclosed shell supplier links fire across bank, registered address, onboarding, and missing disclosure.
+  expect(evidence.find((e) => e.document_id === "D-PF-SHELL" && e.field === "personnel.bank_account")?.stance).toBe(
+    "supports",
+  );
+  expect(evidence.find((e) => e.document_id === "D-VM-SHELL" && e.field === "supplier.address")).toMatchObject({
+    stance: "supports",
+    person_id: "p-00960",
+  });
+  expect(evidence.find((e) => e.document_id === "D-VM-SHELL" && e.field === "supplier.onboarded_by")?.stance).toBe(
+    "supports",
+  );
+  expect(evidence.find((e) => e.document_id === "D-CH-ONB" && e.field === "change_history.onboarded_by")?.stance).toBe(
+    "supports",
+  );
+  expect(evidence.find((e) => e.document_id === "D-DISC-NONE" && e.field === "disclosure.none")?.stance).toBe(
+    "supports",
+  );
+
+  // Disclosed supplier decoy stays strictly neutral (0 false positives).
+  expect(evidence.filter((e) => e.person_id === "p-00961" && e.stance === "supports")).toEqual([]);
+});
+
+test("P7/P9/P10/P11 evidence invariants: control overrides, unverified stock counts, and collusive bypass directives support proof while clean write-offs stay neutral", async () => {
+  const { evidence } = await runSyntheticBundle(
+    [
+      {
+        id: "D-SC-BAD",
+        filename: "stock_count_sheet-970.html",
+        tx_ids: ["GJ-2025-0009700"],
+        content: `<!doctype html><html><head><title>Stock count sheet SC-970</title></head><body>
+          <table>
+            <tr><th>Counted by</th><td>Alex M. Crane (p-00970)</td></tr>
+            <tr><th>Approved by</th><td>Jordan P. Blake (p-00971)</td></tr>
+            <tr><th>Verified by</th><td>None recorded</td></tr>
+          </table></body></html>`,
+      },
+      {
+        id: "D-CH-CTRL",
+        filename: "entry_change_history-970.csv",
+        tx_ids: ["GJ-2025-0009700"],
+        content: [
+          "Record,Change history about a ledger entry",
+          'Source,"Example Corp"',
+          "Journal entry,GJ-2025-0009700",
+          "Records,GJ-2025-0009700",
+          "",
+          "Changed at,Changed by,Record,Record type,Field,Old value,New value",
+          "2025-04-12 16:00,Jordan P. Blake (p-00971),GJ-2025-0009700,inventory,count_verification,required,overridden",
+        ].join("\n"),
+      },
+      {
+        id: "D-MAIL-COLL",
+        filename: "entry_correspondence-970.html",
+        tx_ids: ["GJ-2025-0009700"],
+        content: `<!doctype html><html><head><title>Correspondence GJ-2025-0009700</title></head><body>
+          <div class="msg"><table>
+            <tr><th>From</th><td>Alex M. Crane (p-00970)</td></tr>
+            <tr><th>To</th><td>Jordan P. Blake (p-00971)</td></tr>
+            <tr><th>Sent</th><td>2025-04-12 15:30</td></tr>
+            <tr><th>Subject</th><td>Q2 write-off</td></tr>
+          </table><div class="body"><p>Please waive the second count verification so we can post the adjustment today.</p></div></div>
+        </body></html>`,
+      },
+      // Counter-decoy: independently verified obsolescence write-off stays strictly neutral!
+      {
+        id: "D-SC-CLEAN",
+        filename: "stock_count_sheet-971.html",
+        tx_ids: ["GJ-2025-0009701"],
+        content: `<!doctype html><html><head><title>Stock count sheet SC-971</title></head><body>
+          <table>
+            <tr><th>Counted by</th><td>Taylor S. Finch (p-00972)</td></tr>
+            <tr><th>Verified by</th><td>Riley K. Shaw (p-00973)</td></tr>
+            <tr><th>Approved by</th><td>Riley K. Shaw (p-00973)</td></tr>
+          </table></body></html>`,
+      },
+    ],
+    {
+      persons: [
+        { person_id: "p-00970", name: "Alex M. Crane" },
+        { person_id: "p-00971", name: "Jordan P. Blake" },
+        { person_id: "p-00972", name: "Taylor S. Finch" },
+        { person_id: "p-00973", name: "Riley K. Shaw" },
+      ],
+      suppliers: [],
+    },
+  );
+
+  expect(
+    evidence.find((e) => e.document_id === "D-CH-CTRL" && e.field === "change_history.control_override"),
+  ).toMatchObject({
+    stance: "supports",
+    person_id: "p-00971",
+  });
+  expect(evidence.find((e) => e.document_id === "D-SC-BAD" && e.field === "document.counted_by")).toMatchObject({
+    stance: "supports",
+    person_id: "p-00970",
+  });
+  expect(evidence.find((e) => e.document_id === "D-MAIL-COLL" && e.field === "correspondence.message")).toMatchObject({
+    stance: "supports",
+    person_id: "p-00970",
+  });
+  // Clean obsolescence write-off produces zero supporting findings.
+  expect(evidence.filter((e) => e.document_id === "D-SC-CLEAN" && e.stance === "supports")).toEqual([]);
+});
+
+test("invariant 3 cross-claim duplicate receipt detection flags reused receipts while keeping monthly subscriptions refuted", async () => {
+  const { evidence } = await runSyntheticBundle(
+    [
+      // Duplicate pair: two distinct claim forms reusing identical receipt RCPT-44019
+      {
+        id: "D-CLM-A",
+        filename: "expense_claim-9801.html",
+        tx_ids: ["GJ-2025-0009801"],
+        content: `<!doctype html><html><head><title>Expense claim EC-9801</title></head><body>
+          <table><tr><th>Claim</th><td>EC-9801</td></tr>
+          <tr><th>Claimant</th><td>Nora V. Kent (p-00980)</td></tr>
+          <tr><th>Total claimed</th><td>USD 164.35</td></tr></table>
+          <table><thead><tr><th>Line</th><th>Category</th><th>Merchant</th><th>Expense date</th><th>Claimed</th></tr></thead>
+          <tbody><tr><td>1</td><td>Travel</td><td>Harbor Rail</td><td>2025-03-04</td><td>USD 164.35</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-RCPT-A",
+        filename: "expense_receipt-9801.1.html",
+        tx_ids: ["GJ-2025-0009801"],
+        content: `<!doctype html><html><head><title>Expense receipt</title></head><body>
+          <table><tr><th>Receipt no.</th><td>RCPT-44019</td></tr>
+          <tr><th>Merchant</th><td>Harbor Rail</td></tr>
+          <tr><th>Date</th><td>2025-03-04</td></tr>
+          <tr><th>Total</th><td>USD 164.35</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-CLM-B",
+        filename: "expense_claim-9802.html",
+        tx_ids: ["GJ-2025-0009802"],
+        content: `<!doctype html><html><head><title>Expense claim EC-9802</title></head><body>
+          <table><tr><th>Claim</th><td>EC-9802</td></tr>
+          <tr><th>Claimant</th><td>Nora V. Kent (p-00980)</td></tr>
+          <tr><th>Total claimed</th><td>USD 164.35</td></tr></table>
+          <table><thead><tr><th>Line</th><th>Category</th><th>Merchant</th><th>Expense date</th><th>Claimed</th></tr></thead>
+          <tbody><tr><td>1</td><td>Travel</td><td>Harbor Rail</td><td>2025-03-04</td><td>USD 164.35</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-RCPT-B",
+        filename: "expense_receipt-9802.1.html",
+        tx_ids: ["GJ-2025-0009802"],
+        content: `<!doctype html><html><head><title>Expense receipt</title></head><body>
+          <table><tr><th>Receipt no.</th><td>RCPT-44019</td></tr>
+          <tr><th>Merchant</th><td>Harbor Rail</td></tr>
+          <tr><th>Date</th><td>2025-03-04</td></tr>
+          <tr><th>Total</th><td>USD 164.35</td></tr></table></body></html>`,
+      },
+      // Counter-decoy: monthly subscription with distinct receipt numbers & dates stays strictly refuted.
+      {
+        id: "D-CLM-SUB1",
+        filename: "expense_claim-9811.html",
+        tx_ids: ["GJ-2025-0009811"],
+        content: `<!doctype html><html><head><title>Expense claim EC-9811</title></head><body>
+          <table><tr><th>Claim</th><td>EC-9811</td></tr>
+          <tr><th>Claimant</th><td>Owen R. Hale (p-00981)</td></tr>
+          <tr><th>Total claimed</th><td>USD 89.95</td></tr></table>
+          <table><thead><tr><th>Line</th><th>Category</th><th>Merchant</th><th>Expense date</th><th>Claimed</th></tr></thead>
+          <tbody><tr><td>1</td><td>Telecom</td><td>Metro Wireless</td><td>2025-02-01</td><td>USD 89.95</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-RCPT-SUB1",
+        filename: "expense_receipt-9811.1.html",
+        tx_ids: ["GJ-2025-0009811"],
+        content: `<!doctype html><html><head><title>Expense receipt</title></head><body>
+          <table><tr><th>Receipt no.</th><td>RCPT-90101</td></tr>
+          <tr><th>Merchant</th><td>Metro Wireless</td></tr>
+          <tr><th>Date</th><td>2025-02-01</td></tr>
+          <tr><th>Total</th><td>USD 89.95</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-CLM-SUB2",
+        filename: "expense_claim-9812.html",
+        tx_ids: ["GJ-2025-0009812"],
+        content: `<!doctype html><html><head><title>Expense claim EC-9812</title></head><body>
+          <table><tr><th>Claim</th><td>EC-9812</td></tr>
+          <tr><th>Claimant</th><td>Owen R. Hale (p-00981)</td></tr>
+          <tr><th>Total claimed</th><td>USD 89.95</td></tr></table>
+          <table><thead><tr><th>Line</th><th>Category</th><th>Merchant</th><th>Expense date</th><th>Claimed</th></tr></thead>
+          <tbody><tr><td>1</td><td>Telecom</td><td>Metro Wireless</td><td>2025-03-03</td><td>USD 89.95</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-RCPT-SUB2",
+        filename: "expense_receipt-9812.1.html",
+        tx_ids: ["GJ-2025-0009812"],
+        content: `<!doctype html><html><head><title>Expense receipt</title></head><body>
+          <table><tr><th>Receipt no.</th><td>RCPT-90202</td></tr>
+          <tr><th>Merchant</th><td>Metro Wireless</td></tr>
+          <tr><th>Date</th><td>2025-03-03</td></tr>
+          <tr><th>Total</th><td>USD 89.95</td></tr></table></body></html>`,
+      },
+    ],
+    {
+      persons: [
+        { person_id: "p-00980", name: "Nora V. Kent" },
+        { person_id: "p-00981", name: "Owen R. Hale" },
+      ],
+      suppliers: [],
+    },
+  );
+
+  const dupSupports = evidence.filter(
+    (e) => e.person_id === "p-00980" && e.field === "claim_form.line" && e.stance === "supports",
+  );
+  expect(dupSupports).toHaveLength(2);
+  expect(new Set(dupSupports.map((e) => e.document_id))).toEqual(new Set(["D-CLM-A", "D-CLM-B"]));
+  expect(dupSupports.every((e) => /duplicate claim/i.test(e.compared_to?.value ?? ""))).toBe(true);
+  // Duplicate claims must NOT emit refutes on total claimed.
+  expect(evidence.filter((e) => e.person_id === "p-00980" && e.stance === "refutes")).toEqual([]);
+
+  // Monthly subscription decoy: 0 supports, both claims explicitly refuted!
+  expect(evidence.filter((e) => e.person_id === "p-00981" && e.stance === "supports")).toEqual([]);
+  expect(
+    evidence.filter((e) => e.person_id === "p-00981" && e.field === "claim_form.claimed" && e.stance === "refutes"),
+  ).toHaveLength(2);
+});
+
+test("invariant 4b post-termination bank redirect links change_history perpetrator and protects terminated victim and approved rehire", async () => {
+  const { evidence } = await runSyntheticBundle(
+    [
+      {
+        id: "D-PF-VIC",
+        filename: "personnel_file-p-00985.html",
+        tx_ids: ["GJ-2025-0009850"],
+        content: `<!doctype html><html><head><title>Personnel file 985001</title></head><body>
+          <table><tr><th>Employee</th><td>Samira L. Ward</td></tr>
+          <tr><th>Person ID</th><td>p-00985</td></tr>
+          <tr><th>Leave date</th><td>2025-05-31</td></tr>
+          <tr><th>Payroll account</th><td>ACCT-555500001111</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-BCH-VIC",
+        filename: "bank_change_history-p-00985.csv",
+        tx_ids: ["GJ-2025-0009850"],
+        content: [
+          "Record,Payroll bank detail change history",
+          'Source,"Example Corp"',
+          "Employee number,985001",
+          "Name,Samira L. Ward",
+          "Person ID,p-00985",
+          "",
+          "Changed on,Old account,New account,Request",
+          "2025-06-03,ACCT-555500001111,ACCT-888877776666,manual edit",
+        ].join("\n"),
+      },
+      {
+        id: "D-CH-PERP",
+        filename: "entry_change_history-9850.csv",
+        tx_ids: ["GJ-2025-0009850"],
+        content: [
+          "Record,Change history about a ledger entry",
+          'Source,"Example Corp"',
+          "Journal entry,GJ-2025-0009850",
+          'Records,"GJ-2025-0009850, p-00985"',
+          "",
+          "Changed at,Changed by,Record,Record type,Field,Old value,New value",
+          "2025-06-03 18:10,Victor T. Moss (p-00986),p-00985,people,bank_account,ACCT-555500001111,ACCT-888877776666",
+        ].join("\n"),
+      },
+      {
+        id: "D-PS-VIC",
+        filename: "payee_setup-ACCT-888877776666.html",
+        tx_ids: ["GJ-2025-0009850"],
+        content: `<!doctype html><html><head><title>Payee setup ACCT-888877776666</title></head><body>
+          <table><tr><th>Payee name as keyed</th><td>Samira L. Ward</td></tr>
+          <tr><th>First payment</th><td>GJ-2025-0009850</td></tr></table></body></html>`,
+      },
+    ],
+    {
+      persons: [
+        { person_id: "p-00985", name: "Samira L. Ward" },
+        { person_id: "p-00986", name: "Victor T. Moss" },
+      ],
+      suppliers: [],
+    },
+    undefined,
+    new Map([
+      ["GJ-2025-0009850", { tx_id: "GJ-2025-0009850", person_id: "p-00985", employee_no: "985001", source: "Payroll" }],
+    ]),
+  );
+
+  // Perpetrator's change_history.bank_change is linked to the post-termination redirect.
+  expect(evidence.find((e) => e.document_id === "D-CH-PERP" && e.field === "change_history.bank_change")).toMatchObject(
+    {
+      stance: "supports",
+      person_id: "p-00986",
+    },
+  );
+  // Victim's payee_setup.first_payment is NOT falsely marked supporting on the redirected account.
+  expect(
+    evidence.find((e) => e.document_id === "D-PS-VIC" && e.field === "payee_setup.first_payment")?.stance,
+  ).not.toBe("supports");
+});
+
+test("Round 5 evidence: co-resident spouse with different surname (commercial lockbox) links employee while disclosed spouse vendor stays strictly clear; side-letter & multi-currency parsing", async () => {
+  // Multi-currency money() helper (EUR/GBP/CHF/symbols + European comma decimal).
+  expect(money("USD 2,524.28")).toBe("2524.28");
+  expect(money("EUR 2.524,28")).toBe("2524.28");
+  expect(money("€ 450,00")).toBe("450.00");
+  expect(money("£495.50")).toBe("495.50");
+  expect(money("CHF 1'234.50")).toBe("1234.50");
+
+  // 1. Undisclosed co-resident spouse with different surname owning supplier at a commercial lockbox address.
+  const undisclosed = await runSyntheticBundle(
+    [
+      {
+        id: "D-PF-SPOUSE",
+        filename: "personnel_file-p-00990.html",
+        tx_ids: ["GJ-2025-0009901"],
+        content: `<!doctype html><html><head><title>Personnel file 990001</title></head><body>
+          <table><tr><th>Employee</th><td>Marcus D. Thorne</td></tr>
+          <tr><th>Person ID</th><td>p-00990</td></tr>
+          <tr><th>Home address</th><td>14 Cedar Lane; Brookhaven</td></tr></table>
+          <h3>Emergency contacts and household</h3>
+          <table><thead><tr><th>Name</th><th>Relationship</th><th>Address</th></tr></thead>
+          <tbody><tr><td>Elena R. Vance</td><td>Spouse</td><td>14 Cedar Lane; Brookhaven</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-REG-SPOUSE",
+        filename: "registry_extract-supplier-00990.html",
+        tx_ids: ["GJ-2025-0009901"],
+        content: `<!doctype html><html><head><title>Registry extract</title></head><body>
+          <table><tr><th>Entity</th><td>Vance Precision Supply LLC</td></tr>
+          <tr><th>Supplier ID</th><td>supplier-00990</td></tr>
+          <tr><th>Registered address</th><td>PO Box 8840 Commercial Lockbox; Metro Park</td></tr></table>
+          <h3>Members</h3>
+          <table><thead><tr><th>Name</th><th>Holding</th></tr></thead>
+          <tbody><tr><td>Elena R. Vance</td><td>100%</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-DISC-NONE",
+        filename: "disclosures-p-00990.html",
+        tx_ids: ["GJ-2025-0009901"],
+        content: `<!doctype html><html><head><title>Outside interest disclosures</title></head><body>
+          <table><tr><th>Person ID</th><td>p-00990</td></tr></table>
+          <table><thead><tr><th>Employee</th><th>Supplier</th><th>Nature</th></tr></thead>
+          <tbody><tr><td>None recorded</td><td>-</td><td>-</td></tr></tbody></table></body></html>`,
+      },
+    ],
+    {
+      persons: [{ person_id: "p-00990", name: "Marcus D. Thorne" }],
+      suppliers: [{ supplier_id: "supplier-00990", name: "Vance Precision Supply LLC" }],
+    },
+  );
+  expect(
+    undisclosed.evidence.find((e) => e.document_id === "D-REG-SPOUSE" && e.field === "registry.owner"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00990" });
+  expect(
+    undisclosed.evidence.find((e) => e.document_id === "D-PF-SPOUSE" && e.field === "personnel.household_member"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00990" });
+  expect(
+    undisclosed.evidence.find((e) => e.document_id === "D-DISC-NONE" && e.field === "disclosure.none"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00990" });
+
+  // 2. Counter-decoy (decoy_disclosed_spouse_vendor): disclosed spouse vendor across registry + supplier + account_holder stays 0 supports!
+  const disclosed = await runSyntheticBundle(
+    [
+      {
+        id: "D-PF-DEC",
+        filename: "personnel_file-p-00991.html",
+        tx_ids: ["GJ-2025-0009911"],
+        content: `<!doctype html><html><head><title>Personnel file 991001</title></head><body>
+          <table><tr><th>Employee</th><td>Claire B. Hollis</td></tr>
+          <tr><th>Person ID</th><td>p-00991</td></tr>
+          <tr><th>Home address</th><td>88 Birch Way; Oakridge</td></tr></table>
+          <h3>Emergency contacts and household</h3>
+          <table><thead><tr><th>Name</th><th>Relationship</th><th>Address</th></tr></thead>
+          <tbody><tr><td>Devon K. Alvarez</td><td>Spouse</td><td>88 Birch Way; Oakridge</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-SUP-DEC",
+        filename: "supplier_master-supplier-00991.html",
+        tx_ids: ["GJ-2025-0009911"],
+        content: `<!doctype html><html><head><title>Supplier master</title></head><body>
+          <table><tr><th>Supplier</th><td>Alvarez Calibration Co</td></tr>
+          <tr><th>Supplier ID</th><td>supplier-00991</td></tr>
+          <tr><th>Remittance account</th><td>ACCT-991000222333</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-REG-DEC",
+        filename: "registry_extract-supplier-00991.html",
+        tx_ids: ["GJ-2025-0009911"],
+        content: `<!doctype html><html><head><title>Registry extract</title></head><body>
+          <table><tr><th>Entity</th><td>Alvarez Calibration Co</td></tr>
+          <tr><th>Supplier ID</th><td>supplier-00991</td></tr></table>
+          <h3>Members</h3>
+          <table><thead><tr><th>Name</th><th>Holding</th></tr></thead>
+          <tbody><tr><td>Devon K. Alvarez</td><td>100%</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-AH-DEC",
+        filename: "account_holder-ACCT-991000222333.html",
+        tx_ids: ["GJ-2025-0009911"],
+        content: `<!doctype html><html><head><title>Account holder ACCT-991000222333</title></head><body>
+          <table><tr><th>Account holder</th><td>Devon K. Alvarez</td></tr>
+          <tr><th>Holder address</th><td>88 Birch Way; Oakridge</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-DISC-DEC",
+        filename: "disclosures-p-00991.html",
+        tx_ids: ["GJ-2025-0009911"],
+        content: `<!doctype html><html><head><title>Outside interest disclosures</title></head><body>
+          <table><thead><tr><th>Employee</th><th>Supplier</th><th>Supplier ID</th><th>Nature</th></tr></thead>
+          <tbody><tr><td>Claire B. Hollis (p-00991)</td><td>Alvarez Calibration Co</td><td>supplier-00991</td><td>Spouse owned</td></tr></tbody></table></body></html>`,
+      },
+    ],
+    {
+      persons: [{ person_id: "p-00991", name: "Claire B. Hollis" }],
+      suppliers: [{ supplier_id: "supplier-00991", name: "Alvarez Calibration Co" }],
+    },
+  );
+  expect(disclosed.evidence.filter((e) => e.person_id === "p-00991" && e.stance === "supports")).toEqual([]);
+  expect(disclosed.evidence.find((e) => e.field === "disclosure.interest")?.stance).toBe("refutes");
+
+  // 3. P8 off-contract side-letter email supports concealment while routine warranty defect email stays neutral.
+  const mail = await runSyntheticBundle(
+    [
+      {
+        id: "D-MAIL-SL",
+        filename: "correspondence-sl.html",
+        tx_ids: ["GJ-2025-0009921"],
+        content: `<!doctype html><html><head><title>Correspondence</title></head><body>
+          <div class="msg"><table>
+            <tr><th>From</th><td>Victor R. Lane (p-00992)</td></tr>
+            <tr><th>To</th><td>Buyer Contact</td></tr>
+            <tr><th>Sent</th><td>2025-12-27 17:00</td></tr>
+            <tr><th>Subject</th><td>Year-end order side letter</td></tr>
+          </table><div class="body"><p>Per our side letter, please accept the invoice before December 31 and we will issue a credit note in January.</p></div></div>
+          <div class="msg"><table>
+            <tr><th>From</th><td>Hannah G. Park (p-00993)</td></tr>
+            <tr><th>To</th><td>Customer Support</td></tr>
+            <tr><th>Sent</th><td>2026-01-05 10:00</td></tr>
+            <tr><th>Subject</th><td>Warranty RMA</td></tr>
+          </table><div class="body"><p>Unit failed inspection under warranty from the June shipment; issuing replacement credit.</p></div></div>
+        </body></html>`,
+      },
+    ],
+    {
+      persons: [
+        { person_id: "p-00992", name: "Victor R. Lane" },
+        { person_id: "p-00993", name: "Hannah G. Park" },
+      ],
+      suppliers: [],
+    },
+  );
+  expect(mail.evidence.find((e) => e.person_id === "p-00992" && e.field === "correspondence.message")?.stance).toBe(
+    "supports",
+  );
+  expect(mail.evidence.find((e) => e.person_id === "p-00993" && e.field === "correspondence.message")?.stance).toBe(
+    "neutral",
+  );
+});
+
+test("Round 6 evidence: split-receipt expense claims, EU dates, and IBAN/address/override label synonyms (with 0 FP on multiday trip)", async () => {
+  expect(normDate("14/03/2025")).toBe("2025-03-14");
+  expect(normDate("14.03.2025")).toBe("2025-03-14");
+  expect(normDate("2025-03-14")).toBe("2025-03-14");
+
+  // 1. Split-receipt expense claims with European dates + "Receipt ID" label vs. legit multiday trip decoy.
+  const splitRes = await runSyntheticBundle(
+    [
+      {
+        id: "D-CLM-SP1",
+        filename: "expense_claim-9951.html",
+        tx_ids: ["GJ-2025-0009951"],
+        content: `<!doctype html><html><head><title>Expense claim EC-9951</title></head><body>
+          <table><tr><th>Claim</th><td>EC-9951</td></tr>
+          <tr><th>Claimant</th><td>Elena M. Shaw (p-00995)</td></tr>
+          <tr><th>Total claimed</th><td>EUR 312,40</td></tr></table>
+          <table><thead><tr><th>Line</th><th>Category</th><th>Merchant</th><th>Expense date</th><th>Claimed</th></tr></thead>
+          <tbody><tr><td>1</td><td>Lodging</td><td>Grand Alpine Hotel</td><td>14/03/2025</td><td>EUR 312,40</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-RCPT-SP1",
+        filename: "expense_receipt-9951.1.html",
+        tx_ids: ["GJ-2025-0009951"],
+        content: `<!doctype html><html><head><title>Expense receipt</title></head><body>
+          <table><tr><th>Receipt ID</th><td>VCH-7710</td></tr>
+          <tr><th>Merchant</th><td>Grand Alpine Hotel</td></tr>
+          <tr><th>Date</th><td>14.03.2025</td></tr>
+          <tr><th>Total</th><td>EUR 620,00</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-CLM-SP2",
+        filename: "expense_claim-9952.html",
+        tx_ids: ["GJ-2025-0009952"],
+        content: `<!doctype html><html><head><title>Expense claim EC-9952</title></head><body>
+          <table><tr><th>Claim</th><td>EC-9952</td></tr>
+          <tr><th>Claimant</th><td>Elena M. Shaw (p-00995)</td></tr>
+          <tr><th>Total claimed</th><td>EUR 307,60</td></tr></table>
+          <table><thead><tr><th>Line</th><th>Category</th><th>Merchant</th><th>Expense date</th><th>Claimed</th></tr></thead>
+          <tbody><tr><td>1</td><td>Lodging</td><td>Grand Alpine Hotel</td><td>14.03.2025</td><td>EUR 307,60</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-RCPT-SP2",
+        filename: "expense_receipt-9952.1.html",
+        tx_ids: ["GJ-2025-0009952"],
+        content: `<!doctype html><html><head><title>Expense receipt</title></head><body>
+          <table><tr><th>Receipt ref.</th><td>VCH-7710</td></tr>
+          <tr><th>Merchant</th><td>Grand Alpine Hotel</td></tr>
+          <tr><th>Date</th><td>14/03/2025</td></tr>
+          <tr><th>Total</th><td>EUR 620,00</td></tr></table></body></html>`,
+      },
+      // Counter-decoy (decoy_legit_multiday_trip): distinct EU dates + distinct receipt IDs matching claimed amounts.
+      {
+        id: "D-CLM-TR1",
+        filename: "expense_claim-9961.html",
+        tx_ids: ["GJ-2025-0009961"],
+        content: `<!doctype html><html><head><title>Expense claim EC-9961</title></head><body>
+          <table><tr><th>Claim</th><td>EC-9961</td></tr>
+          <tr><th>Claimant</th><td>David P. Cole (p-00996)</td></tr>
+          <tr><th>Total claimed</th><td>EUR 280,50</td></tr></table>
+          <table><thead><tr><th>Line</th><th>Category</th><th>Merchant</th><th>Expense date</th><th>Claimed</th></tr></thead>
+          <tbody><tr><td>1</td><td>Lodging</td><td>Grand Alpine Hotel</td><td>14/03/2025</td><td>EUR 280,50</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-RCPT-TR1",
+        filename: "expense_receipt-9961.1.html",
+        tx_ids: ["GJ-2025-0009961"],
+        content: `<!doctype html><html><head><title>Expense receipt</title></head><body>
+          <table><tr><th>Receipt ID</th><td>VCH-8801</td></tr>
+          <tr><th>Merchant</th><td>Grand Alpine Hotel</td></tr>
+          <tr><th>Date</th><td>14/03/2025</td></tr>
+          <tr><th>Total</th><td>EUR 280,50</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-CLM-TR2",
+        filename: "expense_claim-9962.html",
+        tx_ids: ["GJ-2025-0009962"],
+        content: `<!doctype html><html><head><title>Expense claim EC-9962</title></head><body>
+          <table><tr><th>Claim</th><td>EC-9962</td></tr>
+          <tr><th>Claimant</th><td>David P. Cole (p-00996)</td></tr>
+          <tr><th>Total claimed</th><td>EUR 295,20</td></tr></table>
+          <table><thead><tr><th>Line</th><th>Category</th><th>Merchant</th><th>Expense date</th><th>Claimed</th></tr></thead>
+          <tbody><tr><td>1</td><td>Lodging</td><td>Grand Alpine Hotel</td><td>15/03/2025</td><td>EUR 295,20</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-RCPT-TR2",
+        filename: "expense_receipt-9962.1.html",
+        tx_ids: ["GJ-2025-0009962"],
+        content: `<!doctype html><html><head><title>Expense receipt</title></head><body>
+          <table><tr><th>Receipt ID</th><td>VCH-8802</td></tr>
+          <tr><th>Merchant</th><td>Grand Alpine Hotel</td></tr>
+          <tr><th>Date</th><td>15/03/2025</td></tr>
+          <tr><th>Total</th><td>EUR 295,20</td></tr></table></body></html>`,
+      },
+    ],
+    {
+      persons: [
+        { person_id: "p-00995", name: "Elena M. Shaw" },
+        { person_id: "p-00996", name: "David P. Cole" },
+      ],
+      suppliers: [],
+    },
+  );
+  const splitSupports = splitRes.evidence.filter(
+    (e) => e.person_id === "p-00995" && e.field === "claim_form.line" && e.stance === "supports",
+  );
+  expect(splitSupports).toHaveLength(2);
+  expect(splitSupports.every((e) => /split claim/i.test(e.compared_to?.value ?? ""))).toBe(true);
+  expect(splitRes.evidence.filter((e) => e.person_id === "p-00995" && e.stance === "refutes")).toEqual([]);
+  // Legitimate multiday trip: 0 supports, both claims strictly refuted.
+  expect(splitRes.evidence.filter((e) => e.person_id === "p-00996" && e.stance === "supports")).toEqual([]);
+  expect(
+    splitRes.evidence.filter(
+      (e) => e.person_id === "p-00996" && e.field === "claim_form.claimed" && e.stance === "refutes",
+    ),
+  ).toHaveLength(2);
+
+  // 2. Label synonyms: "Residential home address", "Beneficiary IBAN", "Salary bank IBAN", and "Approval entered by".
+  const syn = await runSyntheticBundle(
+    [
+      {
+        id: "D-PF-SYN",
+        filename: "personnel_file-p-00997.html",
+        tx_ids: ["GJ-2025-0009971"],
+        content: `<!doctype html><html><head><title>Personnel file 997001</title></head><body>
+          <table><tr><th>Employee</th><td>Lukas H. Weber</td></tr>
+          <tr><th>Person ID</th><td>p-00997</td></tr>
+          <tr><th>Residential home address</th><td>22 Linden Strasse; Zurich</td></tr>
+          <tr><th>Salary bank IBAN</th><td>DE89 3704 0044 0532 0130 00</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-SUP-SYN",
+        filename: "supplier_master-supplier-00997.html",
+        tx_ids: ["GJ-2025-0009971"],
+        content: `<!doctype html><html><head><title>Supplier master</title></head><body>
+          <table><tr><th>Supplier</th><td>Alpine Precision GmbH</td></tr>
+          <tr><th>Supplier ID</th><td>supplier-00997</td></tr>
+          <tr><th>Beneficiary IBAN</th><td>DE89 3704 0044 0532 0130 00</td></tr>
+          <tr><th>Registered address</th><td>22 Linden Strasse; Zurich</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-JV-SYN",
+        filename: "journal_voucher-9971.html",
+        tx_ids: ["GJ-2025-0009971"],
+        content: `<!doctype html><html><head><title>Journal voucher JV-9971</title></head><body>
+          <table><tr><th>Prepared by</th><td>Lukas H. Weber (p-00997)</td></tr>
+          <tr><th>Approved by</th><td>Director Boss (p-00998)</td></tr>
+          <tr><th>Approval entered by</th><td>Lukas H. Weber (p-00997)</td></tr></table></body></html>`,
+      },
+    ],
+    {
+      persons: [
+        { person_id: "p-00997", name: "Lukas H. Weber" },
+        { person_id: "p-00998", name: "Director Boss" },
+      ],
+      suppliers: [{ supplier_id: "supplier-00997", name: "Alpine Precision GmbH" }],
+    },
+  );
+  expect(syn.evidence.find((e) => e.field === "personnel.bank_account" && e.stance === "supports")).toMatchObject({
+    person_id: "p-00997",
+    extracted_value: "DE89370400440532013000",
+  });
+  expect(syn.evidence.find((e) => e.field === "supplier.address" && e.stance === "supports")).toMatchObject({
+    person_id: "p-00997",
+  });
+  expect(syn.evidence.find((e) => e.field === "document.approval_override" && e.stance === "supports")).toMatchObject({
+    person_id: "p-00997",
+  });
+});
+
+test("Round 7 evidence: shared personal phone/email links undisclosed vendor across label synonyms while suppressing disclosed vendor, company switchboard, and generic role emails", async () => {
+  // 1. Positive P1: employee and undisclosed supplier share personal phone (with country code formatting) and private email across label synonyms.
+  const undisclosed = await runSyntheticBundle(
+    [
+      {
+        id: "D-PF-CONT",
+        filename: "personnel_file-p-00940.html",
+        tx_ids: ["GJ-2025-0009401"],
+        content: `<!doctype html><html><head><title>Personnel file 940001</title></head><body>
+          <table><tr><th>Employee</th><td>Nadia R. Quinn</td></tr>
+          <tr><th>Person ID</th><td>p-00940</td></tr>
+          <tr><th>Mobile phone</th><td>+1 (555) 839-4412</td></tr>
+          <tr><th>Private email</th><td>nadia.quinn.home@mailbridge.net</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-SUP-CONT",
+        filename: "supplier_master-supplier-00940.html",
+        tx_ids: ["GJ-2025-0009401"],
+        content: `<!doctype html><html><head><title>Supplier master</title></head><body>
+          <table><tr><th>Supplier</th><td>Northstar Industrial Services LLC</td></tr>
+          <tr><th>Supplier ID</th><td>supplier-00940</td></tr>
+          <tr><th>Telephone</th><td>555-839-4412</td></tr>
+          <tr><th>Remittance email</th><td>NADIA.QUINN.HOME@MAILBRIDGE.NET</td></tr>
+          <tr><th>Onboarded by</th><td>Nadia R. Quinn (p-00940)</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-DISC-CONT-NONE",
+        filename: "disclosures-p-00940.html",
+        tx_ids: ["GJ-2025-0009401"],
+        content: `<!doctype html><html><head><title>Outside interest disclosures</title></head><body>
+          <table><tr><th>Person ID</th><td>p-00940</td></tr></table>
+          <table><thead><tr><th>Employee</th><th>Supplier</th><th>Nature</th></tr></thead>
+          <tbody><tr><td>None recorded</td><td>-</td><td>-</td></tr></tbody></table></body></html>`,
+      },
+    ],
+    {
+      persons: [{ person_id: "p-00940", name: "Nadia R. Quinn" }],
+      suppliers: [{ supplier_id: "supplier-00940", name: "Northstar Industrial Services LLC" }],
+    },
+  );
+  expect(
+    undisclosed.evidence.find((e) => e.document_id === "D-SUP-CONT" && e.field === "supplier.phone"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00940" });
+  expect(
+    undisclosed.evidence.find((e) => e.document_id === "D-SUP-CONT" && e.field === "supplier.email"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00940" });
+  expect(
+    undisclosed.evidence.find((e) => e.document_id === "D-PF-CONT" && e.field === "personnel.phone"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00940" });
+  expect(
+    undisclosed.evidence.find((e) => e.document_id === "D-PF-CONT" && e.field === "personnel.email"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00940" });
+  expect(
+    undisclosed.evidence.find((e) => e.document_id === "D-SUP-CONT" && e.field === "supplier.onboarded_by"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00940" });
+  expect(
+    undisclosed.evidence.find((e) => e.document_id === "D-DISC-CONT-NONE" && e.field === "disclosure.none"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00940" });
+
+  // 2. Counter-decoys: (a) disclosed supplier sharing personal contact, (b) shared company switchboard with extensions,
+  // and (c) generic role email ("procurement@...") must ALL stay strictly 0 supports!
+  const decoys = await runSyntheticBundle(
+    [
+      // (a) Disclosed vendor sharing personal phone & email
+      {
+        id: "D-PF-DECL-C",
+        filename: "personnel_file-p-00941.html",
+        tx_ids: ["GJ-2025-0009411"],
+        content: `<!doctype html><html><head><title>Personnel file 941001</title></head><body>
+          <table><tr><th>Employee</th><td>Owen T. Mercer</td></tr>
+          <tr><th>Person ID</th><td>p-00941</td></tr>
+          <tr><th>Personal phone</th><td>+1 555-712-9001</td></tr>
+          <tr><th>Email address</th><td>owen.mercer.side@mailbridge.net</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-SUP-DECL-C",
+        filename: "supplier_master-supplier-00941.html",
+        tx_ids: ["GJ-2025-0009411"],
+        content: `<!doctype html><html><head><title>Supplier master</title></head><body>
+          <table><tr><th>Supplier</th><td>Mercer Acoustic Consulting</td></tr>
+          <tr><th>Supplier ID</th><td>supplier-00941</td></tr>
+          <tr><th>Contact phone</th><td>555-712-9001</td></tr>
+          <tr><th>Contact email</th><td>owen.mercer.side@mailbridge.net</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-DISC-DECL-C",
+        filename: "disclosures-p-00941.html",
+        tx_ids: ["GJ-2025-0009411"],
+        content: `<!doctype html><html><head><title>Outside interest disclosures</title></head><body>
+          <table><thead><tr><th>Employee</th><th>Supplier</th><th>Supplier ID</th><th>Nature</th></tr></thead>
+          <tbody><tr><td>Owen T. Mercer (p-00941)</td><td>Mercer Acoustic Consulting</td><td>supplier-00941</td><td>Family advisory</td></tr></tbody></table></body></html>`,
+      },
+      // (b) Shared company switchboard across 2 employees (+ extensions) + (c) generic role email
+      {
+        id: "D-PF-SW1",
+        filename: "personnel_file-p-00942.html",
+        tx_ids: ["GJ-2025-0009421"],
+        content: `<!doctype html><html><head><title>Personnel file 942001</title></head><body>
+          <table><tr><th>Employee</th><td>Maya K. Lin</td></tr>
+          <tr><th>Person ID</th><td>p-00942</td></tr>
+          <tr><th>Office phone</th><td>+1 555-100-2000 ext. 101</td></tr>
+          <tr><th>Work email</th><td>procurement@example.com</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-PF-SW2",
+        filename: "personnel_file-p-00943.html",
+        tx_ids: ["GJ-2025-0009421"],
+        content: `<!doctype html><html><head><title>Personnel file 943001</title></head><body>
+          <table><tr><th>Employee</th><td>Samir P. Rao</td></tr>
+          <tr><th>Person ID</th><td>p-00943</td></tr>
+          <tr><th>Office phone</th><td>+1 555-100-2000 ext. 102</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-SUP-SW",
+        filename: "supplier_master-supplier-00942.html",
+        tx_ids: ["GJ-2025-0009421"],
+        content: `<!doctype html><html><head><title>Supplier master</title></head><body>
+          <table><tr><th>Supplier</th><td>Generic Office Depot</td></tr>
+          <tr><th>Supplier ID</th><td>supplier-00942</td></tr>
+          <tr><th>Contact phone</th><td>555-100-2000</td></tr>
+          <tr><th>Email address</th><td>procurement@example.com</td></tr></table></body></html>`,
+      },
+    ],
+    {
+      persons: [
+        { person_id: "p-00941", name: "Owen T. Mercer" },
+        { person_id: "p-00942", name: "Maya K. Lin" },
+        { person_id: "p-00943", name: "Samir P. Rao" },
+      ],
+      suppliers: [
+        { supplier_id: "supplier-00941", name: "Mercer Acoustic Consulting" },
+        { supplier_id: "supplier-00942", name: "Generic Office Depot" },
+      ],
+    },
+  );
+  expect(decoys.evidence.filter((e) => e.stance === "supports")).toEqual([]);
+  expect(decoys.evidence.find((e) => e.field === "disclosure.interest")?.stance).toBe("refutes");
+});
+
+test("Round 8 evidence: 2-hop holding-company ownership resolves shared bank/direct owner through to trade supplier while propagating subsidiary disclosures (0 FP on disclosed multi-entity group)", async () => {
+  // 1. Positive P1 (undisclosed 2-hop shared-bank shell):
+  // Trade supplier-00950 owned by unlisted holding "Meridian Holding Group LLC", whose bank account ACCT-950011223344
+  // matches employee p-00950's payroll account!
+  const undisclosed = await runSyntheticBundle(
+    [
+      {
+        id: "D-REG-SUB",
+        filename: "registry_extract-supplier-00950.html",
+        tx_ids: ["GJ-2025-0009501"],
+        content: `<!doctype html><html><head><title>Registry extract</title></head><body>
+          <table><tr><th>Entity</th><td>Delta Parts Ltd</td></tr>
+          <tr><th>Supplier ID</th><td>supplier-00950</td></tr></table>
+          <h3>Members</h3>
+          <table><thead><tr><th>Name</th><th>Holding</th></tr></thead>
+          <tbody><tr><td>Meridian Holding Group LLC</td><td>100%</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-VM-SUB",
+        filename: "vendor_master-supplier-00950.csv",
+        tx_ids: ["GJ-2025-0009501"],
+        content: [
+          "Record,Supplier master data",
+          'Source,"Example Corp"',
+          "Number,supplier-00950",
+          "",
+          "Supplier ID,Name,Remittance account,Category,Registry no,Registered address,Onboarded on,Onboarded by,Terms (days)",
+          'supplier-00950,"Delta Parts Ltd",ACCT-950011223344,goods,REG-95001122,"100 Commerce Blvd",2025-02-01,"Rachel V. Pike (p-00950)",30',
+        ].join("\n"),
+      },
+      {
+        id: "D-AH-HOLD",
+        filename: "account_holder-ACCT-950011223344.html",
+        tx_ids: ["GJ-2025-0009501"],
+        content: `<!doctype html><html><head><title>Account holder ACCT-950011223344</title></head><body>
+          <table><tr><th>Account holder</th><td>Meridian Holding Group LLC</td></tr>
+          <tr><th>Holder address</th><td>500 Corporate Park</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-PF-950",
+        filename: "personnel_file-p-00950.html",
+        tx_ids: ["GJ-2025-0009501"],
+        content: `<!doctype html><html><head><title>Personnel file 950001</title></head><body>
+          <table><tr><th>Employee</th><td>Rachel V. Pike</td></tr>
+          <tr><th>Person ID</th><td>p-00950</td></tr>
+          <tr><th>Payroll account</th><td>ACCT-950011223344</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-DISC-950",
+        filename: "disclosures-p-00950.html",
+        tx_ids: ["GJ-2025-0009501"],
+        content: `<!doctype html><html><head><title>Outside interest disclosures</title></head><body>
+          <table><tr><th>Person ID</th><td>p-00950</td></tr></table>
+          <table><thead><tr><th>Employee</th><th>Supplier</th><th>Nature</th></tr></thead>
+          <tbody><tr><td>None recorded</td><td>-</td><td>-</td></tr></tbody></table></body></html>`,
+      },
+    ],
+    {
+      persons: [{ person_id: "p-00950", name: "Rachel V. Pike" }],
+      suppliers: [{ supplier_id: "supplier-00950", name: "Delta Parts Ltd" }],
+    },
+  );
+  // Also test when supplier_master is absent (ONLY account_holder of holding entity + registry of subsidiary + personnel_file):
+  const holdingOnly = await runSyntheticBundle(
+    [
+      {
+        id: "D-REG-SUB2",
+        filename: "registry_extract-supplier-00951.html",
+        tx_ids: ["GJ-2025-0009511"],
+        content: `<!doctype html><html><head><title>Registry extract</title></head><body>
+          <table><tr><th>Entity</th><td>Gamma Components Ltd</td></tr>
+          <tr><th>Supplier ID</th><td>supplier-00951</td></tr></table>
+          <h3>Members</h3>
+          <table><thead><tr><th>Name</th><th>Holding</th></tr></thead>
+          <tbody><tr><td>Summit Parent Holdings LLC</td><td>100%</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-AH-HOLD2",
+        filename: "account_holder-ACCT-951011223344.html",
+        tx_ids: ["GJ-2025-0009511"],
+        content: `<!doctype html><html><head><title>Account holder ACCT-951011223344</title></head><body>
+          <table><tr><th>Account holder</th><td>Summit Parent Holdings LLC</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-PF-951",
+        filename: "personnel_file-p-00951.html",
+        tx_ids: ["GJ-2025-0009511"],
+        content: `<!doctype html><html><head><title>Personnel file 951001</title></head><body>
+          <table><tr><th>Employee</th><td>Grant L. Frost</td></tr>
+          <tr><th>Person ID</th><td>p-00951</td></tr>
+          <tr><th>Payroll account</th><td>ACCT-951011223344</td></tr></table></body></html>`,
+      },
+    ],
+    {
+      persons: [{ person_id: "p-00951", name: "Grant L. Frost" }],
+      suppliers: [{ supplier_id: "supplier-00951", name: "Gamma Components Ltd" }],
+    },
+  );
+  expect(
+    undisclosed.evidence.find((e) => e.document_id === "D-PF-950" && e.field === "personnel.bank_account"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00950" });
+  expect(undisclosed.evidence.find((e) => e.document_id === "D-REG-SUB" && e.field === "registry.owner")).toMatchObject(
+    { stance: "supports", person_id: "p-00950" },
+  );
+  expect(
+    undisclosed.evidence.find((e) => e.document_id === "D-VM-SUB" && e.field === "supplier.onboarded_by"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00950" });
+  expect(
+    undisclosed.evidence.find((e) => e.document_id === "D-DISC-950" && e.field === "disclosure.none"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00950" });
+
+  // Holding-only path resolves ACCT -> supplier-00951 (via Summit Parent Holdings LLC) and propagates to registry.owner!
+  const pf951 = holdingOnly.evidence.find((e) => e.document_id === "D-PF-951" && e.field === "personnel.bank_account")!;
+  expect(pf951.stance).toBe("supports");
+  expect(pf951.compared_to?.value).toContain("supplier-00951 (via Summit Parent Holdings LLC)");
+  expect(
+    holdingOnly.evidence.find((e) => e.document_id === "D-REG-SUB2" && e.field === "registry.owner"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00951" });
+
+  // 2. Counter-decoy (decoy_disclosed_multi_entity_group): employee disclosed trade subsidiary supplier-00952;
+  // parent holding "Harbor Group Holdings LLC" shares bank, home address, phone, and direct ownership -> MUST stay 0 supports!
+  const disclosedGroup = await runSyntheticBundle(
+    [
+      {
+        id: "D-REG-SUB-DEC",
+        filename: "registry_extract-supplier-00952.html",
+        tx_ids: ["GJ-2025-0009521"],
+        content: `<!doctype html><html><head><title>Registry extract</title></head><body>
+          <table><tr><th>Entity</th><td>Harbor Industrial Supply Ltd</td></tr>
+          <tr><th>Supplier ID</th><td>supplier-00952</td></tr></table>
+          <h3>Members</h3>
+          <table><thead><tr><th>Name</th><th>Holding</th></tr></thead>
+          <tbody><tr><td>Harbor Group Holdings LLC</td><td>100%</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-VM-SUB-DEC",
+        filename: "vendor_master-supplier-00952.csv",
+        tx_ids: ["GJ-2025-0009521"],
+        content: [
+          "Record,Supplier master data",
+          'Source,"Example Corp"',
+          "Number,supplier-00952",
+          "",
+          "Supplier ID,Name,Remittance account,Category,Registry no,Registered address,Onboarded on,Onboarded by,Terms (days)",
+          'supplier-00952,"Harbor Industrial Supply Ltd",ACCT-952011223344,goods,REG-95201122,"22 Elm Terrace",2024-05-01,"Hannah S. Cole (p-00952)",30',
+        ].join("\n"),
+      },
+      {
+        id: "D-REG-HOLD-DEC",
+        filename: "registry_extract-harbor-group.html",
+        tx_ids: ["GJ-2025-0009521"],
+        content: `<!doctype html><html><head><title>Registry extract</title></head><body>
+          <table><tr><th>Entity</th><td>Harbor Group Holdings LLC</td></tr>
+          <tr><th>Registered address</th><td>22 Elm Terrace</td></tr>
+          <tr><th>Contact phone</th><td>555-310-9520</td></tr></table>
+          <h3>Members</h3>
+          <table><thead><tr><th>Name</th><th>Holding</th></tr></thead>
+          <tbody><tr><td>Hannah S. Cole (p-00952)</td><td>100%</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-AH-HOLD-DEC",
+        filename: "account_holder-ACCT-952011223344.html",
+        tx_ids: ["GJ-2025-0009521"],
+        content: `<!doctype html><html><head><title>Account holder ACCT-952011223344</title></head><body>
+          <table><tr><th>Account holder</th><td>Harbor Group Holdings LLC</td></tr>
+          <tr><th>Holder address</th><td>22 Elm Terrace</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-PF-DEC-952",
+        filename: "personnel_file-p-00952.html",
+        tx_ids: ["GJ-2025-0009521"],
+        content: `<!doctype html><html><head><title>Personnel file 952001</title></head><body>
+          <table><tr><th>Employee</th><td>Hannah S. Cole</td></tr>
+          <tr><th>Person ID</th><td>p-00952</td></tr>
+          <tr><th>Home address</th><td>22 Elm Terrace</td></tr>
+          <tr><th>Mobile phone</th><td>+1 555-310-9520</td></tr>
+          <tr><th>Payroll account</th><td>ACCT-952011223344</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-DISC-DEC-952",
+        filename: "disclosures-p-00952.html",
+        tx_ids: ["GJ-2025-0009521"],
+        content: `<!doctype html><html><head><title>Outside interest disclosures</title></head><body>
+          <table><thead><tr><th>Employee</th><th>Supplier</th><th>Supplier ID</th><th>Nature</th></tr></thead>
+          <tbody><tr><td>Hannah S. Cole (p-00952)</td><td>Harbor Industrial Supply Ltd</td><td>supplier-00952</td><td>Family holding group</td></tr></tbody></table></body></html>`,
+      },
+    ],
+    {
+      persons: [{ person_id: "p-00952", name: "Hannah S. Cole" }],
+      suppliers: [{ supplier_id: "supplier-00952", name: "Harbor Industrial Supply Ltd" }],
+    },
+  );
+  expect(disclosedGroup.evidence.filter((e) => e.stance === "supports")).toEqual([]);
+  expect(disclosedGroup.evidence.find((e) => e.field === "disclosure.interest")?.stance).toBe("refutes");
+});
+
+test("Round 9 evidence: OCR-spaced accounts/IDs, postal abbreviations, and comma-inverted register names match undisclosed links while clearing disclosed decoys (0 FP)", async () => {
+  // Direct normalization checks (spaced/hyphenated ACCT, spaced person IDs, postal suffixes, comma-inverted names vs. corporate suffixes).
+  expect(normAccount("ACCT - 8901 0000 3201")).toBe("ACCT-890100003201");
+  expect(normAccount("ACCT-8901-0000-3201")).toBe("ACCT-890100003201");
+  expect(normAccount("ACCT 8901 0000 3201")).toBe("ACCT-890100003201");
+  expect(normPersonId("p - 00011")).toBe("p-00011");
+  expect(normAddr("742 Oak St., Apt. 4B; Milltown")).toBe(normAddr("742 Oak Street, Apartment 4B, Milltown"));
+  expect(normAddr("14 Cedar Ln., Ste. 200")).toBe(normAddr("14 Cedar Lane; Suite 200"));
+  expect(normName("Pemwood, Zara K.")).toBe(normName("Zara K. Pemwood"));
+  expect(normName("Pemwood, Zara K")).toBe(normName("Zara K. Pemwood"));
+  expect(normName("Exemplar Manufacturing, Inc.")).toBe("exemplar manufacturing inc");
+  expect(normName("Vance Precision Supply, LLC")).toBe("vance precision supply llc");
+  expect(normName("John Smith, Jr.")).toBe("john smith jr");
+
+  // 1. Positive P1 (p1_ocr_noisy_documents): undisclosed vendor with OCR-spaced ACCT, spaced person/supplier IDs,
+  // abbreviated postal address, and comma-inverted registry owner name.
+  const noisyUndisclosed = await runSyntheticBundle(
+    [
+      {
+        id: "D-PF-OCR",
+        filename: "personnel_file-p-00930.html",
+        tx_ids: ["GJ-2025-0009301"],
+        content: `<!doctype html><html><head><title>Personnel file 930001</title></head><body>
+          <table><tr><th>Employee</th><td>Vance, Clara M.</td></tr>
+          <tr><th>Person ID</th><td>p - 00930</td></tr>
+          <tr><th>Home address</th><td>418 Birch Ave., Apt. 3C; Riverdale</td></tr>
+          <tr><th>Payroll account</th><td>ACCT - 8901 0000 3201</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-SUP-OCR",
+        filename: "supplier_master-supplier-00930.html",
+        tx_ids: ["GJ-2025-0009301"],
+        content: `<!doctype html><html><head><title>Supplier master</title></head><body>
+          <table><tr><th>Supplier</th><td>Riverdale Technical Parts LLC</td></tr>
+          <tr><th>Supplier ID</th><td>supplier - 00930</td></tr>
+          <tr><th>Remittance account</th><td>ACCT-8901-0000-3201</td></tr>
+          <tr><th>Registered address</th><td>418 Birch Avenue, Apartment 3C, Riverdale</td></tr>
+          <tr><th>Onboarded by</th><td>Vance, Clara M. ( p - 00930 )</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-REG-OCR",
+        filename: "registry_extract-supplier-00930.html",
+        tx_ids: ["GJ-2025-0009301"],
+        content: `<!doctype html><html><head><title>Registry extract</title></head><body>
+          <table><tr><th>Entity</th><td>Riverdale Technical Parts LLC</td></tr>
+          <tr><th>Supplier ID</th><td>supplier - 00930</td></tr></table>
+          <h3>Members</h3>
+          <table><thead><tr><th>Name</th><th>Holding</th></tr></thead>
+          <tbody><tr><td>Vance, Clara M.</td><td>100%</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-DISC-OCR-NONE",
+        filename: "disclosures-p-00930.html",
+        tx_ids: ["GJ-2025-0009301"],
+        content: `<!doctype html><html><head><title>Outside interest disclosures</title></head><body>
+          <table><tr><th>Person ID</th><td>p - 00930</td></tr></table>
+          <table><thead><tr><th>Employee</th><th>Supplier</th><th>Nature</th></tr></thead>
+          <tbody><tr><td>None recorded</td><td>-</td><td>-</td></tr></tbody></table></body></html>`,
+      },
+    ],
+    {
+      persons: [{ person_id: "p-00930", name: "Clara M. Vance" }],
+      suppliers: [{ supplier_id: "supplier-00930", name: "Riverdale Technical Parts LLC" }],
+    },
+  );
+  expect(
+    noisyUndisclosed.evidence.find((e) => e.document_id === "D-PF-OCR" && e.field === "personnel.bank_account"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00930", extracted_value: "ACCT-890100003201" });
+  expect(
+    noisyUndisclosed.evidence.find((e) => e.document_id === "D-REG-OCR" && e.field === "registry.owner"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00930" });
+  expect(
+    noisyUndisclosed.evidence.find((e) => e.document_id === "D-SUP-OCR" && e.field === "supplier.address"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00930" });
+  expect(
+    noisyUndisclosed.evidence.find((e) => e.document_id === "D-SUP-OCR" && e.field === "supplier.onboarded_by"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00930" });
+  expect(
+    noisyUndisclosed.evidence.find((e) => e.document_id === "D-DISC-OCR-NONE" && e.field === "disclosure.none"),
+  ).toMatchObject({ stance: "supports", person_id: "p-00930" });
+  // Verbatim quotes survive OCR normalization with full confidence.
+  expect(noisyUndisclosed.evidence.filter((e) => e.confidence <= 0.3)).toEqual([]);
+
+  // 2. Counter-decoy (decoy_ocr_noisy_clean_disclosed): same OCR-noisy formatting WITH a disclosed interest -> 0 supports!
+  const noisyDisclosed = await runSyntheticBundle(
+    [
+      {
+        id: "D-PF-OCR-DEC",
+        filename: "personnel_file-p-00931.html",
+        tx_ids: ["GJ-2025-0009311"],
+        content: `<!doctype html><html><head><title>Personnel file 931001</title></head><body>
+          <table><tr><th>Employee</th><td>Mercer, Owen T.</td></tr>
+          <tr><th>Person ID</th><td>p - 00931</td></tr>
+          <tr><th>Home address</th><td>22 Maple Rd., Ste. 5; Brookhaven</td></tr>
+          <tr><th>Payroll account</th><td>ACCT - 8901 0000 3202</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-SUP-OCR-DEC",
+        filename: "supplier_master-supplier-00931.html",
+        tx_ids: ["GJ-2025-0009311"],
+        content: `<!doctype html><html><head><title>Supplier master</title></head><body>
+          <table><tr><th>Supplier</th><td>Mercer Calibration Group, LLC</td></tr>
+          <tr><th>Supplier ID</th><td>supplier - 00931</td></tr>
+          <tr><th>Remittance account</th><td>ACCT 8901 0000 3202</td></tr>
+          <tr><th>Registered address</th><td>22 Maple Road, Suite 5, Brookhaven</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-REG-OCR-DEC",
+        filename: "registry_extract-supplier-00931.html",
+        tx_ids: ["GJ-2025-0009311"],
+        content: `<!doctype html><html><head><title>Registry extract</title></head><body>
+          <table><tr><th>Entity</th><td>Mercer Calibration Group, LLC</td></tr>
+          <tr><th>Supplier ID</th><td>supplier - 00931</td></tr></table>
+          <h3>Members</h3>
+          <table><thead><tr><th>Name</th><th>Holding</th></tr></thead>
+          <tbody><tr><td>Mercer, Owen T.</td><td>100%</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-DISC-OCR-DEC",
+        filename: "disclosures-p-00931.html",
+        tx_ids: ["GJ-2025-0009311"],
+        content: `<!doctype html><html><head><title>Outside interest disclosures</title></head><body>
+          <table><thead><tr><th>Employee</th><th>Supplier</th><th>Supplier ID</th><th>Nature</th></tr></thead>
+          <tbody><tr><td>Mercer, Owen T. ( p - 00931 )</td><td>Mercer Calibration Group, LLC</td><td>supplier - 00931</td><td>Owner</td></tr></tbody></table></body></html>`,
+      },
+    ],
+    {
+      persons: [{ person_id: "p-00931", name: "Owen T. Mercer" }],
+      suppliers: [{ supplier_id: "supplier-00931", name: "Mercer Calibration Group, LLC" }],
+    },
+  );
+  expect(noisyDisclosed.evidence.filter((e) => e.stance === "supports")).toEqual([]);
+  expect(noisyDisclosed.evidence.find((e) => e.field === "disclosure.interest")?.stance).toBe("refutes");
+});
+
+test("Round 11 phantom warehouse receiving collusion: unlogged goods receipt implicates accepting clerk while logged receipt stays neutral", async () => {
+  const dir = {
+    persons: [
+      { person_id: "p-00940", name: "Nora K. Vance" },
+      { person_id: "p-00941", name: "Devon M. Brooks" },
+      { person_id: "p-00942", name: "Samira H. Patel" },
+    ],
+    suppliers: [{ supplier_id: "supplier-00940", name: "Vance Industrial Parts LLC" }],
+  };
+
+  // Positive: Actor A (p-00940) requests PO; Actor B (p-00941) accepts goods receipt with Stores log entry: None recorded.
+  const phantom = await runSyntheticBundle(
+    [
+      {
+        id: "D-PO-PHAN",
+        filename: "purchase_order-940.html",
+        tx_ids: ["GJ-2025-0009401"],
+        content: `<!doctype html><html><head><title>Purchase order PO-94001</title></head><body>
+          <table><tr><th>No.</th><td>PO-94001</td></tr>
+          <tr><th>Supplier</th><td>Vance Industrial Parts LLC</td></tr>
+          <tr><th>Supplier ID</th><td>supplier-00940</td></tr>
+          <tr><th>Requested by</th><td>Nora K. Vance (p-00940)</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-GR-PHAN",
+        filename: "goods_receipt-940.html",
+        tx_ids: ["GJ-2025-0009401"],
+        content: `<!doctype html><html><head><title>Goods receipt GR-94001</title></head><body>
+          <table><tr><th>Purchase order</th><td>PO-94001</td></tr>
+          <tr><th>Supplier</th><td>Vance Industrial Parts LLC</td></tr>
+          <tr><th>Accepted by</th><td>Devon M. Brooks (p-00941)</td></tr>
+          <tr><th>Stores log entry</th><td>None recorded</td></tr></table></body></html>`,
+      },
+    ],
+    dir,
+  );
+  expect(phantom.evidence.find((e) => e.document_id === "D-GR-PHAN" && e.field === "receipt.stores_log")).toMatchObject(
+    { stance: "supports", person_id: "p-00941" },
+  );
+  expect(
+    phantom.evidence.find((e) => e.document_id === "D-GR-PHAN" && e.field === "receipt.accepted_by"),
+  ).toMatchObject({
+    stance: "supports",
+    person_id: "p-00941",
+    compared_to: { source: "stores log", value: "accepted goods receipt with no stores log entry" },
+  });
+  // Innocent AP Clerk C (p-00942) has zero supporting evidence.
+  expect(phantom.evidence.some((e) => e.person_id === "p-00942" && e.stance === "supports")).toBe(false);
+
+  // Counter-decoy (decoy_logged_warehouse_receipt): genuine stores log entry -> 0 supports!
+  const logged = await runSyntheticBundle(
+    [
+      {
+        id: "D-GR-LOGGED",
+        filename: "goods_receipt-941.html",
+        tx_ids: ["GJ-2025-0009402"],
+        content: `<!doctype html><html><head><title>Goods receipt GR-94002</title></head><body>
+          <table><tr><th>Purchase order</th><td>PO-94002</td></tr>
+          <tr><th>Supplier</th><td>Vance Industrial Parts LLC</td></tr>
+          <tr><th>Accepted by</th><td>Devon M. Brooks (p-00941)</td></tr>
+          <tr><th>Stores log entry</th><td>SL-2025-8812 logged by Samira H. Patel (p-00942)</td></tr></table></body></html>`,
+      },
+    ],
+    dir,
+  );
+  expect(logged.evidence.filter((e) => e.stance === "supports")).toEqual([]);
+});
+
+test("Round 11 ERP export normalization: uppercase snake_case ERP headers prove undisclosed vendor shell while neutralizing disclosed ERP vendor", async () => {
+  const dir = {
+    persons: [
+      { person_id: "p-00950", name: "Hector D. Shaw" },
+      { person_id: "p-00951", name: "Lina M. Frost" },
+      { person_id: "p-00952", name: "Gavin P. Holt" },
+    ],
+    suppliers: [
+      { supplier_id: "supplier-00950", name: "Shaw Precision Systems LLC" },
+      { supplier_id: "supplier-00951", name: "Frost Advisory Group LLC" },
+    ],
+  };
+
+  // Positive: ERP-exported vendor master, registry, bank account, personnel file, PO with APPR_OVERRIDE_BY, and empty disclosure.
+  const erpFraud = await runSyntheticBundle(
+    [
+      {
+        id: "D-ERP-VM",
+        filename: "erp_vendor_export-950.csv",
+        tx_ids: ["GJ-2025-0009501"],
+        content: [
+          "Record,ERP_VENDOR_MASTER_EXPORT",
+          "Source,NetSuite",
+          "",
+          "VENDOR_ID,VENDOR_NAME,VEND_REG_NO,VEND_REG_ADDR,VEND_IBAN,VEND_CREATED_BY",
+          'supplier-00950,"Shaw Precision Systems LLC",REG-9501122,"44 Birch Ct, Apt 2; Cedarville",DE89370400440532019500,"Hector D. Shaw (p-00950)"',
+        ].join("\n"),
+      },
+      {
+        id: "D-ERP-REG",
+        filename: "erp_registry_export-950.html",
+        tx_ids: ["GJ-2025-0009501"],
+        content: `<!doctype html><html><head><title>CORP_REGISTRY_EXPORT</title></head><body>
+          <table>
+            <tr><th>VENDOR_ID</th><td>supplier-00950</td></tr>
+            <tr><th>VENDOR_NAME</th><td>Shaw Precision Systems LLC</td></tr>
+            <tr><th>VEND_REG_NO</th><td>REG-9501122</td></tr>
+            <tr><th>REG_OWNER</th><td>Hector D. Shaw (p-00950)</td></tr>
+            <tr><th>VEND_REG_ADDR</th><td>44 Birch Court, Apt 2; Cedarville</td></tr>
+          </table></body></html>`,
+      },
+      {
+        id: "D-ERP-BANK",
+        filename: "erp_bank_export-950.html",
+        tx_ids: ["GJ-2025-0009501"],
+        content: `<!doctype html><html><head><title>BANK_ACCOUNT_EXPORT</title></head><body>
+          <table>
+            <tr><th>BANK_ACCT_NO</th><td>DE89370400440532019500</td></tr>
+            <tr><th>ACCT_HOLDER_NAME</th><td>Shaw Precision Systems LLC</td></tr>
+            <tr><th>BANK_HOLDER_ADDR</th><td>44 Birch Court, Apt 2; Cedarville</td></tr>
+          </table></body></html>`,
+      },
+      {
+        id: "D-ERP-EMP",
+        filename: "erp_emp_export-950.csv",
+        tx_ids: ["GJ-2025-0009501"],
+        content: [
+          "Record,HR_MASTER_EXPORT",
+          "Source,Workday",
+          "",
+          "FIELD,VALUE",
+          "EMP_PERSON_ID,p-00950",
+          "EMP_NAME,Hector D. Shaw",
+          'EMP_HOME_ADDR,"44 Birch Court, Apt 2; Cedarville"',
+          "EMP_BANK_ACCT,DE89370400440532019500",
+        ].join("\n"),
+      },
+      {
+        id: "D-ERP-PO",
+        filename: "erp_po_export-950.html",
+        tx_ids: ["GJ-2025-0009501"],
+        content: `<!doctype html><html><head><title>PO_EXPORT</title></head><body>
+          <table>
+            <tr><th>PO_NUMBER</th><td>PO-95001</td></tr>
+            <tr><th>VENDOR_ID</th><td>supplier-00950</td></tr>
+            <tr><th>VENDOR_NAME</th><td>Shaw Precision Systems LLC</td></tr>
+            <tr><th>REQUESTED_BY_USER</th><td>Hector D. Shaw (p-00950)</td></tr>
+            <tr><th>APPROVED_BY_USER</th><td>Gavin P. Holt (p-00952)</td></tr>
+            <tr><th>APPR_OVERRIDE_BY</th><td>Hector D. Shaw (p-00950)</td></tr>
+          </table></body></html>`,
+      },
+    ],
+    dir,
+  );
+  expect(
+    erpFraud.evidence.some(
+      (e) =>
+        e.document_id === "D-ERP-REG" &&
+        e.field === "registry.owner" &&
+        e.stance === "supports" &&
+        e.person_id === "p-00950",
+    ),
+  ).toBe(true);
+  expect(
+    erpFraud.evidence.some(
+      (e) =>
+        e.document_id === "D-ERP-EMP" &&
+        e.field === "personnel.bank_account" &&
+        e.stance === "supports" &&
+        e.person_id === "p-00950",
+    ),
+  ).toBe(true);
+  expect(
+    erpFraud.evidence.some(
+      (e) =>
+        e.document_id === "D-ERP-PO" &&
+        e.field === "po.approval_override" &&
+        e.stance === "supports" &&
+        e.person_id === "p-00950",
+    ),
+  ).toBe(true);
+  expect(
+    erpFraud.evidence.some(
+      (e) =>
+        e.document_id === "D-ERP-VM" &&
+        e.field === "supplier.onboarded_by" &&
+        e.stance === "supports" &&
+        e.person_id === "p-00950",
+    ),
+  ).toBe(true);
+  expect(erpFraud.evidence.filter((e) => e.confidence <= 0.3)).toEqual([]);
+
+  // Counter-decoy (decoy_erp_export_disclosed_vendor): ERP-exported disclosed supplier stays neutralized (0 supports).
+  const erpDisclosed = await runSyntheticBundle(
+    [
+      {
+        id: "D-ERP-VM-DEC",
+        filename: "erp_vendor_export-951.csv",
+        tx_ids: ["GJ-2025-0009511"],
+        content: [
+          "Record,ERP_VENDOR_MASTER_EXPORT",
+          "Source,NetSuite",
+          "",
+          "VENDOR_ID,VENDOR_NAME,VEND_REG_NO,VEND_REG_ADDR,VEND_IBAN,VEND_CREATED_BY",
+          'supplier-00951,"Frost Advisory Group LLC",REG-9511122,"88 Pine St; Oakridge",DE89370400440532019511,"Lina M. Frost (p-00951)"',
+        ].join("\n"),
+      },
+      {
+        id: "D-ERP-REG-DEC",
+        filename: "erp_registry_export-951.html",
+        tx_ids: ["GJ-2025-0009511"],
+        content: `<!doctype html><html><head><title>CORP_REGISTRY_EXPORT</title></head><body>
+          <table>
+            <tr><th>VENDOR_ID</th><td>supplier-00951</td></tr>
+            <tr><th>VENDOR_NAME</th><td>Frost Advisory Group LLC</td></tr>
+            <tr><th>REG_OWNER</th><td>Lina M. Frost (p-00951)</td></tr>
+          </table></body></html>`,
+      },
+      {
+        id: "D-ERP-EMP-DEC",
+        filename: "erp_emp_export-951.csv",
+        tx_ids: ["GJ-2025-0009511"],
+        content: [
+          "Record,HR_MASTER_EXPORT",
+          "Source,Workday",
+          "",
+          "FIELD,VALUE",
+          "EMP_PERSON_ID,p-00951",
+          "EMP_NAME,Lina M. Frost",
+          'EMP_HOME_ADDR,"88 Pine St; Oakridge"',
+          "EMP_BANK_ACCT,DE89370400440532019511",
+        ].join("\n"),
+      },
+      {
+        id: "D-ERP-DISC-DEC",
+        filename: "erp_disclosures_export-951.csv",
+        tx_ids: ["GJ-2025-0009511"],
+        content: [
+          "Record,DISCLOSURE_EXPORT",
+          "Source,Workday",
+          "",
+          "FILED_DT,EMP_NAME,VENDOR_NAME,VENDOR_ID,INTEREST_NATURE",
+          '2024-05-01,"Lina M. Frost (p-00951)","Frost Advisory Group LLC",supplier-00951,Owner',
+        ].join("\n"),
+      },
+    ],
+    dir,
+  );
+  expect(erpDisclosed.evidence.filter((e) => e.stance === "supports")).toEqual([]);
+  expect(erpDisclosed.evidence.find((e) => e.field === "disclosure.interest")?.stance).toBe("refutes");
 });

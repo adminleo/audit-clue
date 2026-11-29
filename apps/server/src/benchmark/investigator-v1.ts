@@ -9,11 +9,18 @@
 import type { EvidenceItem, Lead } from "@audit-clue/contracts";
 import { buildEvidence, type Directory, type EntryOwner } from "../evidence/build.ts";
 import { readBundle } from "../evidence/index.ts";
-import { checkProof, type ProofVerdict } from "../evidence/proof.ts";
+import { checkProof, delegationCovers, type DelegationWindow, type ProofVerdict } from "../evidence/proof.ts";
 import type { DocFacts } from "../evidence/types.ts";
 import { runPeerAnomalyDetection } from "../detectors/anomaly.ts";
+import { buildLongestMatcher } from "../detectors/memo.ts";
 import { pmiHits, pmiWeight } from "../detectors/run.ts";
 import { runDetectorsV1OnFree } from "../detectors/v1.ts";
+
+function pushMap<K, V>(map: Map<K, V[]>, key: K, val: V): void {
+  const list = map.get(key);
+  if (list) list.push(val);
+  else map.set(key, [val]);
+}
 import { type CandidateLead, type Investigator, parsePolicyExpenseLimit, runBaselineV0Detectors } from "./runner.ts";
 import type { BenchmarkOracle, FreeRecords, InvestigatorResult, ProposedAccusation, RequestTrace } from "./types.ts";
 
@@ -39,15 +46,14 @@ type Entry = {
  * Ledger entries with the parts detectors need, read without relying on memo wording: document numbers from their
  * column, employee numbers and supplier names by lookup against the free directories, payments by account.
  */
-function entries(free: FreeRecords): Entry[] {
+function entries(free: FreeRecords, matchSuppliers = true): Entry[] {
   const empNos = new Set(free.staff.map((p) => p.employeeNo));
-  const supplierNames = free.suppliers.map((s) => s.name).sort((a, b) => b.length - a.length);
+  const matchSupplier = matchSuppliers ? buildLongestMatcher(free.suppliers.map((s) => s.name)) : null;
   const byId = new Map<string, Entry>();
   for (const l of free.ledger) {
     let e = byId.get(l.entryNumber);
     if (!e) {
       const tokens = l.memo.match(/\d{4,}/g) ?? [];
-      const lower = l.memo.toLowerCase();
       e = {
         id: l.entryNumber,
         day: l.postingDate,
@@ -61,7 +67,7 @@ function entries(free: FreeRecords): Entry[] {
         prepId: l.preparerId,
         apprId: l.approverId,
         empNo: tokens.find((t) => empNos.has(t)) ?? null,
-        supplier: supplierNames.find((n) => lower.includes(n.toLowerCase())) ?? null,
+        supplier: matchSupplier ? matchSupplier(l.memo) : null,
       };
       byId.set(l.entryNumber, e);
     }
@@ -93,17 +99,22 @@ const zScore = (k: number, n: number, p: number) =>
 const PERSON_IN_LABEL = /\((p-\d+)\)/;
 const DAY = 86_400_000;
 
-/** Windows [from, to] in which each person approves on someone's behalf (delegations register). */
-function delegationWindows(free: FreeRecords) {
-  const out = new Map<string, [string, string][]>();
+/** Windows (dates + scope/limit) in which each person approves on someone's behalf (delegations register). */
+function delegationWindows(free: FreeRecords): Map<string, DelegationWindow[]> {
+  const out = new Map<string, DelegationWindow[]>();
   for (const d of free.delegations) {
     const p = d.to.match(PERSON_IN_LABEL)?.[1];
-    if (p) out.set(p, [...(out.get(p) ?? []), [d.validFrom, d.validTo]]);
+    if (p) pushMap(out, p, { validFrom: d.validFrom, validTo: d.validTo, scope: d.scope });
   }
   return out;
 }
-const outsideWindows = (windows: Map<string, [string, string][]>, p: string, day: string) =>
-  !(windows.get(p) ?? []).some(([f, t]) => f <= day && day <= t);
+const outsideWindows = (
+  windows: Map<string, DelegationWindow[]>,
+  p: string,
+  day: string,
+  source?: string,
+  amount?: number,
+) => !(windows.get(p) ?? []).some((w) => delegationCovers(w, day, source, amount));
 
 /** Approval limit per person from the authority matrix (by title); unlimited / unknown = none. */
 function approvalLimits(free: FreeRecords): Map<string, number> {
@@ -125,7 +136,7 @@ function expenseNearLimit(free: FreeRecords, all: Entry[], personByEmp: Map<stri
   const near = (amt: number) => amt >= 0.9 * limit && amt < limit && Math.round(amt * 100) % 100 !== 0;
   const base = claims.filter((c) => near(c.amt)).length / Math.max(claims.length, 1);
   const byEmp = new Map<string, typeof claims>();
-  for (const c of claims) byEmp.set(c.emp, [...(byEmp.get(c.emp) ?? []), c]);
+  for (const c of claims) pushMap(byEmp, c.emp, c);
   return [...byEmp].flatMap(([emp, cs]) => {
     const hits = cs.filter((c) => near(c.amt)).sort((a, b) => b.amt - a.amt);
     const z = zScore(hits.length, cs.length, base);
@@ -148,7 +159,7 @@ function expenseNearLimit(free: FreeRecords, all: Entry[], personByEmp: Map<stri
  * Manual cash payments (not AP, payroll or claims) whose memo names no supplier in the master, prepared outside the
  * preparer's delegation windows.
  */
-function offBookPayments(all: Entry[], windows: Map<string, [string, string][]>): CandidateLead[] {
+function offBookPayments(all: Entry[], windows: Map<string, DelegationWindow[]>): CandidateLead[] {
   const manual = all.filter(
     (e) =>
       e.prepId &&
@@ -161,10 +172,10 @@ function offBookPayments(all: Entry[], windows: Map<string, [string, string][]>)
       !is.sales(e),
   );
   const byPrep = new Map<string, Entry[]>();
-  for (const e of manual) byPrep.set(e.prepId!, [...(byPrep.get(e.prepId!) ?? []), e]);
+  for (const e of manual) pushMap(byPrep, e.prepId!, e);
   return [...byPrep].flatMap(([p, ws]) => {
     const hits = ws
-      .filter((e) => outsideWindows(windows, p, e.day))
+      .filter((e) => outsideWindows(windows, p, e.day, e.source, Math.max(e.debit, e.credit)))
       .sort((a, b) => Number(b.apprId === p) - Number(a.apprId === p) || b.credit - a.credit);
     if (!hits.length) return [];
     const self = hits.filter((e) => e.apprId === p).length;
@@ -188,14 +199,14 @@ function duplicateInvoices(all: Entry[]): CandidateLead[] {
   const bySupAmt = new Map<string, Entry[]>();
   for (const e of ap) {
     const k = `${e.supplier}|${e.credit.toFixed(2)}`;
-    bySupAmt.set(k, [...(bySupAmt.get(k) ?? []), e]);
+    pushMap(bySupAmt, k, e);
   }
   const bySup = new Map<string, Entry[]>();
   for (const group of bySupAmt.values())
     for (const a of group)
       for (const b of group)
         if (a !== b && b.docNo !== a.docNo && b.docNo.includes(a.docNo) && !reversed.has(b.docNo))
-          bySup.set(b.supplier!, [...(bySup.get(b.supplier!) ?? []), b]);
+          pushMap(bySup, b.supplier!, b);
   // The keyer is usually the trap; the lead only decides which entry to request (the actor is in its bundle).
   return [...bySup].map(([sup, es]) => ({
     leadId: `v1-dup-${sup}`,
@@ -212,7 +223,7 @@ function payrollOutliers(free: FreeRecords, all: Entry[], personByEmp: Map<strin
   const pay = all.filter((e) => is.payroll(e) && e.empNo);
   const firstPeriod = pay.map((p) => p.day).sort()[0] ?? "";
   const byEmp = new Map<string, Entry[]>();
-  for (const e of pay) byEmp.set(e.empNo!, [...(byEmp.get(e.empNo!) ?? []), e]);
+  for (const e of pay) pushMap(byEmp, e.empNo!, e);
   const title = new Map(free.staff.map((s) => [s.personId, s.title]));
   const avg = new Map([...byEmp].map(([emp, ps]) => [emp, ps.reduce((s, p) => s + p.debit, 0) / ps.length]));
   const peersMedian = new Map<string, number>();
@@ -257,7 +268,7 @@ function fastPaidSuppliers(all: Entry[]): CandidateLead[] {
   }
   const overall = median(lags.map((l) => l.days));
   const bySup = new Map<string, typeof lags>();
-  for (const l of lags) bySup.set(l.sup, [...(bySup.get(l.sup) ?? []), l]);
+  for (const l of lags) pushMap(bySup, l.sup, l);
   return [...bySup].flatMap(([sup, ls]) => {
     const m = median(ls.map((l) => l.days));
     if (ls.length < 2 || m > overall / 4) return [];
@@ -291,8 +302,7 @@ function revenueBeforeShipment(free: FreeRecords, all: Entry[], personByEmp: Map
   });
   // Lead on whoever keyed them and on the sales rep named in the memo; the documents decide who acted.
   const byPerson = new Map<string, Entry[]>();
-  for (const e of early)
-    for (const p of [e.prepId, personByEmp.get(e.empNo ?? "")]) if (p) byPerson.set(p, [...(byPerson.get(p) ?? []), e]);
+  for (const e of early) for (const p of [e.prepId, personByEmp.get(e.empNo ?? "")]) if (p) pushMap(byPerson, p, e);
   return [...byPerson].map(([personId, es]) => ({
     leadId: `v1-cut-${personId}`,
     personId,
@@ -317,7 +327,7 @@ function splitUnderLimit(free: FreeRecords, all: Entry[]): CandidateLead[] {
     return is.payable(e) && e.supplier && !!l && e.credit >= 0.9 * l && e.credit < l;
   });
   const byKey = new Map<string, Entry[]>();
-  for (const e of near) byKey.set(`${e.apprId}|${e.supplier}`, [...(byKey.get(`${e.apprId}|${e.supplier}`) ?? []), e]);
+  for (const e of near) pushMap(byKey, `${e.apprId}|${e.supplier}`, e);
   return [...byKey].flatMap(([key, es]) => {
     // Neighbours within a week per invoice; the densest week is requested first.
     const near7 = (e: Entry) =>
@@ -342,7 +352,7 @@ function splitUnderLimit(free: FreeRecords, all: Entry[]): CandidateLead[] {
  * Window dressing: manual journals near year-end moving amounts out of expenses into assets, approved by their own
  * preparer outside every delegation window. No money leaves: the misstatement itself is the gain.
  */
-function windowDressing(free: FreeRecords, all: Entry[], windows: Map<string, [string, string][]>): CandidateLead[] {
+function windowDressing(free: FreeRecords, all: Entry[], windows: Map<string, DelegationWindow[]>): CandidateLead[] {
   const fye = Date.parse(free.fiscalYearEnd);
   const hits = all.filter(
     (e) =>
@@ -351,10 +361,10 @@ function windowDressing(free: FreeRecords, all: Entry[], windows: Map<string, [s
       Math.abs(fye - Date.parse(e.day)) <= 30 * DAY &&
       e.drAccts.some((a) => /asset/i.test(a)) &&
       !e.crAccts.some((a) => /cash|payable/i.test(a)) &&
-      outsideWindows(windows, e.prepId, e.day),
+      outsideWindows(windows, e.prepId, e.day, e.source, Math.max(e.debit, e.credit)),
   );
   const byPrep = new Map<string, Entry[]>();
-  for (const e of hits) byPrep.set(e.prepId!, [...(byPrep.get(e.prepId!) ?? []), e]);
+  for (const e of hits) pushMap(byPrep, e.prepId!, e);
   return [...byPrep].map(([p, es]) => ({
     leadId: `v1-dress-${p}`,
     personId: p,
@@ -399,7 +409,7 @@ export function pipelineFamilies(
   pmi: PmiMode = "corroborate",
 ): { families: CandidateLead[][]; dressing: CandidateLead[] } {
   const byDetector = new Map<string, CandidateLead[]>();
-  const add = (k: string, l: CandidateLead) => byDetector.set(k, [...(byDetector.get(k) ?? []), l]);
+  const add = (k: string, l: CandidateLead) => pushMap(byDetector, k, l);
   for (const l of runBaselineV0Detectors(free)) add("v0", l);
   for (const r of runDetectorsV1OnFree(free))
     for (const f of r.findings)
@@ -409,15 +419,18 @@ export function pipelineFamilies(
         patternId: f.patternId,
         score: f.weight * (1 - f.baseRate),
         reason: `${f.reason} [settle: ${f.settlingDocument}]`,
-        candidateTxIds: [f.txId, ...(f.additionalTxIds ?? [])].slice(0, 3),
+        candidateTxIds: [f.txId, ...(f.additionalTxIds ?? [])].slice(0, 4),
       });
-  for (const row of runPeerAnomalyDetection(free, { seed: 42, entityTypes: ["person"] }).flaggedRows.slice(0, 8))
+  // Only promote peer-conditioned anomalies that genuinely pass Benjamini-Hochberg FDR control (never q ~ 1.0 noise).
+  for (const row of runPeerAnomalyDetection(free, { seed: 42, entityTypes: ["person"] })
+    .flaggedRows.filter((r) => r.ensembleBhQ <= 0.15)
+    .slice(0, 8))
     if (row.sampleTxIds.length)
       add("peer_anomaly", {
         leadId: `anom-${row.entityId}`,
         personId: row.entityId,
         patternId: "PX",
-        score: (1 - row.ensembleP) * 0.85,
+        score: (1 - row.ensembleP) * 0.5,
         reason: `Peer anomaly (p=${row.ensembleP}, q=${row.ensembleBhQ})`,
         candidateTxIds: row.sampleTxIds.slice(0, 2),
       });
@@ -458,10 +471,20 @@ export function pipelineFamilies(
       return { ...l, candidateTxIds: txs, score: 1 - (1 - base) * (1 - w) };
     }),
   );
-  // Results misstated without money moving: year-end reclassification and revenue cut-off (misstatement route).
+  // Results misstated or off-book asset/cost manipulation where no company cash moves to a personal account
+  // (year-end reclassification, capitalized opex, revenue cut-off, round-tripped sales, stock write-offs, price drift).
   return {
     families,
-    dressing: [...(byDetector.get("year_end_reclass") ?? []), ...(byDetector.get("revenue_cutoff_cn") ?? [])],
+    dressing: [
+      ...(byDetector.get("year_end_reclass") ?? []),
+      ...(byDetector.get("year_end_reserve_release") ?? []),
+      ...(byDetector.get("deferred_revenue_release") ?? []),
+      ...(byDetector.get("capitalized_opex") ?? []),
+      ...(byDetector.get("revenue_cutoff_cn") ?? []),
+      ...(byDetector.get("roundtrip_sales_funding") ?? []),
+      ...(byDetector.get("stock_count_outliers") ?? []),
+      ...(byDetector.get("price_drift") ?? []),
+    ],
   };
 }
 
@@ -473,21 +496,28 @@ export function familiesFromLeads(leads: Lead[]): { families: CandidateLead[][];
   const byDetector = new Map<string, CandidateLead[]>();
   for (const l of leads) {
     const d = l.signals[0]?.detector_id ?? l.lead_id;
-    byDetector.set(d, [
-      ...(byDetector.get(d) ?? []),
-      {
-        leadId: l.lead_id,
-        personId: l.person_id,
-        patternId: l.pattern_id,
-        score: l.suspicion_score,
-        reason: l.hypothesis,
-        candidateTxIds: l.candidate_tx.map((c) => c.tx_id),
-      },
-    ]);
+    pushMap(byDetector, d, {
+      leadId: l.lead_id,
+      personId: l.person_id,
+      patternId: l.pattern_id,
+      score: l.suspicion_score,
+      reason: l.hypothesis,
+      candidateTxIds: l.candidate_tx.map((c) => c.tx_id),
+    });
   }
   return {
     families: [...byDetector.values()],
-    dressing: ["year_end_reclass", "revenue_cutoff_cn", "year_end_credit"].flatMap((d) => byDetector.get(d) ?? []),
+    dressing: [
+      "year_end_reclass",
+      "year_end_reserve_release",
+      "deferred_revenue_release",
+      "capitalized_opex",
+      "revenue_cutoff_cn",
+      "year_end_credit",
+      "roundtrip_sales_funding",
+      "stock_count_outliers",
+      "price_drift",
+    ].flatMap((d) => byDetector.get(d) ?? []),
   };
 }
 
@@ -529,6 +559,23 @@ export function planRequests(families: CandidateLead[][]): { txId: string; lead:
   return out;
 }
 
+/** Round-robin pass 1 via `planRequests`, followed by remaining candidate entries for leads not yet settled. */
+function planRequestsWithFollowUp(families: CandidateLead[][]): { txId: string; lead: CandidateLead }[] {
+  const out = planRequests(families);
+  const seen = new Set(out.map((p) => p.txId));
+  const leads = families.flatMap((f) => [...f].sort((a, b) => b.score - a.score));
+  const maxCands = leads.reduce((m, l) => Math.max(m, l.candidateTxIds.length), 0);
+  for (let idx = 1; idx < maxCands; idx++)
+    for (const lead of leads) {
+      const txId = lead.candidateTxIds[idx];
+      if (txId && !seen.has(txId)) {
+        seen.add(txId);
+        out.push({ txId, lead });
+      }
+    }
+  return out;
+}
+
 /**
  * `source: "families"` plans from this file's detector families; `"pipeline"` from the shipped detect pipeline,
  * and then also stops requesting a person's entries once the proof check calls them proven.
@@ -548,7 +595,9 @@ export function makeInvestigator(
           ? `detect-pipeline (${gate})`
           : `detect leads (${gate})`,
     async run(free: FreeRecords, oracle: BenchmarkOracle, budget: number): Promise<InvestigatorResult> {
-      const all = entries(free);
+      const all = entries(free, source === "families");
+      const entryDate = new Map(all.map((e) => [e.id, e.day]));
+      const entryMeta = new Map(all.map((e) => [e.id, { source: e.source, amount: Math.max(e.debit, e.credit) }]));
       const personByEmp = new Map(free.staff.map((p) => [p.employeeNo, p.personId]));
       const windows = delegationWindows(free);
       const { families, dressing } =
@@ -574,25 +623,40 @@ export function makeInvestigator(
       const txOfDoc = new Map<string, Set<string>>();
       const traces: RequestTrace[] = [];
       const proposedTxIds: string[] = [];
-      const plan = typeof source === "object" ? planByScore(families) : planRequests(families);
+      const plan =
+        typeof source === "object"
+          ? planByScore(families)
+          : source === "pipeline"
+            ? planRequestsWithFollowUp(families)
+            : planRequests(families);
       /**
        * People/subjects the documents prove: their remaining candidates are skipped unless an unsettled lead also
        * wants the entry. Documents that came back with nothing supporting a lead (refuted or a clean look-alike)
-       * settle that person's leads of the same pattern; their leads for other schemes still get asked.
+       * settle ONLY that specific lead (`lead.leadId`); separate leads for the same person/pattern still get asked.
        */
       const proved = new Set<string>();
       const emptyLeads = new Set<string>();
+      const docsSeenForLead = new Map<string, number>();
       const who = (l: CandidateLead) => l.personId || l.leadId;
+      const dressingWho = new Set(dressing.map(who));
       const askedFor = new Map<string, string[]>();
       const wanters = new Map<string, Set<string>>();
-      for (const l of families.flat())
-        for (const tx of l.candidateTxIds) wanters.set(tx, (wanters.get(tx) ?? new Set()).add(who(l)));
+      const leadsByTx = new Map<string, CandidateLead[]>();
+      for (const l of families.flat()) {
+        for (const tx of l.candidateTxIds) {
+          wanters.set(tx, (wanters.get(tx) ?? new Set()).add(who(l)));
+          const arr = leadsByTx.get(tx);
+          if (arr) arr.push(l);
+          else leadsByTx.set(tx, [l]);
+        }
+      }
       for (const { txId, lead } of plan) {
         if (oracle.unitsUsed() >= budget) break;
         // Stop on a settled lead unless one not yet settled is also a candidate on this entry.
         if (planned && proved.has(who(lead)) && ![...(wanters.get(txId) ?? [])].some((p) => !proved.has(p))) continue;
-        if (planned && emptyLeads.has(`${who(lead)}|${lead.patternId}`)) continue;
-        if (!lead.personId) askedFor.set(lead.leadId, [...(askedFor.get(lead.leadId) ?? []), txId]);
+        const leadKey = lead.leadId;
+        if (planned && emptyLeads.has(leadKey)) continue;
+        if (!lead.personId) pushMap(askedFor, lead.leadId, txId);
         proposedTxIds.push(txId);
         const res = oracle.request(txId, lead.reason, lead.leadId);
         const { docs: read } = res.docs.length
@@ -614,30 +678,59 @@ export function makeInvestigator(
           refutingItems: single.evidence.filter((e) => e.stance === "refutes").length,
           graphEdges: single.edges.length,
         });
-        // Only documents that came back and say nothing settle the lead; no documents is no answer.
-        if (planned && read.length && singleSupports === 0) emptyLeads.add(`${who(lead)}|${lead.patternId}`);
+        // Only documents that came back and say nothing settle leads citing this txId; empty unavailable[] is no answer.
+        // Two-leg schemes (P12 round-tripping, duplicate/split expense claims, external parent_line_splits) need both legs before cross-document facts link.
+        if (read.length) {
+          for (const citing of leadsByTx.get(txId) ?? [lead]) {
+            const k = citing.leadId;
+            const seen = (docsSeenForLead.get(k) ?? 0) + 1;
+            docsSeenForLead.set(k, seen);
+            const isPairLead =
+              citing.patternId === "P12" ||
+              citing.leadId.includes("duplicate_expense_claim") ||
+              citing.leadId.includes("split_expense_claim") ||
+              citing.leadId.includes("parent_line_splits");
+            if (planned && singleSupports === 0 && seen >= (isPairLead ? 2 : 1)) {
+              emptyLeads.add(k);
+            }
+          }
+        }
         if (planned && read.length) {
           const sofar = buildEvidence(docs, { dataset: "practice", directory, entryOwners });
           const cited = new Set<string>();
-          for (const v of proveEveryone(sofar.evidence, sofar, docs, txOfDoc, all, windows))
-            if (v.verdict.verdict === "proven") {
+          for (const v of proveEveryone(sofar.evidence, sofar, docs, txOfDoc, entryDate, entryMeta, windows)) {
+            const hasConcealment = v.verdict.checks.find((c) => c.id === "concealment")?.ok === true;
+            const settledMisstatement =
+              v.verdict.verdict === "strong" && hasConcealment && dressingWho.has(v.personId) && v.txIds.includes(txId);
+            if (v.verdict.verdict === "proven" || settledMisstatement) {
               proved.add(v.personId);
               for (const t of v.txIds) cited.add(t);
             }
+          }
           for (const [k, txs] of askedFor) if (txs.some((t) => cited.has(t))) proved.add(k);
         }
       }
 
       const built = buildEvidence(docs, { dataset: "practice", directory, entryOwners });
-      const verdicts = proveEveryone(built.evidence, built, docs, txOfDoc, all, windows);
-      const proven = verdicts.filter((v) => v.verdict.verdict === "proven");
+      const verdicts = proveEveryone(built.evidence, built, docs, txOfDoc, entryDate, entryMeta, windows);
       // Acting together: concealment shown in the same request bundle as a proven case. A person record created
-      // without an HR action by someone accused is the instrument (a ghost), never a partner.
+      // without an HR action by someone accused (a ghost) or a terminated employee whose payroll account was
+      // redirected by someone else is an instrument/victim, never a culprit or partner.
       const instruments = new Set(
         built.evidence
           .filter((e) => e.stance === "supports" && /\.record_created$/.test(e.field) && e.extracted_value)
           .map((e) => e.extracted_value!),
       );
+      const bankRedirects = built.evidence.filter(
+        (e) => e.stance === "supports" && e.field === "change_history.bank_change" && e.extracted_value && e.person_id,
+      );
+      for (const e of built.evidence) {
+        if (e.stance !== "supports" || e.field !== "bank_change_history.payroll_bank_change" || !e.person_id) continue;
+        if (bankRedirects.some((r) => r.extracted_value === e.extracted_value && r.person_id !== e.person_id)) {
+          instruments.add(e.person_id);
+        }
+      }
+      const proven = verdicts.filter((v) => v.verdict.verdict === "proven" && !instruments.has(v.personId));
       // The request bundles in which a proven case's own findings appeared.
       const docOf = new Map(built.evidence.map((e) => [e.evidence_id, e.document_id]));
       const bundlesOf = (v: (typeof verdicts)[number], check: string) =>
@@ -668,7 +761,11 @@ export function makeInvestigator(
           .filter((e) => e.stance === "supports" && e.person_id && e.document_id && documentIds.includes(e.document_id))
           .map((e) => e.person_id!);
         const people = [...new Set([lead.personId, ...inDocs])].filter(
-          (p) => p && !proven.some((v) => v.personId === p),
+          (p) =>
+            p &&
+            !instruments.has(p) &&
+            !proven.some((v) => v.personId === p) &&
+            !partners.some((v) => v.personId === p),
         );
         return people.flatMap((personId) => {
           const verdict = checkProof(
@@ -677,7 +774,8 @@ export function makeInvestigator(
             {
               received: new Set(documentIds),
               docText: new Map(docs.map((d) => [d.ref.document_id ?? "", d.text])),
-              entryDate: new Map(all.map((e) => [e.id, e.day])),
+              entryDate,
+              entryMeta,
               delegations: windows,
             },
           );
@@ -687,10 +785,16 @@ export function makeInvestigator(
             : [];
         });
       });
-      const chosen =
+      const rawChosen =
         gate === "proven"
           ? [...proven, ...partners, ...misstated]
           : [...verdicts.filter((v) => v.verdict.verdict !== "insufficient"), ...misstated];
+      const seenAccused = new Set<string>();
+      const chosen = rawChosen.filter((v) => {
+        if (seenAccused.has(v.personId)) return false;
+        seenAccused.add(v.personId);
+        return true;
+      });
       const accusations: ProposedAccusation[] = chosen.map((v) => ({
         personId: v.personId,
         txIds: v.txIds,
@@ -723,10 +827,10 @@ function proveEveryone(
   built: ReturnType<typeof buildEvidence>,
   docs: DocFacts[],
   txOfDoc: Map<string, Set<string>>,
-  all: Entry[],
-  windows: Map<string, [string, string][]>,
+  entryDate: Map<string, string>,
+  entryMeta: Map<string, { source?: string; amount?: number }>,
+  windows: Map<string, DelegationWindow[]>,
 ): { personId: string; txIds: string[]; documentIds: string[]; verdict: ProofVerdict }[] {
-  const entryDate = new Map(all.map((e) => [e.id, e.day]));
   const people = [...new Set(evidence.filter((e) => e.stance === "supports" && e.person_id).map((e) => e.person_id!))];
   return people.map((personId) => {
     const mine = evidence.filter((e) => e.person_id === personId && e.stance === "supports" && e.document_id);
@@ -758,6 +862,7 @@ function proveEveryone(
         received: new Set(docs.flatMap((d) => (d.ref.document_id ? [d.ref.document_id] : []))),
         docText: new Map(docs.map((d) => [d.ref.document_id ?? "", d.text])),
         entryDate,
+        entryMeta,
         delegations: windows,
       },
     );

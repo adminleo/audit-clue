@@ -86,7 +86,12 @@ export function buildSuggestions(a: Analysis): SuggestionModel[] {
   // largest few payees are worth a request; the rest follow from what those answers show.
   const wires = unexplained(a.run("payee_not_in_master"));
   const payees = new Map<string, Hit[]>();
-  for (const h of wires) payees.set(String(h.meta.payee), [...(payees.get(String(h.meta.payee)) ?? []), h]);
+  for (const h of wires) {
+    const k = String(h.meta.payee);
+    const list = payees.get(k);
+    if (list) list.push(h);
+    else payees.set(k, [h]);
+  }
   const worth = new Set(
     actorsOf(wires).flatMap((p) =>
       [...payees]
@@ -204,7 +209,9 @@ export function buildSuggestions(a: Analysis): SuggestionModel[] {
     if (COVERED_DETECTORS.has(det)) continue;
     const first = l.candidate_tx.find((c) => c.names_actor) ?? l.candidate_tx[0];
     if (!first || coveredPersonTx.has(`${caseIdOf(l.person_id)}|${first.tx_id}`)) continue;
-    byExtraTx.set(first.tx_id, [...(byExtraTx.get(first.tx_id) ?? []), { lead: l, first }]);
+    const list = byExtraTx.get(first.tx_id);
+    if (list) list.push({ lead: l, first });
+    else byExtraTx.set(first.tx_id, [{ lead: l, first }]);
   }
   for (const [txId, group] of [...byExtraTx.entries()].sort((x, y) => x[0].localeCompare(y[0]))) {
     const ranked = [...group].sort(

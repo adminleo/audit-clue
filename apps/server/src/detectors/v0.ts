@@ -49,7 +49,11 @@ async function context(ds: Dataset, db: Db, recordsDir: string): Promise<Ctx> {
   if (await db.hasTable("delegations")) {
     for (const d of await db.rows<Delegation & { to: string }>("SELECT * FROM delegations")) {
       const to = personIdFromLabel(d.to);
-      if (to) delegations.set(to, [...(delegations.get(to) ?? []), d]);
+      if (to) {
+        const list = delegations.get(to);
+        if (list) list.push(d);
+        else delegations.set(to, [d]);
+      }
     }
   }
   const delegationSources = ["delegations/all.csv", "policy/POL-DOA.html"].filter((p) =>

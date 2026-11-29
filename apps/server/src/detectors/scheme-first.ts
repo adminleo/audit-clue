@@ -41,6 +41,36 @@ const SCHEMES: Partial<Record<DetectorV1Id, Scheme>> = {
     upstream: /create employee record/i,
     names: "the employee record's change history and onboarding",
   },
+  post_termination_payroll: {
+    subject: "employee_record",
+    upstream: /payroll master|payroll bank|bank details|edit payroll|hr/i,
+    names: "the personnel file, payroll bank change history and change log",
+  },
+  shell_service_supplier: {
+    subject: "supplier",
+    upstream: /supplier onboarding|supplier master|supplier bank|bank details|vendor/i,
+    names: "the supplier master, registry extract, payee setup and bank details",
+  },
+  roundtrip_sales_funding: {
+    subject: "supplier",
+    upstream: /supplier onboarding|supplier master|supplier bank|bank details|release payment|billing/i,
+    names: "the conduit payment records, registry extracts, bank details and correspondence",
+  },
+  supplier_velocity_shift: {
+    subject: "supplier",
+    upstream: /supplier bank|supplier master|bank details|release payment/i,
+    names: "the supplier's bank change history, entry change log, payee setup and account holder",
+  },
+  offcycle_payroll: {
+    subject: "employee_record",
+    upstream: /payroll master|run payroll|edit payroll|off-?cycle|hr/i,
+    names: "the off-cycle payroll change history, personnel file, payee setup and account holder",
+  },
+  invoice_overpayment: {
+    subject: "supplier",
+    upstream: /supplier bank|supplier master|bank details|release payment/i,
+    names: "the overpaying disbursement's bank change history, entry change log, payee setup and account holder",
+  },
 };
 
 export const SCHEME_FIRST_DETECTORS = Object.keys(SCHEMES) as DetectorV1Id[];
