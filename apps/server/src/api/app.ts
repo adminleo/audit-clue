@@ -3,6 +3,7 @@ import { existsSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { z } from "zod";
 import {
+  type AccusationDraft,
   type AccuseStatus,
   type Document,
   type EspressoStatus,
@@ -42,7 +43,9 @@ import { narrativeRunner } from "../llm/narrative.ts";
 import { loadLlmConfig } from "../llm/model.ts";
 import { opinionRunner } from "../llm/second_opinion.ts";
 import type { PreviewRuntime } from "../preview/runtime.ts";
+import { listTeamDrafts, recordTeamDraft } from "../teams/drafts.ts";
 import { teamRoutes } from "../teams/routes.ts";
+import { teamOf } from "../teams/teams.ts";
 import { WbError, workbenchFor, workbenchRoutes } from "../workbench/routes.ts";
 
 type Ctx = { cfg: Config; db: Db; pbc: PbcClient; store: Store; figures: FigureStore };
@@ -200,6 +203,8 @@ export function createServer(
   const context = makeContext(espresso, preview);
   // The preview has no accounts, so it has no store and no teams.
   const authStore = preview ? null : new AuthStore(join(homeDir(), "state"));
+  /** Richard's team layer (teams/): datasets, and the accusation drafts a laptop prepares for production. */
+  const teamCloud = !preview && baseCfg.clickhouse ? new Cloud(baseCfg.clickhouse) : null;
   // Desktop app only: a local single user and the key status page (desktop/runtime.ts).
   const desktop = options.desktop && authStore ? desktopRoutes(options.desktop, authStore, Bun.env) : null;
   const bench = workbenchFor(context);
@@ -210,15 +215,63 @@ export function createServer(
       draftProven: async (req, draftId) => latestVerdicts((await context(req)).cfg).get(draftId)?.verdict === "proven",
     });
   // Teams and their datasets (teams/): the datasets live in ClickHouse Cloud when it is configured.
-  const teams = authStore
-    ? teamRoutes(authStore, baseCfg.clickhouse ? new Cloud(baseCfg.clickhouse) : null, auth.requireUser)
-    : {};
+  const teams = authStore ? teamRoutes(authStore, teamCloud, auth.requireUser) : {};
+  /**
+   * This dataset's drafts: the ones stored here plus the user's team drafts (teams/drafts.ts), which a laptop prepared
+   * for production. A draft stored here wins over the team copy with the same id. `team` is set for team drafts.
+   */
+  async function allDrafts(req: Request): Promise<{ draft: AccusationDraft; team: string | null }[]> {
+    const { cfg, store } = await context(req);
+    const local = store.drafts().filter((d) => d.dataset === cfg.dataset);
+    const ids = new Set(local.map((d) => d.draft_id));
+    const mine = await myTeamId(req);
+    const shared = mine && teamCloud ? await listTeamDrafts(teamCloud, mine, cfg.dataset) : [];
+    return [
+      ...local.map((draft) => ({ draft, team: null })),
+      ...shared
+        .filter((t) => !ids.has(t.draft.draft_id))
+        .map((t) => ({
+          team: mine,
+          draft: {
+            ...t.draft,
+            status:
+              t.accuse_status === "sent"
+                ? ("sent" as const)
+                : t.accuse_status === "withdrawn"
+                  ? ("withdrawn" as const)
+                  : t.draft.status,
+            response: t.accusation_id ? { accusation_id: t.accusation_id, correct: null, raw: {} } : t.draft.response,
+          },
+        })),
+    ];
+  }
+
+  async function myTeamId(req: Request): Promise<string | null> {
+    if (!teamCloud) return null;
+    const user = auth.requireUser(req);
+    return (await teamOf(teamCloud, user.email))?.team_id ?? null;
+  }
+
+  async function recordTeam(
+    req: Request,
+    teamId: string,
+    draftId: string,
+    change: Parameters<typeof recordTeamDraft>[4],
+  ) {
+    const { cfg } = await context(req);
+    await recordTeamDraft(teamCloud!, teamId, cfg.dataset, draftId, change, {
+      email: auth.requireUser(req).email,
+      env: cfg.env,
+    });
+  }
+
   /** The draft, its gates and the preview for one accusation (pbc/accuse.ts). */
   async function accuseCheck(req: Request, user: { role: string; user_id: string }) {
     const ctx = await context(req);
     const draftId = param(req as Request & { params: Record<string, string> }, "draft_id");
-    const draft = ctx.store.drafts().find((d) => d.draft_id === draftId && d.dataset === ctx.cfg.dataset);
-    if (!draft) throw new HttpError(404, "Draft not found");
+    const found = (await allDrafts(req)).find((d) => d.draft.draft_id === draftId);
+    if (!found) throw new HttpError(404, "Draft not found");
+    const draft = found.draft;
     const [staff] = draft.person_id
       ? await ctx.db.rows<StaffEntry>(
           "SELECT person_id, name, employee_no FROM persons WHERE person_id = {p:String} LIMIT 1",
@@ -233,7 +286,7 @@ export function createServer(
       received: ctx.pbc.receivedDocumentIds(),
       staff: staff ?? null,
     });
-    return { ctx, draft, gates, status: gateStatus(gates) };
+    return { ctx, draft, team: found.team, gates, status: gateStatus(gates) };
   }
 
   async function accuseStatus(req: Request, user: { role: string; user_id: string }): Promise<AccuseStatus> {
@@ -378,7 +431,7 @@ export function createServer(
       },
     },
 
-    "/api/drafts": async (req) => Response.json((await context(req)).store.drafts()),
+    "/api/drafts": async (req) => Response.json((await allDrafts(req)).map((d) => d.draft)),
 
     "/api/drafts/:draft_id/validate": {
       POST: async (req) => {
@@ -395,11 +448,14 @@ export function createServer(
       POST: async (req) => {
         const { cfg, store, pbc, db } = await context(req);
         const draftId = param(req, "draft_id");
+        const found = (await allDrafts(req)).find((d) => d.draft.draft_id === draftId);
         const draft =
-          store.drafts().find((d) => d.draft_id === draftId && d.dataset === cfg.dataset) ??
+          found?.draft ??
           store.reviews().find((r) => r.draft.draft_id === draftId && r.draft.dataset === cfg.dataset)?.draft;
         if (!draft) throw new HttpError(404, "Draft not found");
-        return Response.json(await proveDraft(cfg, db, pbc, draft, await req.json()));
+        const verdict = await proveDraft(cfg, db, pbc, draft, await req.json());
+        if (found?.team) await recordTeam(req, found.team, draftId, { verdict: verdict.verdict });
+        return Response.json(verdict);
       },
     },
 
@@ -413,7 +469,7 @@ export function createServer(
       POST: async (req) => {
         const user = requireApprover(auth.requireUser(req));
         const ctx = await context(req);
-        const { draft, gates } = await accuseCheck(req, user);
+        const { draft, team, gates } = await accuseCheck(req, user);
         const client = new AccuseClient(ctx.cfg);
         const refuse = gateStatus(gates);
         if (refuse) {
@@ -425,6 +481,9 @@ export function createServer(
           throw new HttpError(409, "Freigeben for this draft was just used or expired: confirm again");
         const res = await client.post(draft, user.email);
         const sent = res.status >= 200 && res.status < 300;
+        // Only the status goes back to the team table: never documents or the token.
+        if (sent && team)
+          await recordTeam(req, team, draft.draft_id, { accuse_status: "sent", accusation_id: res.accusation_id });
         if (sent)
           ctx.store.updateDraft({
             ...draft,

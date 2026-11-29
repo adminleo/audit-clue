@@ -112,3 +112,30 @@ test("drafts: staff name and number for a person, none for a subject, no documen
   expect(drafts[1]!.zip_paths).toEqual(["company/policy-exp.pdf", "company/staff-directory.csv"]);
   expect(drafts.every((d) => d.status === "draft" && d.reasoning.length >= 50)).toBe(true);
 });
+
+test("--team-of shares the drafts with that person's team (fake ClickHouse), refused outside a team", async () => {
+  const { fakeCloud } = await import("../teams/fake-cloud.ts");
+  const { createTeam } = await import("../teams/teams.ts");
+  const { listTeamDrafts } = await import("../teams/drafts.ts");
+  const { shareWithTeam } = await import("./prepare.ts");
+  const fake = fakeCloud();
+  const made = await createTeam(fake.cloud, { email: "leo@team.test", name: "Leo" }, "Audit team");
+  const teamId = "team" in made ? made.team.team_id : "";
+  const root = mkdtempSync(join(tmpdir(), "prepare-team-"));
+  const cfg = loadConfig("final", {}, root);
+  mkdirSync(cfg.stateDir, { recursive: true });
+  writeFileSync(join(cfg.stateDir, "leads.json"), JSON.stringify([lead]));
+  const { drafts } = await prepareDrafts(cfg, [c], {
+    llm: null,
+    staff: new Map([["p-7", { name: "Ada Fenwick", employee_no: "100200" }]]),
+    records: new Set(records),
+  });
+  expect(await shareWithTeam(fake.cloud, "leo@team.test", drafts, "local")).toEqual({ team: "Audit team", count: 1 });
+  const onProd = await listTeamDrafts(fake.connect(), teamId, "final");
+  expect(onProd.map((t) => [t.draft.name, t.draft.needs[0]!.tx_id, t.accuse_status])).toEqual([
+    ["Ada Fenwick", "GJ-2025-0000001", "open"],
+  ]);
+  expect(await shareWithTeam(fake.cloud, "stranger@x.test", drafts, "local").catch((e: Error) => e.message)).toContain(
+    "is in no team",
+  );
+});

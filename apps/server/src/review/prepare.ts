@@ -1,16 +1,19 @@
 /**
- * `bun run accuse:prepare -- --dataset final [--cases state/final/the-20.json] [--no-llm]`: turns the chosen cases
+ * `bun run accuse:prepare -- --dataset final [--cases state/final/the-20.json] [--no-llm] [--team-of <email>]`: turns the chosen cases
  * into accusation drafts before any document came back (ACCUSE.md). Each draft gets the staff directory's name and
  * employee number (when the case already names a person), the lead's ledger entries, the records files it rests on,
  * no documents yet and `needs`: the one planned request. The reasoning is decided in code from the lead's own
  * findings; Gemini only words it, and a sentence survives only if it cites those facts and adds no number. Writes
- * state/<dataset>/drafts.json (other drafts are kept). Makes no request and sends nothing.
+ * state/<dataset>/drafts.json (earlier prepared drafts are replaced, others kept) and, with --team-of, the drafts of
+ * that person's team in ClickHouse Cloud (teams/drafts.ts), where the production server reads them. Makes no request
+ * and sends nothing.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { $ } from "bun";
 import { z } from "zod";
 import type { AccusationDraft, Lead } from "@audit-clue/contracts";
+import { Cloud } from "../cloud.ts";
 import { type Config, loadConfig } from "../config.ts";
 import { openDb } from "../db.ts";
 import { ingest } from "../ingest/index.ts";
@@ -18,6 +21,8 @@ import { jsonSchema, type LlmConfig, llmModel, loadLlmConfig, type Model, textOf
 import { JUDGING, numbers } from "../llm/trail.ts";
 import { inside } from "../safe-path.ts";
 import { Store } from "../store.ts";
+import { pushTeamDrafts } from "../teams/drafts.ts";
+import { teamOf } from "../teams/teams.ts";
 
 /** One chosen case: the lead it comes from and the entry the first request asks for. */
 export const PreparedCase = z.object({
@@ -117,6 +122,18 @@ export function draftEntries(c: PreparedCase, lead: Lead): string[] {
   return [...new Set(ids.filter((t) => /^GJ-\d{4}-\d{7}$/.test(t)))].slice(0, 100);
 }
 
+/** Writes the prepared drafts as the team's drafts of this email; refused when the email is in no team. */
+export async function shareWithTeam(
+  cloud: Cloud,
+  email: string,
+  drafts: AccusationDraft[],
+  env: string,
+): Promise<{ team: string; count: number }> {
+  const team = await teamOf(cloud, email);
+  if (!team) throw new Error(`${email} is in no team: join one in the app first`);
+  return { team: team.name, count: await pushTeamDrafts(cloud, team.team_id, drafts, { email, env }) };
+}
+
 export const draftIdFor = (dataset: string, leadId: string) =>
   `prep-${new Bun.CryptoHasher("sha256").update(`${dataset}|${leadId}`).digest("hex").slice(0, 16)}`;
 
@@ -174,7 +191,12 @@ export async function prepareDrafts(
 
 if (import.meta.main) {
   const { values } = parseArgs({
-    options: { dataset: { type: "string" }, cases: { type: "string" }, "no-llm": { type: "boolean" } },
+    options: {
+      dataset: { type: "string" },
+      cases: { type: "string" },
+      "no-llm": { type: "boolean" },
+      "team-of": { type: "string" },
+    },
   });
   const cfg = loadConfig(values.dataset);
   const casesPath = values.cases ?? inside(cfg.stateDir, "the-20.json");
@@ -209,6 +231,12 @@ if (import.meta.main) {
     );
     console.log(`Minimum to make them sendable: ${needs.size} requests (1 unit each), none sent.`);
     if (missingLeads.length) console.log(`Leads not found (rerun detect?): ${missingLeads.join(", ")}`);
+    const email = values["team-of"]?.trim().toLowerCase();
+    if (email) {
+      if (!cfg.clickhouse) throw new Error("--team-of needs CLICKHOUSE_URL, CLICKHOUSE_USER and CLICKHOUSE_PASSWORD");
+      const written = await shareWithTeam(new Cloud(cfg.clickhouse), email, drafts, cfg.env);
+      console.log(`Shared ${written.count} drafts with team ${written.team} (read by the production server).`);
+    }
   } finally {
     db.close();
   }

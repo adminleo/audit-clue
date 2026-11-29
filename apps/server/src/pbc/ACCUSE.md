@@ -59,15 +59,19 @@ It makes no request and sends nothing.
 
 ## On the day
 
-Sending runs on the production server, and the documents gate reads the received documents from **that server's**
-cache (`/opt/audit-clue/cache/<dataset>/pbc` and `docs`). The production template keeps requests off the server
-(no token, dry run, budget 0). Decide one of these before the day:
+Drafts, requests and documents reach the production server like this:
 
-- requests run on the server too (token, `AUDIT_CLUE_DRY_RUN=0`, the budget set there), or
-- the laptop that made the requests copies its `cache/<dataset>/`, `state/<dataset>/drafts.json` and
-  `logs/<dataset>/` to the server first.
+- **Drafts:** the laptop prepares them and shares them with its team (`accuse:prepare --team-of <email>`,
+  `audit_clue_teams.team_drafts`, see `teams/drafts.ts`). The production server shows the team's drafts on the case
+  card and writes back only the proof verdict and the accusation status (sent with its ID, or withdrawn).
+- **Requests and their responses:** they are shared through `audit_clue_requests` (#124). Whichever app sends the
+  planned request, the production server pulls the response into its cache, so its documents count as received
+  there. The documents themselves download on first view (not metered; the server needs the token for that).
+- **Leads:** the production server runs detect on the same Final files. Detection is not fully deterministic today
+  (two runs on one commit differ in a few example entries, scores and three revenue cut-off lead IDs), so drafts keep
+  their own entries, person and planned request instead of pointing at a lead.
 
-1. **Request:** send the one planned request per case from its step on the case trail.
+1. **Request:** send the one planned request per case from its step on the case trail (only once the budget is raised).
 2. **Read:** the reader and attribution run on what came back; a subject case gets its person, name and employee ID.
 3. **Cite:** add the received document IDs to the draft and run the proof check.
 4. **Release:** if it says proven, an admin or auditor confirms **Freigeben** by phone.

@@ -6,6 +6,7 @@
  */
 import { Cloud, type CloudHttp } from "../cloud.ts";
 import { TABLE } from "./schema.ts";
+import { DRAFT_SQL } from "./drafts.ts";
 import { SQL } from "./teams.ts";
 
 export type Call = {
@@ -103,6 +104,25 @@ export function fakeCloud(opts: FakeOptions = {}): FakeCloud {
           .map((m) => ({ email: m.email, name: m.name, joined_ms: millis(m.joined_at) })),
       );
 
+    if (is(DRAFT_SQL.list) || is(DRAFT_SQL.one)) {
+      // FINAL on a ReplacingMergeTree(version): the highest version per (team, dataset, draft).
+      const newest = new Map<string, Row>();
+      for (const r of rows(TABLE.drafts))
+        if (
+          r.team_id === params.team_id &&
+          r.dataset === params.dataset &&
+          (!params.draft_id || r.draft_id === params.draft_id)
+        ) {
+          const was = newest.get(String(r.draft_id));
+          if (!was || Number(r.version) > Number(was.version)) newest.set(String(r.draft_id), r);
+        }
+      return data(
+        [...newest.values()]
+          .sort((a, b) => cmp(a.draft_id, b.draft_id))
+          // ClickHouse sends UInt64 as a JSON string.
+          .map((r) => ({ ...r, version: String(r.version) })),
+      );
+    }
     if (sql.startsWith("SELECT count()")) return data([{ n: String(opts.lines ?? 3) }]);
     if (sql.startsWith("SELECT created_by")) {
       const found = rows(TABLE.datasets).find(

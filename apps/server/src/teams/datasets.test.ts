@@ -76,7 +76,7 @@ describe("storeDataset", () => {
       `INSERT ${TABLE.documents}`,
       `INSERT ${TABLE.datasets}`,
     ]);
-    // The database and its six tables are created first, once per process and client.
+    // The database and its seven tables are created first, once per process and client.
     const creates = calls.filter((c) => c.sql.startsWith("CREATE"));
     expect(creates.map((c) => c.sql.split("\n")[0])).toEqual([
       "CREATE DATABASE IF NOT EXISTS audit_clue_teams",
@@ -86,9 +86,14 @@ describe("storeDataset", () => {
       `CREATE TABLE IF NOT EXISTS ${TABLE.ledger} (`,
       `CREATE TABLE IF NOT EXISTS ${TABLE.tables} (`,
       `CREATE TABLE IF NOT EXISTS ${TABLE.documents} (`,
+      `CREATE TABLE IF NOT EXISTS ${TABLE.drafts} (`,
     ]);
-    expect(labels(calls.slice(0, 7))).toEqual(Array(7).fill("CREATE"));
-    for (const call of creates.slice(1)) expect(call.sql).toMatch(/ENGINE = MergeTree ORDER BY \(?team_id[,)]?/);
+    expect(labels(calls.slice(0, 8))).toEqual(Array(8).fill("CREATE"));
+    for (const call of creates.slice(1, -1)) expect(call.sql).toMatch(/ENGINE = MergeTree ORDER BY \(?team_id[,)]?/);
+    // Drafts keep one row per change; the newest version wins (teams/drafts.ts).
+    expect(creates.at(-1)!.sql).toMatch(
+      /ENGINE = ReplacingMergeTree\(version\) ORDER BY \(team_id, dataset, draft_id\)/,
+    );
     expect(creates[1]!.sql).toContain("team_id String, name String, code String, created_at DateTime64(3, 'UTC')");
     expect(creates[2]!.sql).toContain("team_id String, email String, name String, joined_at DateTime64(3, 'UTC')");
     expect(creates[2]!.sql).toEndWith("ENGINE = MergeTree ORDER BY (team_id, email)");
