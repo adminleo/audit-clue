@@ -2,7 +2,7 @@
  * The app shell: one floating pill nav at the top right (components/NavPill.tsx: the logo, Analyst, Evaluation and
  * Users for admins, the dataset badge, the profile menu), the same on the admin pages. ⌘K opens Jump from any screen.
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { motion } from "motion/react";
 import { Outlet, useLocation } from "react-router";
 import { WbProgress } from "@audit-clue/contracts";
@@ -12,6 +12,9 @@ import { Toaster, useLoading, useWb, WbDataProvider } from "./data.tsx";
 import { DrawerProvider, FloatingDrawer } from "./drawer.tsx";
 import { Jump } from "./Jump.tsx";
 import { PAGE_MAX } from "../page.ts";
+import { openDataset, teamDatasetKey, useOpenDataset } from "../dataset.ts";
+import { useSharedDatasets } from "../datasets/team.ts";
+import { NoDataset } from "./NoDataset.tsx";
 
 function Header({ progress }: { progress: WbProgress | undefined }) {
   const location = useLocation();
@@ -31,10 +34,25 @@ function Header({ progress }: { progress: WbProgress | undefined }) {
 /** The key that resets a screen's state on navigation: one per screen; moving between cases stays inside the case page. */
 const pageKey = (path: string) => path.replace(/^(\/app\/cases\/)[^/]+$/, "$1*");
 
+/** Pages that are not about a dataset; everything else needs a shared dataset open. */
+const ACCOUNT_PAGES = /^\/app\/(account|datasets|settings|users)\/?$/;
+
 function Frame() {
-  const progress = useWb("/api/wb/progress", WbProgress);
+  const { pathname, search } = useLocation();
+  const open = useOpenDataset();
+  // A synthetic company from Evaluation brings its own data (`/api/benchmarks/…`), no dataset needed.
+  const synthetic =
+    (/^\/app\/cases\/?$/.test(pathname) && new URLSearchParams(search).has("example")) ||
+    pathname.startsWith("/app/cases/x-");
+  const needsDataset = !open && !synthetic && !ACCOUNT_PAGES.test(pathname);
+  // The open dataset is no longer shared with you (deleted, or you left the team): close it.
+  const shared = useSharedDatasets();
+  const gone = !!open && !!shared.list && !shared.list.some((d) => teamDatasetKey(d.dataset_id) === open);
+  useEffect(() => {
+    if (gone) openDataset(null);
+  }, [gone]);
+  const progress = useWb(open ? "/api/wb/progress" : null, WbProgress);
   const loading = useLoading();
-  const { pathname } = useLocation();
   const [jump, setJump] = useState(false);
   return (
     <div className="relative flex h-dvh flex-col">
@@ -47,20 +65,22 @@ function Frame() {
         aria-busy={loading}
       >
         <div key={pageKey(pathname)} className="flex min-h-0 flex-1 flex-col">
-          <Outlet />
+          {needsDataset ? <NoDataset /> : <Outlet />}
         </div>
       </motion.main>
       <FloatingDrawer />
-      <Jump open={jump} setOpen={setJump} />
+      {open && <Jump open={jump} setOpen={setJump} />}
       <Toaster />
     </div>
   );
 }
 
 export function WorkbenchShell() {
+  // Another dataset is another investigation: every screen, cache and drawer starts over.
+  const dataset = useOpenDataset();
   return (
     <RequireSession>
-      <WbDataProvider>
+      <WbDataProvider key={dataset ?? ""}>
         <DrawerProvider>
           <Frame />
         </DrawerProvider>

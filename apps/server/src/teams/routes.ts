@@ -10,7 +10,7 @@ import { AuthError } from "../auth/routes.ts";
 import type { AuthStore } from "../auth/store.ts";
 import type { Cloud } from "../cloud.ts";
 import { datasetUploader, deleteDataset, listDatasets, parseUpload, storeDataset } from "./datasets.ts";
-import { createTeam, joinTeam, leaveTeam, type Team, teamOf, type Who } from "./teams.ts";
+import { createTeam, ensureTeam, joinTeam, leaveTeam, type Team, type Who } from "./teams.ts";
 
 /** Wrong join codes per person before the 429; the code is the only secret that lets someone into a team. */
 export const JOIN_LIMIT = { limit: 10, windowMs: 60 * 60 * 1000 };
@@ -62,17 +62,28 @@ export function teamRoutes(
     return { cloud, who, log };
   }
 
-  async function needTeam(c: Cloud, who: Who): Promise<Team> {
-    const team = await teamOf(c, who.email);
-    if (!team) throw new AuthError(403, "Join a team first.");
-    return team;
+  // One personal-team creation at a time per person on this server: the page asks for the team from several places.
+  const making = new Map<string, Promise<Team>>();
+
+  /** Your team; someone in none gets a personal one ("Ann Lee's team"), so there is always a team to share with. */
+  function needTeam(c: Cloud, who: Who, log: (event: string, detail?: string | null) => void): Promise<Team> {
+    let p = making.get(who.email);
+    if (!p) {
+      p = ensureTeam(c, who).then(({ team, created }) => {
+        if (created) log("team_created", `team=${team.team_id} personal`);
+        return team;
+      });
+      void p.finally(() => making.delete(who.email)).catch(() => undefined);
+      making.set(who.email, p);
+    }
+    return p;
   }
 
   return {
     "/api/team": {
       GET: async (req: Req) => {
-        const { cloud: c, who } = session(req);
-        return Response.json({ team: await teamOf(c, who.email) });
+        const { cloud: c, who, log } = session(req);
+        return Response.json({ team: await needTeam(c, who, log) });
       },
 
       POST: async (req: Req) => {
@@ -80,7 +91,7 @@ export function teamRoutes(
         const { name } = await readBody(req, CreateBody);
         const made = await createTeam(c, who, name);
         if ("refused" in made)
-          throw new AuthError(409, "You are already in a team. Leave it before you create another.");
+          throw new AuthError(409, "Your team has other members. Leave it before you create another.");
         log("team_created", `team=${made.team.team_id}`);
         return Response.json({ team: made.team }, { status: 201 });
       },
@@ -100,7 +111,7 @@ export function teamRoutes(
           return Response.json({ team: joined.team });
         }
         if (joined.refused === "in_team")
-          throw new AuthError(409, "You are already in a team. Leave it before you join another.");
+          throw new AuthError(409, "Your team has other members. Leave it before you join another.");
         wrongCodes.hit(who.email);
         log("team_join_failed");
         throw new AuthError(404, "No team has this code.");
@@ -119,20 +130,21 @@ export function teamRoutes(
           log("team_left", `team=${left.team_id}`);
           if (left.owner_changed) log("team_owner_changed", `team=${left.team_id} to=${left.owner_email}`);
         }
-        return Response.json({ team: null });
+        // Nobody is without a team: the leaver is back in a personal one.
+        return Response.json({ team: await needTeam(c, who, log) });
       },
     },
 
     "/api/team/datasets": {
       GET: async (req: Req) => {
-        const { cloud: c, who } = session(req);
-        const team = await needTeam(c, who);
+        const { cloud: c, who, log } = session(req);
+        const team = await needTeam(c, who, log);
         return Response.json({ datasets: await listDatasets(c, team.team_id) });
       },
 
       POST: async (req: Req) => {
         const { cloud: c, who, log } = session(req);
-        const team = await needTeam(c, who);
+        const team = await needTeam(c, who, log);
         const form = await req.formData().catch(() => {
           throw new AuthError(400, "Send the dataset as multipart/form-data.");
         });
@@ -161,7 +173,7 @@ export function teamRoutes(
     "/api/team/datasets/:dataset_id": {
       DELETE: async (req: Req) => {
         const { cloud: c, who, log } = session(req);
-        const team = await needTeam(c, who);
+        const team = await needTeam(c, who, log);
         const datasetId = req.params.dataset_id ?? "";
         const uploader = await datasetUploader(c, team.team_id, datasetId);
         if (uploader === null) throw new AuthError(404, "Your team has no such dataset.");

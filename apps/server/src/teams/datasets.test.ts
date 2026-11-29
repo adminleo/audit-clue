@@ -53,7 +53,7 @@ function upload(over: { meta?: unknown; ledger?: Uint8Array | null; tables?: unk
   });
 }
 
-const sent = (calls: Call[]) => calls.filter((c) => !c.sql.startsWith("CREATE"));
+const sent = (calls: Call[]) => calls.filter((c) => !/^(CREATE|ALTER)\b/.test(c.sql));
 
 describe("ledger insert SQL", () => {
   test("is built from the column count only", () => {

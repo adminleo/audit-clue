@@ -3,6 +3,7 @@ import { existsSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { z } from "zod";
 import {
+  Dataset,
   type AccuseStatus,
   type Document,
   type EspressoStatus,
@@ -15,7 +16,8 @@ import {
 import { type Config, homeDir, loadConfig, ROOT } from "../config.ts";
 import { Cloud } from "../cloud.ts";
 import { syntheticBenchmarkRoutes } from "../benchmark/routes.ts";
-import { type Db, openDb } from "../db.ts";
+import type { Db } from "../db.ts";
+import { openDbProcess } from "../db-process.ts";
 import { ensureDetectorLeads } from "../detectors/run.ts";
 import { documentHeaders, withSecurityHeaders } from "./headers.ts";
 import { previewHealth } from "./preview-health.ts";
@@ -43,6 +45,7 @@ import { narrativeRunner } from "../llm/narrative.ts";
 import { loadLlmConfig } from "../llm/model.ts";
 import { opinionRunner } from "../llm/second_opinion.ts";
 import type { PreviewRuntime } from "../preview/runtime.ts";
+import { teamDatasetGate, teamDatasetId } from "../teams/open.ts";
 import { teamRoutes } from "../teams/routes.ts";
 import { WbError, workbenchFor, workbenchRoutes } from "../workbench/routes.ts";
 
@@ -87,18 +90,49 @@ function syncWithdrawalsSoon(ctx: Ctx) {
   );
 }
 
-/** One chDB session, PBC client and store per dataset; ingests the free data on first use. */
-function makeContext(espresso: EspressoClient, preview?: PreviewRuntime) {
+/** The team dataset the browser has open (web `dataset.ts`); admin data and the benchmarks never follow it. */
+export const DATASET_COOKIE = "audit_clue_dataset";
+export function openDatasetOf(req: Request): string | undefined {
+  const url = new URL(req.url);
+  const asked = url.searchParams.get("dataset");
+  if (asked !== null) return asked;
+  if (url.pathname.startsWith("/api/admin/") || url.pathname.startsWith("/api/benchmarks/")) return undefined;
+  const cookie = (req.headers.get("cookie") ?? "")
+    .split(/;\s*/)
+    .find((c) => c.startsWith(`${DATASET_COOKIE}=`))
+    ?.slice(DATASET_COOKIE.length + 1);
+  const value = cookie ? decodeURIComponent(cookie) : undefined;
+  // Only a team dataset is taken from the cookie: a stale or odd value falls back to the configured dataset.
+  return value && teamDatasetId(value) !== null && Dataset.safeParse(value).success ? value : undefined;
+}
+
+/**
+ * One chDB session, PBC client and store per dataset; ingests the free data on first use. The dataset is `?dataset=`,
+ * else the open team dataset (`openDatasetOf`), else the configured one. A team dataset (`local-team-*`) goes
+ * through `teamGate` on every request: membership is checked and the first open copies it from ClickHouse into
+ * `data/<dataset>/` (teams/open.ts), before its chDB is opened.
+ */
+function makeContext(
+  espresso: EspressoClient,
+  preview?: PreviewRuntime,
+  teamGate?: (req: Request, datasetId: string, dataDir: string) => Promise<void>,
+) {
   const contexts = new Map<string, Promise<Ctx>>();
-  return (req: Request): Promise<Ctx> => {
-    const dataset = new URL(req.url).searchParams.get("dataset") ?? undefined;
+  return async (req: Request): Promise<Ctx> => {
+    const dataset = preview ? (new URL(req.url).searchParams.get("dataset") ?? undefined) : openDatasetOf(req);
     if (preview && dataset !== undefined && dataset !== preview.cfg.dataset)
       throw new HttpError(404, "only the synthetic dataset is available");
     const cfg = preview?.cfg ?? loadConfig(dataset);
+    const teamDataset = preview ? null : teamDatasetId(cfg.dataset);
+    if (teamDataset !== null) {
+      if (!teamGate) throw new HttpError(404, "team datasets are not available here");
+      await teamGate(req, teamDataset, cfg.dataDir);
+    }
     let ctx = contexts.get(cfg.dataset);
     if (!ctx) {
       ctx = (async () => {
-        const db = preview?.db ?? (await openDb(cfg));
+        // chDB holds one data directory per process: each dataset gets its own child process (db-process.ts).
+        const db = preview?.db ?? (await openDbProcess(cfg.dataDir));
         try {
           if (!preview) await ingest(cfg, db);
           await ensureDetectorLeads(cfg, db);
@@ -224,7 +258,12 @@ export function createServer(
   const espressoCfg = baseCfg.espresso;
   const espresso = new EspressoClient(espressoCfg.apiKey, espressoCfg.baseUrl);
   let espressoStatus: { at: number; status: EspressoStatus } | null = null;
-  const context = makeContext(espresso, preview);
+  const cloud = !preview && baseCfg.clickhouse ? new Cloud(baseCfg.clickhouse) : null;
+  const openTeamDataset = teamDatasetGate(cloud);
+  // `auth` is defined below; the gate only runs on requests, after it exists.
+  const context = makeContext(espresso, preview, (req, datasetId, dataDir) =>
+    openTeamDataset(auth.requireUser(req).email, datasetId, dataDir),
+  );
   // The preview has no accounts, so it has no store and no teams.
   const authStore = preview ? null : new AuthStore(join(homeDir(), "state"));
   // Desktop app only: a local single user and the key status page (desktop/runtime.ts).
@@ -241,9 +280,7 @@ export function createServer(
       draftProven: async (req, draftId) => latestVerdicts((await context(req)).cfg).get(draftId)?.verdict === "proven",
     });
   // Teams and their datasets (teams/): the datasets live in ClickHouse Cloud when it is configured.
-  const teams = authStore
-    ? teamRoutes(authStore, baseCfg.clickhouse ? new Cloud(baseCfg.clickhouse) : null, auth.requireUser)
-    : {};
+  const teams = authStore ? teamRoutes(authStore, cloud, auth.requireUser) : {};
   /** The draft, its gates and the preview for one accusation (pbc/accuse.ts). */
   async function accuseCheck(req: Request, user: { role: string; user_id: string }) {
     const ctx = await context(req);
@@ -278,7 +315,6 @@ export function createServer(
       needs: draft.needs,
     };
   }
-
   const workbench: Record<string, RouteValue> = {
     ...syntheticBenchmarkRoutes,
     "/api/config": async (req) => {
@@ -286,6 +322,7 @@ export function createServer(
       const used = pbc.unitsUsed();
       return Response.json({
         dataset: cfg.dataset,
+        configured_dataset: baseCfg.dataset,
         dry_run: cfg.dryRun,
         budget: { limit: cfg.budget, used, remaining: Math.max(0, cfg.budget - used) },
       });

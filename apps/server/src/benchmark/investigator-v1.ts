@@ -611,6 +611,42 @@ function planRequestsWithFollowUp(families: CandidateLead[][]): { txId: string; 
 }
 
 /**
+ * The order planned for the Final run: a first round with the `perScheme` best leads of every pattern (each
+ * person or subject once, its first candidate entry), then the pipeline's follow-up order for the reserve. Picking
+ * per scheme keeps one noisy pattern from filling the first round.
+ */
+export function planFinalRound(
+  families: CandidateLead[][],
+  perScheme = 2,
+): { plan: { txId: string; lead: CandidateLead }[]; firstRound: number } {
+  const who = (l: CandidateLead) => l.personId || l.leadId;
+  const byPattern = new Map<string, CandidateLead[]>();
+  for (const l of families.flat()) byPattern.set(l.patternId, [...(byPattern.get(l.patternId) ?? []), l]);
+  const plan: { txId: string; lead: CandidateLead }[] = [];
+  const seen = new Set<string>();
+  const picked = new Set<string>();
+  for (const leads of byPattern.values()) {
+    let taken = 0;
+    for (const lead of [...leads].sort((a, b) => b.score - a.score)) {
+      if (taken >= perScheme) break;
+      const txId = lead.candidateTxIds[0];
+      if (!txId || seen.has(txId) || picked.has(who(lead))) continue;
+      seen.add(txId);
+      picked.add(who(lead));
+      plan.push({ txId, lead });
+      taken++;
+    }
+  }
+  const firstRound = plan.length;
+  for (const p of planRequestsWithFollowUp(families))
+    if (!seen.has(p.txId)) {
+      seen.add(p.txId);
+      plan.push(p);
+    }
+  return { plan, firstRound };
+}
+
+/**
  * `source: "families"` plans from this file's detector families; `"pipeline"` from the shipped detect pipeline,
  * and then also stops requesting a person's entries once the proof check calls them proven.
  */
@@ -618,6 +654,7 @@ export function makeInvestigator(
   gate: "proven" | "strong",
   source: "families" | "pipeline" | { leads: Lead[] } = "families",
   pmi: PmiMode = "corroborate",
+  order: "default" | "final-round" = "default",
 ): Investigator {
   // Planned from the shipped pipeline (in memory, or its leads.json): stops on proven people and subjects.
   const planned = source !== "families";
@@ -626,7 +663,7 @@ export function makeInvestigator(
       source === "families"
         ? `answer-key-v1 (${gate})`
         : source === "pipeline"
-          ? `detect-pipeline (${gate})`
+          ? `detect-pipeline (${gate}${order === "final-round" ? ", final round" : ""})`
           : `detect leads (${gate})`,
     async run(free: FreeRecords, oracle: BenchmarkOracle, budget: number): Promise<InvestigatorResult> {
       const all = entries(free, source === "families");
@@ -658,11 +695,13 @@ export function makeInvestigator(
       const traces: RequestTrace[] = [];
       const proposedTxIds: string[] = [];
       const plan =
-        typeof source === "object"
-          ? planByScore(families)
-          : source === "pipeline"
-            ? planRequestsWithFollowUp(families)
-            : planRequests(families);
+        order === "final-round"
+          ? planFinalRound(families).plan
+          : typeof source === "object"
+            ? planByScore(families)
+            : source === "pipeline"
+              ? planRequestsWithFollowUp(families)
+              : planRequests(families);
       /**
        * People/subjects the documents prove: their remaining candidates are skipped unless an unsettled lead also
        * wants the entry. Documents that came back with nothing supporting a lead (refuted or a clean look-alike)
