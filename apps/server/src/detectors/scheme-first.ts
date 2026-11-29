@@ -56,6 +56,11 @@ const SCHEMES: Partial<Record<DetectorV1Id, Scheme>> = {
     upstream: /supplier onboarding|supplier master|supplier bank|bank details|release payment|billing/i,
     names: "the conduit payment records, registry extracts, bank details and correspondence",
   },
+  supplier_velocity_shift: {
+    subject: "supplier",
+    upstream: /supplier bank|supplier master|bank details|release payment/i,
+    names: "the supplier's bank change history, entry change log, payee setup and account holder",
+  },
 };
 
 export const SCHEME_FIRST_DETECTORS = Object.keys(SCHEMES) as DetectorV1Id[];

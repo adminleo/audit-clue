@@ -1,14 +1,14 @@
 /**
  * Component 1 — Independently switchable Deterministic ClickHouse Detectors (v1).
  *
- * Implements 18 generic forensic detectors beyond v0:
+ * Implements 20 generic forensic detectors beyond v0:
  *   1. ghost_payroll               — mid-year hourly hires with zero pay variance & zero expenses
  *   2. duplicate_ap_altered        — same (supplier, amount) within 3–30 d under altered invoice numbers (excl. reversals)
- *   3. manual_wires                — manual GL WIRE- journals to undisclosed single payees / self-approved outside delegation
+ *   3. manual_wires                — manual GL/Treasury/Property wire journals to unlisted payees / self-approved outside delegation
  *   4. goods_3way_bypass_fast_pay  — goods AP < three-way limit carrying an approver + payment lag far below norm
- *   5. revenue_cutoff_cn           — sales invoiced before COGS shipment across period/FY end + post-period CN reversals
+ *   5. revenue_cutoff_cn           — sales invoiced before COGS shipment or reversed by post-close CNs across period/FY end
  *   6. price_drift                 — rising supplier prices vs. item_master / earlier baseline (unavailable if missing)
- *   7. split_po                    — multiple AP invoices to same supplier within 7 d each below limit whose sum > limit
+ *   7. split_po                    — multiple AP invoices to same supplier within 7–14 d each below limit whose sum > limit
  *   8. capitalized_opex            — operating/service spend booked directly to Fixed Asset / Building / Land accounts
  *   9. stock_count_outliers        — INVENTORY ADJ variance spikes > median + 2.5 * MAD vs. peers
  *  10. parent_line_splits          — non-reversal entries where line_id != parent_line_id
@@ -20,6 +20,8 @@
  *  16. duplicate_expense_claim     — same employee submitting exact non-round expense claims within a short reuse window
  *  17. post_termination_payroll    — flat payroll continuing after final/separation pay (or regime shift) with zero activity
  *  18. year_end_reserve_release    — material period-end liability reserve/accrual releases into operating expense/COGS
+ *  19. split_expense_claim         — repeated consecutive-day sub-limit expense claim pairs summing above second-approval limit
+ *  20. supplier_velocity_shift     — established normal-term supplier abruptly shifting to urgent fast-paid invoices
  *
  * Every detector:
  *   - Can be switched ON/OFF independently via `DetectorV1Switches`.
@@ -55,6 +57,8 @@ export const DETECTOR_V1_IDS = [
   "duplicate_expense_claim",
   "post_termination_payroll",
   "year_end_reserve_release",
+  "split_expense_claim",
+  "supplier_velocity_shift",
 ] as const;
 
 export type DetectorV1Id = (typeof DETECTOR_V1_IDS)[number];
@@ -238,7 +242,7 @@ function buildEntityMatcher(names: string[]): (memo: string) => string | null {
 const zScore = (k: number, n: number, p: number) =>
   n && p > 0 && p < 1 ? (k - n * p) / Math.sqrt(n * p * (1 - p)) : 0;
 
-/** Reference ClickHouse SQL templates for each of the 18 v1 detectors (all strictly read-only). */
+/** Reference ClickHouse SQL templates for each of the 20 v1 detectors (all strictly read-only). */
 export const DETECTOR_SQL_TEMPLATES: Record<DetectorV1Id, string> = {
   ghost_payroll: `WITH pay AS (
     SELECT extract(memo, 'employee ([0-9]+)') AS emp, count() AS n, min(posting_date) AS first_d,
@@ -374,6 +378,27 @@ export const DETECTOR_SQL_TEMPLATES: Record<DetectorV1Id, string> = {
   HAVING dateDiff('day', dt, toDate({fiscal_year_end:String})) BETWEEN 0 AND 30
     AND arrayExists(a -> a ILIKE '%accru%' OR a ILIKE '%provis%' OR a ILIKE '%reserv%' OR a ILIKE '%warrant%' OR a ILIKE '%defer%', dr)
     AND NOT arrayExists(a -> a ILIKE '%cash%' OR a ILIKE '%payable%' OR a ILIKE '%receivable%' OR a ILIKE '%revenue%', cr)`,
+
+  split_expense_claim: `WITH ec AS (
+    SELECT tx_id, min(posting_date) AS dt, any(document_number) AS doc_no,
+      extract(memo, 'employee ([0-9]+)') AS emp, round(sum(toFloat64(debit)), 2) AS amt
+    FROM ledger WHERE source = 'Expense Claims' AND debit > 0 GROUP BY tx_id
+  )
+  SELECT a.emp, a.tx_id AS tx1, b.tx_id AS tx2, a.amt AS amt1, b.amt AS amt2, dateDiff('day', a.dt, b.dt) AS gap
+  FROM ec AS a JOIN ec AS b ON a.emp = b.emp AND a.tx_id != b.tx_id AND a.doc_no != b.doc_no
+    AND dateDiff('day', a.dt, b.dt) BETWEEN 0 AND 2
+  WHERE a.amt < {limit:Float64} AND b.amt < {limit:Float64} AND (a.amt + b.amt) > {limit:Float64}`,
+
+  supplier_velocity_shift: `WITH ap AS (
+    SELECT tx_id, min(posting_date) AS inv_d, any(extract(memo, '^(.*) inv ')) AS sup,
+      any(document_number) AS inv, round(sum(toFloat64(credit)), 2) AS amt
+    FROM ledger WHERE source = 'Accounts Payable' AND credit > 0 GROUP BY tx_id
+  ), cd AS (
+    SELECT any(extract(memo, 'AP pymt - (.*) inv ')) AS sup, any(extract(memo, ' inv (\\\\S+)$')) AS inv, min(posting_date) AS pay_d
+    FROM ledger WHERE source = 'Cash Disbursements' AND debit > 0 GROUP BY tx_id
+  )
+  SELECT ap.sup, ap.tx_id, ap.inv_d, dateDiff('day', ap.inv_d, cd.pay_d) AS lag
+  FROM ap JOIN cd ON cd.sup = ap.sup AND cd.inv = ap.inv ORDER BY ap.sup, ap.inv_d`,
 };
 
 function peerRate(flagged: Set<string>, pop: string[], titles: Map<string, string>, pid: string): number {
@@ -1262,6 +1287,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       const flaggedSups = new Set<string>();
       for (const [sup, rows] of bySup) {
         rows.sort((a, b) => a.date.localeCompare(b.date));
+        // Path A: tight 7-day cluster of >= 3 invoices each in [0.85 * limit, limit) summing > limit.
         for (let i = 0; i < rows.length; i++) {
           const a = rows[i]!;
           if (!a.appr) continue;
@@ -1269,11 +1295,13 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
           const limit = approverTitle ? limitByTitle.get(approverTitle) : undefined;
           if (!limit || a.amt < limit * 0.85 || a.amt >= limit) continue;
           const cluster = [a];
+          const seenInv = new Set([a.inv]);
           let sum = a.amt;
           for (let j = i + 1; j < rows.length; j++) {
             const b = rows[j]!;
             if (daysBetween(a.date, b.date) > 7) break;
-            if (b.appr === a.appr && b.amt >= limit * 0.85 && b.amt < limit && b.inv !== a.inv) {
+            if (b.appr === a.appr && b.amt >= limit * 0.85 && b.amt < limit && !seenInv.has(b.inv)) {
+              seenInv.add(b.inv);
               cluster.push(b);
               sum += b.amt;
             }
@@ -1293,6 +1321,62 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
               baseRate: round3(flaggedSups.size / Math.max(bySup.size, 1)),
             });
             break;
+          }
+        }
+        if (flaggedSups.has(sup)) continue;
+        // Path B: 14-day sub-85% burst (>= 4 invoices within <= 14d, max consecutive gap <= 6d, each in [0.70*limit, limit),
+        // summing >= 2.5*limit), gated by Poisson burst concentration so high-volume production suppliers & biweekly call-offs stay 0 FP.
+        for (let i = 0; i < rows.length; i++) {
+          const a = rows[i]!;
+          if (!a.appr) continue;
+          const approverTitle = titles.get(a.appr);
+          const limit = approverTitle ? limitByTitle.get(approverTitle) : undefined;
+          if (!limit || a.amt < limit * 0.7 || a.amt >= limit) continue;
+          const cluster = [a];
+          const seenInv = new Set([a.inv]);
+          let sum = a.amt;
+          for (let j = i + 1; j < rows.length; j++) {
+            const b = rows[j]!;
+            if (daysBetween(a.date, b.date) > 14) break;
+            if (
+              b.appr === a.appr &&
+              b.amt >= limit * 0.7 &&
+              b.amt < limit &&
+              !seenInv.has(b.inv) &&
+              daysBetween(cluster[cluster.length - 1]!.date, b.date) <= 6
+            ) {
+              seenInv.add(b.inv);
+              cluster.push(b);
+              sum += b.amt;
+            }
+          }
+          if (cluster.length >= 4 && sum >= limit * 2.5) {
+            const supApprRows = rows.filter((r) => r.appr === a.appr);
+            const spanDays = Math.max(
+              30,
+              daysBetween(supApprRows[0]!.date, supApprRows[supApprRows.length - 1]!.date) || 30,
+            );
+            const expected14 = (supApprRows.length / spanDays) * 14;
+            const aboveLimitCount = rows.filter((r) => r.amt >= limit).length;
+            const isTrueBurst =
+              (cluster.length >= expected14 * 2.5 || cluster.length / supApprRows.length >= 0.35) &&
+              (aboveLimitCount <= 2 || cluster.length / supApprRows.length >= 0.5);
+            if (isTrueBurst && !flaggedSups.has(sup)) {
+              flaggedSups.add(sup);
+              findings.push({
+                detectorId: "split_po",
+                patternId: "P6",
+                personId: a.appr,
+                txId: cluster[cluster.length - 1]!.txId,
+                additionalTxIds: cluster.slice(0, 2).map((c) => c.txId),
+                reason: `${cluster.length} AP invoices to ${sup} within 14 days approved by ${a.appr} each in [70%, 100%) of role limit USD ${limit} sum to USD ${sum.toFixed(2)}`,
+                settlingDocument: "purchase_order + goods_receipt + approval_record + entry_change_history",
+                zipPaths: ["authority_matrix/all.csv", "policy/POL-PROC.html"],
+                weight: 0.88,
+                baseRate: round3(flaggedSups.size / Math.max(bySup.size, 1)),
+              });
+              break;
+            }
           }
         }
       }
@@ -2419,6 +2503,161 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         unavailableReason: null,
         findings,
         sqlTemplate: DETECTOR_SQL_TEMPLATES.year_end_reserve_release,
+      });
+    }
+  }
+
+  // ---- 19. split_expense_claim (P3) ----
+  if (isEnabled("split_expense_claim", switches)) {
+    const limit = opts.expenseLimit ?? parseExpenseLimit(free.policies, 500);
+    const byClaim = new Map<string, { e: EntryAgg; emp: string; docNo: string; amt: number }>();
+    for (const e of allEntries) {
+      if (
+        !/expense/i.test(e.source) ||
+        e.totalDebit <= 0 ||
+        reversedEntries.has(e.txId) ||
+        /\b(reversal|void|correction)\b/i.test(e.rawMemo)
+      ) {
+        continue;
+      }
+      const emp = extractEmpNo(e.memo) ?? extractEmpNo(e.rawMemo);
+      if (!emp) continue;
+      const docNo = e.docNo || e.txId;
+      const key = `${emp}|${docNo}`;
+      const prev = byClaim.get(key);
+      if (prev) prev.amt = Math.round((prev.amt + e.totalDebit) * 100) / 100;
+      else byClaim.set(key, { e, emp, docNo, amt: Math.round(e.totalDebit * 100) / 100 });
+    }
+    const claims = [...byClaim.values()];
+    if (!claims.length) {
+      pushUnavailable("split_expense_claim", "no Expense Claims entries naming an employee");
+    } else {
+      type ClaimRec = (typeof claims)[number];
+      type SplitPair = { a: ClaimRec; b: ClaimRec; sum: number; gap: number; wholeSum: boolean };
+      const byEmp = new Map<string, ClaimRec[]>();
+      for (const c of claims) byEmp.set(c.emp, [...(byEmp.get(c.emp) ?? []), c]);
+      const flagged: Array<{ pid: string; incidents: SplitPair[] }> = [];
+      for (const [emp, list] of byEmp) {
+        const pid = empToPerson.get(emp);
+        if (!pid || list.length < 4) continue;
+        const sorted = [...list].sort((x, y) => x.e.date.localeCompare(y.e.date) || x.e.txId.localeCompare(y.e.txId));
+        const incidents: SplitPair[] = [];
+        let lastIncidentDate = "";
+        for (let i = 0; i < sorted.length - 1; i++) {
+          const a = sorted[i]!;
+          const b = sorted[i + 1]!;
+          if (a.e.txId === b.e.txId || a.docNo === b.docNo) continue;
+          const gap = daysBetween(a.e.date, b.e.date);
+          if (!Number.isFinite(gap) || gap < 0 || gap > 2) continue;
+          const aNonRound = Math.round(a.amt * 100) % 100 !== 0;
+          const bNonRound = Math.round(b.amt * 100) % 100 !== 0;
+          const sum = Math.round((a.amt + b.amt) * 100) / 100;
+          const subBand =
+            a.amt >= 0.5 * limit && a.amt < 0.9 * limit && b.amt >= 0.5 * limit && b.amt < 0.9 * limit && sum > limit;
+          if (!aNonRound || !bNonRound || !subBand || Math.abs(a.amt - b.amt) < 0.01) continue;
+          // Count separate multi-week split incidents (>= 7d apart) so a single 3-4 day business trip counts at most once!
+          if (lastIncidentDate && daysBetween(lastIncidentDate, a.e.date) < 7) continue;
+          const wholeSum = Math.round(sum * 100) % 100 === 0;
+          incidents.push({ a, b, sum, gap, wholeSum });
+          lastIncidentDate = b.e.date;
+          i += 1;
+        }
+        const compCount = incidents.filter((p) => p.wholeSum).length;
+        if (incidents.length >= 3 || compCount >= 2) {
+          flagged.push({ pid, incidents });
+        }
+      }
+
+      const base = flagged.length / Math.max(byEmp.size, 1);
+      const findings: DetectorFinding[] = flagged.map(({ pid, incidents }) => {
+        const ordered = [...incidents].sort(
+          (x, y) => Number(y.wholeSum) - Number(x.wholeSum) || x.gap - y.gap || y.sum - x.sum,
+        );
+        const best = ordered[0]!;
+        const cands = [
+          best.a.e.txId,
+          best.b.e.txId,
+          ...(ordered[1] ? [ordered[1]!.a.e.txId, ordered[1]!.b.e.txId] : []),
+        ];
+        return {
+          detectorId: "split_expense_claim",
+          patternId: "P3",
+          personId: pid,
+          txId: cands[0]!,
+          additionalTxIds: cands.slice(1),
+          reason: `${ordered.length} separate consecutive-day split expense claim incidents (each below 90% of ${limit}, summing above ${limit}; e.g. ${best.a.amt.toFixed(2)} + ${best.b.amt.toFixed(2)} = ${best.sum.toFixed(2)} on ${best.a.e.date} & ${best.b.e.date})`,
+          settlingDocument: "expense_claim + expense_receipt (both claims of the split pair)",
+          zipPaths: ["policy/POL-EXP.html"],
+          weight: round3(clamp(0.76 + 0.05 * Math.min(ordered.length, 4))),
+          baseRate: round3(base),
+        };
+      });
+      results.push({
+        detectorId: "split_expense_claim",
+        available: true,
+        unavailableReason: null,
+        findings,
+        sqlTemplate: DETECTOR_SQL_TEMPLATES.split_expense_claim,
+      });
+    }
+  }
+
+  // ---- 20. supplier_velocity_shift (P2) ----
+  if (isEnabled("supplier_velocity_shift", switches)) {
+    const paidAp = apRecs.filter((r) => r.lag !== null && r.lag >= 0);
+    if (!paidAp.length) {
+      pushUnavailable("supplier_velocity_shift", "missing paid Accounts Payable entries with payment lag");
+    } else {
+      const bySup = new Map<string, ApRec[]>();
+      for (const r of paidAp) bySup.set(r.sup, [...(bySup.get(r.sup) ?? []), r]);
+      const shifted: Array<{ sup: string; preMed: number; postMed: number; fastPost: ApRec[] }> = [];
+      for (const [sup, rawRows] of bySup) {
+        const supObj = supByName.get(sup);
+        if (disclosedSups.has(sup) || (supObj && disclosedSupIds.has(supObj.supplierId))) continue;
+        if (rawRows.length < 6) continue;
+        const rows = [...rawRows].sort((a, b) => a.date.localeCompare(b.date) || a.txId.localeCompare(b.txId));
+        let bestSplit: { preMed: number; postMed: number; fastPost: ApRec[] } | null = null;
+        for (let k = 3; k <= rows.length - 3; k++) {
+          const pre = rows.slice(0, k);
+          const post = rows.slice(k);
+          const preMed = median(pre.map((r) => r.lag!));
+          if (preMed < 20) continue;
+          if (pre.some((r) => r.lag! <= 5)) continue;
+          const postMed = median(post.map((r) => r.lag!));
+          const fastPost = post.filter((r) => r.lag! <= 4 && r.lag! < preMed * 0.25);
+          if (postMed <= 4 && fastPost.length >= 3 && fastPost.length >= Math.ceil(post.length * 0.75)) {
+            if (!bestSplit || preMed - postMed > bestSplit.preMed - bestSplit.postMed) {
+              bestSplit = { preMed, postMed, fastPost };
+            }
+          }
+        }
+        if (bestSplit) shifted.push({ sup, ...bestSplit });
+      }
+      const base = shifted.length / Math.max(bySup.size, 1);
+      const findings: DetectorFinding[] = shifted.map(({ sup, preMed, postMed, fastPost }) => {
+        // Emit post-shift (H2) fast-paid transactions first so PBC reveals the mid-year bank change & payee setup!
+        const ordered = [...fastPost].sort((a, b) => a.date.localeCompare(b.date));
+        const sample = ordered[0]!;
+        const actor = sample.appr ?? sample.prep ?? free.staff[0]?.personId ?? "p-00001";
+        return {
+          detectorId: "supplier_velocity_shift",
+          patternId: "P2",
+          personId: actor,
+          txId: sample.txId,
+          additionalTxIds: ordered.slice(1, 3).map((r) => r.txId),
+          reason: `Established supplier ${sup} shifted abruptly from normal payment lag (median ${preMed.toFixed(0)} d) to ${ordered.length} urgent fast-paid invoices (median ${postMed.toFixed(0)} d starting ${sample.date})`,
+          settlingDocument: "vendor_change_history + entry_change_history + payee_setup + account_holder",
+          zipPaths: ["company/supplier-list.csv", "policy/POL-PAY.html"],
+          weight: round3(clamp(0.76 + 0.05 * Math.min(ordered.length, 4))),
+          baseRate: round3(base),
+        };
+      });
+      results.push({
+        detectorId: "supplier_velocity_shift",
+        available: true,
+        unavailableReason: null,
+        findings,
+        sqlTemplate: DETECTOR_SQL_TEMPLATES.supplier_velocity_shift,
       });
     }
   }

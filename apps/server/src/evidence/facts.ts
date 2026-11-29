@@ -9,13 +9,33 @@ export const ID = {
   supplier: /\bsupplier-\d{5}\b/,
   customer: /\bcustomer-\d{6}\b/,
   registry: /\bREG-\d{6,}\b/,
-  account: /\bACCT-\d{6,}\b/,
+  account: /\b(?:ACCT-\d{6,}|[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]{4}){2,7}(?:[ -]?[A-Z0-9]{1,4})?)\b/,
   po: /\bPO-\d+\b/,
   invoice: /\bINV-\d+\b/,
   receipt: /\bGR-\d+\b/,
   claim: /\bEC-\d+\b/,
   entry: /\bGJ-\d{4}-\d{7}\b/,
 };
+
+/** Normalizes account IDs (`ACCT-...` unchanged; IBANs stripped of spaces/hyphens for exact cross-doc matching). */
+export const normAccount = (raw: string) => (raw.startsWith("ACCT-") ? raw : raw.replace(/[\s-]+/g, ""));
+
+/** Normalizes ISO (`YYYY-MM-DD`) and European (`DD/MM/YYYY`, `DD.MM.YYYY`, `DD-MM-YYYY`) dates to `YYYY-MM-DD`. */
+export function normDate(v: string): string | null {
+  const iso = v.match(/\b(\d{4})-(\d{2})-(\d{2})\b/);
+  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+  const dmy = v.match(/\b(\d{1,2})[./-](\d{1,2})[./-](\d{4})\b/);
+  if (dmy) {
+    let d = Number(dmy[1]);
+    let m = Number(dmy[2]);
+    const y = dmy[3]!;
+    if (m > 12 && d <= 12) [d, m] = [m, d];
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+    }
+  }
+  return null;
+}
 
 // "name as keyed on the payment" = the setup record kept no name of its own.
 const EMPTY = new Set(["", "-", "none", "none recorded", "n/a", "name as keyed on the payment"]);
@@ -108,11 +128,16 @@ const LABELS: LabelRule[] = [
   { re: /^employee$/i, name: "employee", read: "party" },
   { re: /^account entered on that payment by$/i, name: "entered_by", read: "party" },
   {
-    re: /remittance account|bank account|payroll account|reimbursement account|reimbursed to account|^paid to account$|(?:payer|remitting|originating|sender|beneficiary|receiving|destination|paid from|from|to|customer)\s+account|account (no|number)|^account$|^iban$/i,
+    re: /remittance account|bank account|payroll account|reimbursement account|reimbursed to account|^paid to account$|(?:payer|remitting|originating|sender|beneficiary|receiving|destination|paid from|from|to|customer)\s+account|account\s+(?:no\.?|number)|\biban\b|^account$/i,
     name: "bank_account",
     read: "account",
   },
-  { re: /^home address$/i, name: "home_address", read: "address", relation: "registered_at" },
+  {
+    re: /^(?:(?:employee|residential|personal)\s+)?home(?:\s+street)?\s+address$|^residential\s+address$/i,
+    name: "home_address",
+    read: "address",
+    relation: "registered_at",
+  },
   { re: /^address as keyed$/i, name: "keyed_address", read: "address", relation: "registered_at" },
   { re: /^holder address$/i, name: "holder_address", read: "address", relation: "registered_at" },
   { re: /^registered address$|^address$/i, name: "address", read: "address", relation: "registered_at" },
@@ -129,12 +154,20 @@ const LABELS: LabelRule[] = [
     name: "verified_by",
     read: "party",
   },
-  { re: /^approval recorded by$/i, name: "approval_recorded_by", read: "party" },
+  {
+    re: /^(?:approval\s+(?:recorded|entered|overridden|logged)\s+by|approved\s+on\s+behalf\s+by|override\s+(?:recorded|entered)\s+by)$/i,
+    name: "approval_recorded_by",
+    read: "party",
+  },
   { re: /^approval route$/i, name: "approval_route", read: "text" },
   { re: /^payment terms$|^terms( \(days\))?$/i, name: "payment_terms", read: "terms" },
   { re: /^registry no\.?$|^registration (no\.?|number)$/i, name: "registry_no", read: "id", id: ID.registry },
   { re: /^(order |invoice )?total( due| claimed)?$|^amount due$/i, name: "amount", read: "amount" },
-  { re: /^no\.?$|^number$|^(invoice|order|po|receipt) (no\.?|number)$/i, name: "number", read: "id" },
+  {
+    re: /^no\.?$|^number$|^(?:invoice|order|po|receipt|voucher)\s+(?:no\.?|number|id|ref\.?|reference)$/i,
+    name: "number",
+    read: "id",
+  },
   { re: /^claim(?:\s+(?:no\.?|number|id))?$/i, name: "claim_no", read: "id", id: ID.claim },
   { re: /^purchase order$|^po$/i, name: "po", read: "id", id: ID.po },
   { re: /^supplier id$/i, name: "supplier_id", read: "id", id: ID.supplier },
@@ -187,7 +220,10 @@ function subjectOf(doc: ParsedDoc, kind: DocKind): Subject {
       [/^person id$/i, /^filter$/i, /^employee$/i].map((re) => get(re)?.match(ID.person)?.[0]).find(Boolean) ??
       recordsField.match(ID.person)?.[0] ??
       null,
-    account: doc.title.match(ID.account)?.[0] ?? null,
+    account: (() => {
+      const m = doc.title.match(ID.account)?.[0];
+      return m ? normAccount(m) : null;
+    })(),
   };
 }
 
@@ -363,8 +399,8 @@ function tableFacts(t: Table, prefix: string, subject: Subject): Fact[] {
           target: { kind: "person", id: asPid, label: asPid },
           detail: baseDetail,
         });
-      } else if (/bank|remittance|account/i.test(fld) && ID.account.test(newVal)) {
-        const acct = newVal.match(ID.account)![0]!;
+      } else if (/bank|remittance|account|iban/i.test(fld) && ID.account.test(newVal)) {
+        const acct = normAccount(newVal.match(ID.account)![0]!);
         facts.push({
           field: `${prefix}.bank_change`,
           value: acct,
@@ -472,16 +508,19 @@ function tableFacts(t: Table, prefix: string, subject: Subject): Fact[] {
   }
 
   // Supplier / Payroll bank detail change notices table
-  const newRemitCol = col(/new remittance account|new account/i);
+  const newRemitCol = col(/new remittance|new account|new iban/i);
   if (newRemitCol >= 0) {
-    const effCol = col(/^effective on$|^changed on$/i);
-    const oldCol = col(/^old account$/i);
-    const reasonCol = col(/^reason|^request$/i);
+    const effCol = col(/^effective on$|^changed on$|^date$/i);
+    const oldCol = col(/^old account$|^previous account$|^old iban$/i);
+    const reasonCol = col(/^reason|^request/i);
     const isPayroll = prefix === "bank_change_history";
     for (const r of t.rows) {
       const rawAcct = (r[newRemitCol] ?? "").trim();
-      const acct = rawAcct.match(ID.account)?.[0];
-      if (!acct) continue;
+      const rawMatch = rawAcct.match(ID.account)?.[0];
+      if (!rawMatch) continue;
+      const acct = normAccount(rawMatch);
+      const effRaw = effCol >= 0 ? (r[effCol] ?? "").trim() : "";
+      const effNorm = effRaw ? (normDate(effRaw) ?? effRaw) : "";
       facts.push({
         field: isPayroll ? `${prefix}.payroll_bank_change` : `${prefix}.bank_change`,
         value: acct,
@@ -490,7 +529,7 @@ function tableFacts(t: Table, prefix: string, subject: Subject): Fact[] {
         relation: isPayroll ? "holds_account" : "paid_to_account",
         target: { kind: "bank_account", id: acct, label: acct },
         detail: [
-          effCol >= 0 ? r[effCol] : "",
+          effNorm,
           oldCol >= 0 && r[oldCol] && !isEmpty(r[oldCol]!) ? `${r[oldCol]} -> ${acct}` : "",
           reasonCol >= 0 ? r[reasonCol] : "",
         ]
@@ -507,14 +546,15 @@ function tableFacts(t: Table, prefix: string, subject: Subject): Fact[] {
   if (lineCol >= 0 && merchantCol >= 0 && claimedCol >= 0) {
     const expDateCol = col(/expense date|^date$/i);
     const noteCol = col(/^note$/i);
-    const rcptCol = col(/receipt/i);
+    const rcptCol = col(/receipt|voucher/i);
     for (const r of t.rows) {
       const rawClaimed = (r[claimedCol] ?? "").trim();
       const amt = money(rawClaimed);
       if (!amt) continue;
       const lineNo = (r[lineCol] ?? "").trim();
       const merchant = (r[merchantCol] ?? "").trim();
-      const expDate = expDateCol >= 0 ? (r[expDateCol] ?? "").trim() : "";
+      const expDateRaw = expDateCol >= 0 ? (r[expDateCol] ?? "").trim() : "";
+      const expDate = expDateRaw ? (normDate(expDateRaw) ?? expDateRaw) : "";
       const rcptRef = rcptCol >= 0 ? (r[rcptCol] ?? "").trim() : "";
       const note = noteCol >= 0 ? (r[noteCol] ?? "").trim() : "";
       facts.push({
@@ -558,12 +598,14 @@ function tableFacts(t: Table, prefix: string, subject: Subject): Fact[] {
         continue;
       }
       if (ctype && start && end) {
+        const startNorm = normDate(start) ?? start;
+        const endNorm = normDate(end) ?? end;
         facts.push({
           field: `${prefix}.term`,
-          value: `${ctype} ${start}..${end}`,
+          value: `${ctype} ${startNorm}..${endNorm}`,
           quote: end,
           page: t.page,
-          detail: [refVal, ctype, `${start}..${end}`].filter(Boolean).join(" | "),
+          detail: [refVal, ctype, `${startNorm}..${endNorm}`].filter(Boolean).join(" | "),
         });
       }
     }
@@ -629,8 +671,9 @@ export function readFacts(doc: ParsedDoc, ref: DocRef): DocFacts {
         break;
       }
       case "account": {
-        const acct = f.value.match(ID.account)?.[0];
-        if (!acct) break;
+        const rawAcct = f.value.match(ID.account)?.[0];
+        if (!rawAcct) break;
+        const acct = normAccount(rawAcct);
         const isPersonAccount = kind === "personnel_file" || kind === "claim_form";
         facts.push({
           ...base,
@@ -666,6 +709,10 @@ export function readFacts(doc: ParsedDoc, ref: DocRef): DocFacts {
             ? (f.value.match(/[A-Za-z0-9][\w/-]*\d[\w/-]*/)?.[0] ?? f.value.trim())
             : null);
         if (id) facts.push({ ...base, value: id });
+        break;
+      }
+      case "date": {
+        facts.push({ ...base, value: normDate(f.value) ?? f.value });
         break;
       }
       default:
@@ -712,14 +759,15 @@ export function readFacts(doc: ParsedDoc, ref: DocRef): DocFacts {
   // Approval recorded by someone other than the approver it names (an override on someone else's behalf).
   const byName = (name: string) => facts.find((f) => f.field === `${prefix}.${name}`)?.party;
   const approver = byName("approved_by");
-  const recorder = byName("approval_recorded_by");
+  const recorderFact = facts.find((f) => f.field === `${prefix}.approval_recorded_by`);
+  const recorder = recorderFact?.party;
   const preparer = byName("prepared_by");
   const route = facts.find((f) => f.field === `${prefix}.approval_route`)?.value ?? "";
   if (approver && recorder && (approver.person_id ?? approver.name) !== (recorder.person_id ?? recorder.name))
     facts.push({
       field: `${prefix}.approval_override`,
       value: `${recorder.person_id ?? recorder.name} recorded approval as ${approver.person_id ?? approver.name}`,
-      quote: doc.fields.find((f) => /^approval recorded by$/i.test(f.label))!.value,
+      quote: recorderFact!.quote,
       page: null,
       party: recorder,
     });

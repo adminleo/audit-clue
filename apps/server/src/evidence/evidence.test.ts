@@ -15,7 +15,7 @@ import {
   normName,
 } from "./build.ts";
 import { readBundle, readReceived } from "./index.ts";
-import { money, readFacts } from "./facts.ts";
+import { money, normDate, readFacts } from "./facts.ts";
 import { parseFile } from "./parse/index.ts";
 import { verifyQuote } from "./quote.ts";
 import type { DocRef } from "./types.ts";
@@ -1474,4 +1474,173 @@ test("Round 5 evidence: co-resident spouse with different surname (commercial lo
   expect(mail.evidence.find((e) => e.person_id === "p-00993" && e.field === "correspondence.message")?.stance).toBe(
     "neutral",
   );
+});
+
+test("Round 6 evidence: split-receipt expense claims, EU dates, and IBAN/address/override label synonyms (with 0 FP on multiday trip)", async () => {
+  expect(normDate("14/03/2025")).toBe("2025-03-14");
+  expect(normDate("14.03.2025")).toBe("2025-03-14");
+  expect(normDate("2025-03-14")).toBe("2025-03-14");
+
+  // 1. Split-receipt expense claims with European dates + "Receipt ID" label vs. legit multiday trip decoy.
+  const splitRes = await runSyntheticBundle(
+    [
+      {
+        id: "D-CLM-SP1",
+        filename: "expense_claim-9951.html",
+        tx_ids: ["GJ-2025-0009951"],
+        content: `<!doctype html><html><head><title>Expense claim EC-9951</title></head><body>
+          <table><tr><th>Claim</th><td>EC-9951</td></tr>
+          <tr><th>Claimant</th><td>Elena M. Shaw (p-00995)</td></tr>
+          <tr><th>Total claimed</th><td>EUR 312,40</td></tr></table>
+          <table><thead><tr><th>Line</th><th>Category</th><th>Merchant</th><th>Expense date</th><th>Claimed</th></tr></thead>
+          <tbody><tr><td>1</td><td>Lodging</td><td>Grand Alpine Hotel</td><td>14/03/2025</td><td>EUR 312,40</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-RCPT-SP1",
+        filename: "expense_receipt-9951.1.html",
+        tx_ids: ["GJ-2025-0009951"],
+        content: `<!doctype html><html><head><title>Expense receipt</title></head><body>
+          <table><tr><th>Receipt ID</th><td>VCH-7710</td></tr>
+          <tr><th>Merchant</th><td>Grand Alpine Hotel</td></tr>
+          <tr><th>Date</th><td>14.03.2025</td></tr>
+          <tr><th>Total</th><td>EUR 620,00</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-CLM-SP2",
+        filename: "expense_claim-9952.html",
+        tx_ids: ["GJ-2025-0009952"],
+        content: `<!doctype html><html><head><title>Expense claim EC-9952</title></head><body>
+          <table><tr><th>Claim</th><td>EC-9952</td></tr>
+          <tr><th>Claimant</th><td>Elena M. Shaw (p-00995)</td></tr>
+          <tr><th>Total claimed</th><td>EUR 307,60</td></tr></table>
+          <table><thead><tr><th>Line</th><th>Category</th><th>Merchant</th><th>Expense date</th><th>Claimed</th></tr></thead>
+          <tbody><tr><td>1</td><td>Lodging</td><td>Grand Alpine Hotel</td><td>14.03.2025</td><td>EUR 307,60</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-RCPT-SP2",
+        filename: "expense_receipt-9952.1.html",
+        tx_ids: ["GJ-2025-0009952"],
+        content: `<!doctype html><html><head><title>Expense receipt</title></head><body>
+          <table><tr><th>Receipt ref.</th><td>VCH-7710</td></tr>
+          <tr><th>Merchant</th><td>Grand Alpine Hotel</td></tr>
+          <tr><th>Date</th><td>14/03/2025</td></tr>
+          <tr><th>Total</th><td>EUR 620,00</td></tr></table></body></html>`,
+      },
+      // Counter-decoy (decoy_legit_multiday_trip): distinct EU dates + distinct receipt IDs matching claimed amounts.
+      {
+        id: "D-CLM-TR1",
+        filename: "expense_claim-9961.html",
+        tx_ids: ["GJ-2025-0009961"],
+        content: `<!doctype html><html><head><title>Expense claim EC-9961</title></head><body>
+          <table><tr><th>Claim</th><td>EC-9961</td></tr>
+          <tr><th>Claimant</th><td>David P. Cole (p-00996)</td></tr>
+          <tr><th>Total claimed</th><td>EUR 280,50</td></tr></table>
+          <table><thead><tr><th>Line</th><th>Category</th><th>Merchant</th><th>Expense date</th><th>Claimed</th></tr></thead>
+          <tbody><tr><td>1</td><td>Lodging</td><td>Grand Alpine Hotel</td><td>14/03/2025</td><td>EUR 280,50</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-RCPT-TR1",
+        filename: "expense_receipt-9961.1.html",
+        tx_ids: ["GJ-2025-0009961"],
+        content: `<!doctype html><html><head><title>Expense receipt</title></head><body>
+          <table><tr><th>Receipt ID</th><td>VCH-8801</td></tr>
+          <tr><th>Merchant</th><td>Grand Alpine Hotel</td></tr>
+          <tr><th>Date</th><td>14/03/2025</td></tr>
+          <tr><th>Total</th><td>EUR 280,50</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-CLM-TR2",
+        filename: "expense_claim-9962.html",
+        tx_ids: ["GJ-2025-0009962"],
+        content: `<!doctype html><html><head><title>Expense claim EC-9962</title></head><body>
+          <table><tr><th>Claim</th><td>EC-9962</td></tr>
+          <tr><th>Claimant</th><td>David P. Cole (p-00996)</td></tr>
+          <tr><th>Total claimed</th><td>EUR 295,20</td></tr></table>
+          <table><thead><tr><th>Line</th><th>Category</th><th>Merchant</th><th>Expense date</th><th>Claimed</th></tr></thead>
+          <tbody><tr><td>1</td><td>Lodging</td><td>Grand Alpine Hotel</td><td>15/03/2025</td><td>EUR 295,20</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-RCPT-TR2",
+        filename: "expense_receipt-9962.1.html",
+        tx_ids: ["GJ-2025-0009962"],
+        content: `<!doctype html><html><head><title>Expense receipt</title></head><body>
+          <table><tr><th>Receipt ID</th><td>VCH-8802</td></tr>
+          <tr><th>Merchant</th><td>Grand Alpine Hotel</td></tr>
+          <tr><th>Date</th><td>15/03/2025</td></tr>
+          <tr><th>Total</th><td>EUR 295,20</td></tr></table></body></html>`,
+      },
+    ],
+    {
+      persons: [
+        { person_id: "p-00995", name: "Elena M. Shaw" },
+        { person_id: "p-00996", name: "David P. Cole" },
+      ],
+      suppliers: [],
+    },
+  );
+  const splitSupports = splitRes.evidence.filter(
+    (e) => e.person_id === "p-00995" && e.field === "claim_form.line" && e.stance === "supports",
+  );
+  expect(splitSupports).toHaveLength(2);
+  expect(splitSupports.every((e) => /split claim/i.test(e.compared_to?.value ?? ""))).toBe(true);
+  expect(splitRes.evidence.filter((e) => e.person_id === "p-00995" && e.stance === "refutes")).toEqual([]);
+  // Legitimate multiday trip: 0 supports, both claims strictly refuted.
+  expect(splitRes.evidence.filter((e) => e.person_id === "p-00996" && e.stance === "supports")).toEqual([]);
+  expect(
+    splitRes.evidence.filter(
+      (e) => e.person_id === "p-00996" && e.field === "claim_form.claimed" && e.stance === "refutes",
+    ),
+  ).toHaveLength(2);
+
+  // 2. Label synonyms: "Residential home address", "Beneficiary IBAN", "Salary bank IBAN", and "Approval entered by".
+  const syn = await runSyntheticBundle(
+    [
+      {
+        id: "D-PF-SYN",
+        filename: "personnel_file-p-00997.html",
+        tx_ids: ["GJ-2025-0009971"],
+        content: `<!doctype html><html><head><title>Personnel file 997001</title></head><body>
+          <table><tr><th>Employee</th><td>Lukas H. Weber</td></tr>
+          <tr><th>Person ID</th><td>p-00997</td></tr>
+          <tr><th>Residential home address</th><td>22 Linden Strasse; Zurich</td></tr>
+          <tr><th>Salary bank IBAN</th><td>DE89 3704 0044 0532 0130 00</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-SUP-SYN",
+        filename: "supplier_master-supplier-00997.html",
+        tx_ids: ["GJ-2025-0009971"],
+        content: `<!doctype html><html><head><title>Supplier master</title></head><body>
+          <table><tr><th>Supplier</th><td>Alpine Precision GmbH</td></tr>
+          <tr><th>Supplier ID</th><td>supplier-00997</td></tr>
+          <tr><th>Beneficiary IBAN</th><td>DE89 3704 0044 0532 0130 00</td></tr>
+          <tr><th>Registered address</th><td>22 Linden Strasse; Zurich</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-JV-SYN",
+        filename: "journal_voucher-9971.html",
+        tx_ids: ["GJ-2025-0009971"],
+        content: `<!doctype html><html><head><title>Journal voucher JV-9971</title></head><body>
+          <table><tr><th>Prepared by</th><td>Lukas H. Weber (p-00997)</td></tr>
+          <tr><th>Approved by</th><td>Director Boss (p-00998)</td></tr>
+          <tr><th>Approval entered by</th><td>Lukas H. Weber (p-00997)</td></tr></table></body></html>`,
+      },
+    ],
+    {
+      persons: [
+        { person_id: "p-00997", name: "Lukas H. Weber" },
+        { person_id: "p-00998", name: "Director Boss" },
+      ],
+      suppliers: [{ supplier_id: "supplier-00997", name: "Alpine Precision GmbH" }],
+    },
+  );
+  expect(syn.evidence.find((e) => e.field === "personnel.bank_account" && e.stance === "supports")).toMatchObject({
+    person_id: "p-00997",
+    extracted_value: "DE89370400440532013000",
+  });
+  expect(syn.evidence.find((e) => e.field === "supplier.address" && e.stance === "supports")).toMatchObject({
+    person_id: "p-00997",
+  });
+  expect(syn.evidence.find((e) => e.field === "document.approval_override" && e.stance === "supports")).toMatchObject({
+    person_id: "p-00997",
+  });
 });
