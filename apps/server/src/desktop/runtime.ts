@@ -124,6 +124,8 @@ export function desktopRoutes(opts: DesktopOptions, store: AuthStore, env: Recor
             key: Boolean(env.LLM_API_KEY),
           },
           challenge_token: Boolean(cfg.token),
+          // Host only; user and password stay with the shell.
+          clickhouse: cfg.clickhouse ? new URL(cfg.clickhouse.url).host : null,
           dry_run: cfg.dryRun,
           budget: cfg.budget,
         });

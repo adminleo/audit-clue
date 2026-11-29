@@ -18,11 +18,12 @@ Data folder: `~/Library/Application Support/Audit Clue/` (`data/`, `cache/`, `st
 
 ## Keys (Settings)
 
-| Setting         | Stored in                    | Without it                                                                     |
-| --------------- | ---------------------------- | ------------------------------------------------------------------------------ |
-| Gemini API key  | macOS Keychain, "Audit Clue" | Plain, non-AI texts; detection, proof check and release never depend on it.    |
-| Challenge token | macOS Keychain, "Audit Clue" | No document requests to the Audit Clue API. Local datasets never need it.      |
-| Dry run, budget | `settings.json`              | Dry run is on by default; budgets work exactly as in the server (`PbcClient`). |
+| Setting          | Stored in                    | Without it                                                                     |
+| ---------------- | ---------------------------- | ------------------------------------------------------------------------------ |
+| Gemini API key   | macOS Keychain, "Audit Clue" | Plain, non-AI texts; detection, proof check and release never depend on it.    |
+| Challenge token  | macOS Keychain, "Audit Clue" | No document requests to the Audit Clue API. Local datasets never need it.      |
+| ClickHouse Cloud | macOS Keychain, "Audit Clue" | Processed results stay on this Mac only.                                       |
+| Dry run, budget  | `settings.json`              | Dry run is on by default; budgets work exactly as in the server (`PbcClient`). |
 
 Key values go from the Settings form to the Keychain through the native shell, and from the Keychain into the backend's
 environment when it starts. They are never written to a file, a log or the page; the backend reports only yes/no.

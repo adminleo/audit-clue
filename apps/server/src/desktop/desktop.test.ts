@@ -96,6 +96,7 @@ test("status says yes or no about keys and never returns a value", async () => {
   expect(text).not.toContain("secret-gemini-value");
   const body = JSON.parse(text) as Record<string, unknown>;
   expect(body).toMatchObject({ gemini_key: true, challenge_token: false, dry_run: true, dataset: "local-sample" });
+  expect(body.clickhouse).toBeNull();
   expect(body.llm).toEqual({
     provider: "gemini",
     enabled: true,

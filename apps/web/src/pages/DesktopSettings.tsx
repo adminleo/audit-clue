@@ -52,6 +52,7 @@ export function DesktopSettings() {
         saved={s.challenge_token}
         placeholder="Your team token"
       />
+      <ClickHouseSection host={s.clickhouse} />
       <Requests status={s} />
       <Data status={s} />
     </div>
@@ -136,6 +137,82 @@ function SecretSection(props: { name: string; title: string; note: string; saved
             Remove
           </Btn>
         )}
+      </form>
+      <Problem error={error} />
+    </Section>
+  );
+}
+
+/** ClickHouse Cloud for processed results: all three values go to the Keychain, the page shows only the host. */
+function ClickHouseSection({ host }: { host: string | null }) {
+  const [url, setUrl] = useState("");
+  const [user, setUser] = useState("default");
+  const [password, setPassword] = useState("");
+  const { busy, error, run } = useAction();
+  function save(e: FormEvent) {
+    e.preventDefault();
+    void run(async () => {
+      await shell("set_secret", { name: "clickhouse_url", value: url.trim() });
+      await shell("set_secret", { name: "clickhouse_user", value: user.trim() || "default" });
+      await shell("set_secret", { name: "clickhouse_password", value: password });
+    });
+  }
+  async function forget() {
+    for (const name of ["clickhouse_url", "clickhouse_user", "clickhouse_password"])
+      await shell("set_secret", { name, value: null });
+  }
+  return (
+    <Section
+      title="ClickHouse Cloud"
+      note="Optional. Where processed results (leads, evidence, verdicts) are kept. Processing itself always runs on this Mac."
+    >
+      <p className="text-[14px]">
+        {host ? (
+          <span className="text-supports">
+            Connected to <span className="num">{host}</span>
+          </span>
+        ) : (
+          <span className="text-muted">Not set: results stay on this Mac only</span>
+        )}
+      </p>
+      <form onSubmit={save} className="mt-3 grid gap-4 sm:grid-cols-2">
+        <label className={`${label} sm:col-span-2`}>
+          Service URL
+          <input
+            className={field}
+            required
+            type="url"
+            spellCheck={false}
+            placeholder="https://xxxx.eu-central-1.aws.clickhouse.cloud:8443"
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+          />
+        </label>
+        <label className={label}>
+          User
+          <input className={field} spellCheck={false} value={user} onChange={(e) => setUser(e.target.value)} />
+        </label>
+        <label className={label}>
+          Password
+          <input
+            className={field}
+            required
+            type="password"
+            autoComplete="off"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+        </label>
+        <div className="flex gap-3">
+          <Btn type="submit" kind="primary" size="sm" disabled={busy || !url.trim() || !password}>
+            {busy ? "Saving…" : host ? "Replace" : "Save"}
+          </Btn>
+          {host && (
+            <Btn kind="ghost" size="sm" disabled={busy} onClick={() => void run(forget)}>
+              Remove
+            </Btn>
+          )}
+        </div>
       </form>
       <Problem error={error} />
     </Section>

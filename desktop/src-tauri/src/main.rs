@@ -21,11 +21,15 @@ use tauri::{AppHandle, Manager, RunEvent, State, Url, WebviewUrl, WebviewWindowB
 
 const SERVICE: &str = "Audit Clue";
 /// Keychain account → backend environment variable.
-const SECRETS: [(&str, &str); 3] = [
+const SECRETS: [(&str, &str); 6] = [
     ("gemini_api_key", "GEMINI_API_KEY"),
     ("challenge_token", "AUDIT_CLUE_TOKEN"),
     // Only for an OpenAI-compatible endpoint that wants one; local Ollama or LM Studio need none.
     ("llm_api_key", "LLM_API_KEY"),
+    // ClickHouse Cloud for processed results (leads, evidence, verdicts); the backend's config reads these.
+    ("clickhouse_url", "CLICKHOUSE_URL"),
+    ("clickhouse_user", "CLICKHOUSE_USER"),
+    ("clickhouse_password", "CLICKHOUSE_PASSWORD"),
 ];
 /// First launch opens the invented sample company the backend writes on its own.
 const DEFAULT_DATASET: &str = "local-sample";

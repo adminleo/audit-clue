@@ -19,6 +19,7 @@ export const DesktopStatus = z.object({
     key: z.boolean(),
   }),
   challenge_token: z.boolean(),
+  clickhouse: z.string().nullable(),
   dry_run: z.boolean(),
   budget: z.number(),
 });
