@@ -23,7 +23,10 @@ function parseJson<T extends z.ZodType>(text: string, schema: T): z.infer<T> {
 
 const Explanation = z.object({
   title: z.string().max(80).describe("Imperative, e.g. 'Request the invoice behind GJ-2025-0001234'"),
-  why: z.string().max(400).describe("One or two plain sentences why this document is worth one unit"),
+  why: z
+    .string()
+    .max(400)
+    .describe("One or two plain sentences explaining what these records could clarify; omit costs"),
 });
 
 export const NextStep = z.object({
