@@ -100,3 +100,22 @@ test("malformed model output is an LlmError, so the caller shows the facts", asy
   const model: Model = async () => ({ parts: [{ text: "not json" }], inputTokens: 1, outputTokens: 1 });
   expect(wordNarrative(model, "m", "c-x-1", caseFacts(input))).rejects.toBeInstanceOf(LlmError);
 });
+
+test("when no worded sentence passes, the brief is the facts and is not labelled as Gemini's", async () => {
+  const facts = caseFacts(input);
+  const model: Model = async () => ({
+    parts: [
+      {
+        text: JSON.stringify({
+          sections: [{ id: "happened", sentences: [{ text: "Ada paid 7.", fact_ids: ["f2"] }] }],
+        }),
+      },
+    ],
+    inputTokens: 1,
+    outputTokens: 1,
+  });
+  const out = await wordNarrative(model, "test-model", "c-x-1", facts);
+  expect(out.worded_by).toBeNull();
+  expect(out.gemini.note).toBe("Gemini's wording did not pass the checks.");
+  expect(out.sections).toEqual(plainNarrative("c-x-1", facts, null, true).sections);
+});

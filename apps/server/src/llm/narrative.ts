@@ -234,22 +234,29 @@ export async function wordNarrative(
     ],
     responseJsonSchema: jsonSchema(Worded),
   });
-  let worded: Worded;
+  let answer: Worded;
   try {
-    worded = Worded.parse(JSON.parse(textOf(res.parts)));
+    answer = Worded.parse(JSON.parse(textOf(res.parts)));
   } catch {
     throw new LlmError("model returned malformed structured output");
   }
   const byId = new Map(facts.map((f) => [f.id, f]));
   const plain = plainNarrative(caseId, facts, null, true);
+  let offered = 0;
+  let worded = 0;
   const sections = plain.sections.map((section) => {
-    const got = worded.sections.find((s) => s.id === section.id);
-    const kept = (got?.sentences ?? []).slice(0, MAX_SENTENCES).flatMap((s) => {
+    const got = answer.sections.find((s) => s.id === section.id)?.sentences ?? [];
+    offered += got.length;
+    const kept = got.slice(0, MAX_SENTENCES).flatMap((s) => {
       const sources = keepSentence(s.text, s.fact_ids, byId);
       return sources ? [{ text: s.text.trim(), sources }] : [];
     });
+    if (kept.length) worded += 1;
     return kept.length ? { ...section, sentences: kept } : section;
   });
+  console.info(`[narrative] ${caseId}: ${worded} of ${sections.length} sections worded (${offered} sentences offered)`);
+  // Nothing passed the checks: the facts as they are, not labelled as Gemini's (and not cached by the caller).
+  if (!worded) return { ...plain, gemini: { enabled: true, note: "Gemini's wording did not pass the checks." } };
   return { ...plain, sections, worded_by: modelName, at: new Date().toISOString() };
 }
 

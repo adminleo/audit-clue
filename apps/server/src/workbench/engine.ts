@@ -732,7 +732,7 @@ export class Workbench {
       if (!(err instanceof LlmError)) throw err;
       return plainNarrative(caseId, facts, `Gemini could not word it (${err.message}).`, true);
     }
-    store.cases[caseId] = worded;
+    if (worded.worded_by) store.cases[caseId] = worded;
     writeFileSync(this.narrativesPath, JSON.stringify(store, null, 2) + "\n");
     return worded;
   }
