@@ -120,7 +120,7 @@ The stored evidence graph (shared accounts, clusters, paths); edge sources open 
 
 ## Account → Team
 
-- One team per person. Not in one: **Create a team** (a name; it gets a 6-letter code) and **Join with a code**. In one: the team's name, its code with Copy, the members, and **Leave team** (the last member leaving deletes the team and its shared datasets, after a confirmation that says so).
+- One team per person (by email). Teams live in ClickHouse, so people on different servers (local dev setups, the deployed site) can be in one team as long as those servers share the ClickHouse service. Not in one: **Create a team** (a name; it gets a 6-letter code) and **Join with a code**. In one: the team's name, its owner (whoever joined first; when they leave the next member takes over, and the owner's leave prompt names them), its code with Copy, the members, and **Leave team** (the last member leaving deletes the team and its shared datasets, after a confirmation that says so).
 
 ## (g) Admin portal — `/admin` (Evaluation) and `/admin/users` (Users), admins only
 

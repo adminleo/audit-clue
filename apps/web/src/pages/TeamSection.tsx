@@ -7,7 +7,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { api } from "../api.ts";
 import { ENTER, Reveal, rowExit } from "../motion.tsx";
 import { useSession } from "../session.tsx";
-import { setTeam, type Team, TeamResponse, useTeam } from "../team.ts";
+import { sameEmail, setTeam, type Team, TeamResponse, useTeam } from "../team.ts";
 import { when } from "../wb/format.ts";
 import { Btn } from "../wb/ui.tsx";
 
@@ -125,6 +125,9 @@ function TeamView({ team }: { team: Team }) {
   const [error, setError] = useState<string | null>(null);
   const owner = team.members.find((m) => m.owner);
   const last = team.members.length === 1;
+  const isMe = (email: string) => sameEmail(email, user.email);
+  // Members come in the order they joined: the owner's heir is the next one.
+  const heir = team.members.find((m) => !m.owner);
 
   async function copy() {
     try {
@@ -153,7 +156,7 @@ function TeamView({ team }: { team: Team }) {
         <div className="min-w-0">
           <p className="truncate text-[16px] font-semibold text-ink">{team.name}</p>
           <p className="mt-0.5 text-[13px] text-muted">
-            {owner ? `Created by ${owner.user_id === user.user_id ? "you" : owner.name}` : "Team"} ·{" "}
+            {owner ? `Owner: ${isMe(owner.email) ? "you" : owner.name}` : "Team"} ·{" "}
             {team.members.length === 1 ? "1 member" : `${team.members.length} members`}
           </p>
         </div>
@@ -173,7 +176,7 @@ function TeamView({ team }: { team: Team }) {
         <AnimatePresence initial={false}>
           {team.members.map((m) => (
             <motion.li
-              key={m.user_id}
+              key={m.email}
               layout="position"
               initial={{ opacity: 0, height: 0 }}
               animate={{ opacity: 1, height: "auto", transition: ENTER }}
@@ -182,11 +185,11 @@ function TeamView({ team }: { team: Team }) {
             >
               <span className="min-w-0 truncate text-[14px] text-ink">
                 {m.name}
-                {m.user_id === user.user_id && <span className="text-muted"> (you)</span>}
+                {isMe(m.email) && <span className="text-muted"> (you)</span>}
                 <span className="ml-2 text-[13px] text-muted">{m.email}</span>
               </span>
               <span className="shrink-0 text-[12px] text-muted">
-                {m.owner ? "created the team" : `joined ${when(m.joined_at)}`}
+                {m.owner ? "owner" : `joined ${when(m.joined_at)}`}
               </span>
             </motion.li>
           ))}
@@ -203,7 +206,9 @@ function TeamView({ team }: { team: Team }) {
             <p className="text-[13px] text-ink-2">
               {last
                 ? "You are the last member: the team and every dataset shared with it are deleted."
-                : "Leave the team? Its datasets stay with the team."}
+                : owner && isMe(owner.email)
+                  ? `Leave the team? ${heir?.name ?? "The next member"} becomes its owner; its datasets stay with the team.`
+                  : "Leave the team? Its datasets stay with the team."}
             </p>
             <Btn size="sm" kind="danger" onClick={() => void leave()} disabled={busy}>
               {busy ? "Leaving…" : last ? "Delete team and leave" : "Leave"}

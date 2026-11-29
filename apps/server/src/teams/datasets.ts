@@ -8,49 +8,7 @@ import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { AuthError } from "../auth/routes.ts";
 import type { Cloud } from "../cloud.ts";
-
-export const TEAM_DB = "audit_clue_teams";
-export const TABLE = {
-  datasets: `${TEAM_DB}.datasets`,
-  ledger: `${TEAM_DB}.ledger_lines`,
-  tables: `${TEAM_DB}.record_tables`,
-  documents: `${TEAM_DB}.documents`,
-} as const;
-
-const SCHEMA = [
-  `CREATE DATABASE IF NOT EXISTS ${TEAM_DB}`,
-  `CREATE TABLE IF NOT EXISTS ${TABLE.datasets} (
-    team_id String, dataset_id String, name String, created_at DateTime64(3, 'UTC'),
-    created_by String, created_by_name String, env LowCardinality(String), sources String,
-    ledger_columns Array(String), ledger_source_columns Array(String), stats String, checks String, skipped String,
-    rows UInt64, tables UInt32, documents UInt32, bytes UInt64
-  ) ENGINE = MergeTree ORDER BY (team_id, dataset_id)`,
-  `CREATE TABLE IF NOT EXISTS ${TABLE.ledger} (
-    team_id String, dataset_id String, line UInt32, cells Array(String)
-  ) ENGINE = MergeTree ORDER BY (team_id, dataset_id, line)`,
-  `CREATE TABLE IF NOT EXISTS ${TABLE.tables} (
-    team_id String, dataset_id String, path String, title String, meta Array(Tuple(String, String)),
-    columns Array(String), rows Array(Array(String))
-  ) ENGINE = MergeTree ORDER BY (team_id, dataset_id, path)`,
-  `CREATE TABLE IF NOT EXISTS ${TABLE.documents} (
-    team_id String, dataset_id String, path String, title String, format String, method LowCardinality(String),
-    pages UInt16, markdown String
-  ) ENGINE = MergeTree ORDER BY (team_id, dataset_id, path)`,
-];
-
-const ready = new WeakMap<Cloud, Promise<void>>();
-function ensureSchema(cloud: Cloud): Promise<void> {
-  let p = ready.get(cloud);
-  if (!p) {
-    p = (async () => {
-      for (const sql of SCHEMA) await cloud.exec(sql);
-    })();
-    // A failed setup is retried on the next call, not cached.
-    p.catch(() => ready.delete(cloud));
-    ready.set(cloud, p);
-  }
-  return p;
-}
+import { chTime, ensureSchema, TABLE, viaCloud } from "./schema.ts";
 
 // --- what the browser sends -------------------------------------------------------------------------------------
 
@@ -156,7 +114,7 @@ export type TeamDataset = {
   dataset_id: string;
   name: string;
   created_at: string;
-  created_by: { user_id: string; name: string };
+  created_by: { email: string; name: string };
   /** Ledger lines stored. */
   rows: number;
   /** Record tables stored. */
@@ -190,26 +148,13 @@ const INSERT_TIMEOUT_MS = 120_000;
 const LINES = `SELECT count() AS n FROM ${TABLE.ledger}
   WHERE team_id = {team_id:String} AND dataset_id = {dataset_id:String}`;
 
-/** "2026-11-28T20:30:00.123Z" → "2026-11-28 20:30:00.123", the form DateTime64 reads by default. */
-const chTime = (d: Date) => d.toISOString().replace("T", " ").replace("Z", "");
-
-/** ClickHouse failures reach the client as 502 with ClickHouse's own reason, never as an internal error. */
-async function viaCloud<T>(what: string, fn: () => Promise<T>): Promise<T> {
-  try {
-    return await fn();
-  } catch (err) {
-    if (err instanceof AuthError) throw err;
-    throw new AuthError(502, `${what}: ${err instanceof Error ? err.message : String(err)}`);
-  }
-}
-
 /**
  * Stores one dataset for a team and returns it as the team will see it. On any failure what was written for it is
  * deleted again and the answer is a 502 with the reason.
  */
 export function storeDataset(
   cloud: Cloud,
-  input: { teamId: string; user: { user_id: string; name: string }; upload: Upload; env?: string },
+  input: { teamId: string; user: { email: string; name: string }; upload: Upload; env?: string },
 ): Promise<TeamDataset> {
   const { teamId, user, upload } = input;
   const { meta, ledger, tables, documents } = upload;
@@ -266,7 +211,7 @@ export function storeDataset(
           ...ids,
           name: meta.name,
           created_at: chTime(createdAt),
-          created_by: user.user_id,
+          created_by: user.email,
           created_by_name: user.name,
           env: input.env ?? (Bun.env.AUDIT_CLUE_ENV || "development"),
           sources: JSON.stringify(meta.sources),
@@ -293,7 +238,7 @@ export function storeDataset(
       dataset_id: datasetId,
       name: meta.name,
       created_at: createdAt.toISOString(),
-      created_by: { user_id: user.user_id, name: user.name },
+      created_by: { email: user.email, name: user.name },
       rows,
       tables: tables.length,
       documents: documents.length,
@@ -335,7 +280,7 @@ export function listDatasets(cloud: Cloud, teamId: string): Promise<TeamDataset[
       dataset_id: r.dataset_id,
       name: r.name,
       created_at: new Date(r.created_ms).toISOString(),
-      created_by: { user_id: r.created_by, name: r.created_by_name },
+      created_by: { email: r.created_by, name: r.created_by_name },
       rows: r.rows,
       tables: r.tables,
       documents: r.documents,
@@ -346,7 +291,7 @@ export function listDatasets(cloud: Cloud, teamId: string): Promise<TeamDataset[
   });
 }
 
-/** Who uploaded a dataset of this team, or null when the team has no such dataset. */
+/** The email of whoever uploaded a dataset of this team, or null when the team has no such dataset. */
 export function datasetUploader(cloud: Cloud, teamId: string, datasetId: string): Promise<string | null> {
   return viaCloud("The dataset could not be looked up", async () => {
     await ensureSchema(cloud);

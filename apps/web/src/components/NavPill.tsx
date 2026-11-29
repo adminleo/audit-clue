@@ -118,7 +118,8 @@ function UserMenu() {
 }
 
 const tab = ({ isActive }: { isActive: boolean }) =>
-  `relative whitespace-nowrap rounded-full px-3 py-1.5 text-[14px] transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${isActive ? "font-medium text-ink" : "text-muted hover:text-ink"}`;
+  // Phones: an admin's four tabs, the logo and the profile button fit 390 px only with the tighter padding.
+  `relative whitespace-nowrap rounded-full px-1.5 py-1.5 text-[14px] transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:px-3 ${isActive ? "font-medium text-ink" : "text-muted hover:text-ink"}`;
 
 /**
  * The pill itself. `flat` lies it inside a white card (border only); otherwise it floats with a shadow. `engagement`
@@ -156,7 +157,7 @@ export function NavPill({ flat = false, engagement }: { flat?: boolean; engageme
         to="/app/cases"
         title={engagement}
         aria-label={`${engagement ?? "Audit Clue"}: Analyst`}
-        className="ml-1 mr-1 grid h-8 w-8 shrink-0 place-items-center rounded-full focus-visible:outline-2 focus-visible:outline-accent"
+        className="ml-0.5 mr-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-full focus-visible:outline-2 focus-visible:outline-accent sm:ml-1 sm:mr-1"
       >
         <Mark className="h-6 w-6" />
       </Link>
