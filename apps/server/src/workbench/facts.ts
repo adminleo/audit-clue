@@ -82,9 +82,9 @@ function recordFiles(dir: string): string[] {
   return walk("");
 }
 
-/** Policies are HTML pages of `<h3>label</h3><p>value</p>` sections; the PDF twin sits under company/. */
+/** Policies are HTML pages of `<h3>label</h3><p>value</p>` sections (or Markdown twins on team-shared datasets). */
 function readPolicies(dir: string, files: string[]): PolicyRule[] {
-  return files
+  const htmlRules = files
     .filter((p) => /^policy\/.+\.html$/i.test(p))
     .flatMap((zip_path) => {
       const root = parseHtml(readFileSync(join(dir, zip_path), "utf8"));
@@ -106,6 +106,44 @@ function readPolicies(dir: string, files: string[]): PolicyRule[] {
         ];
       });
     });
+  if (htmlRules.length) return htmlRules;
+  // Team-shared datasets materialize documents as `<path>.md` (e.g. `policy/POL-EXP.html.md`, `company/policy-exp.pdf.md`).
+  const mdFiles = files.filter((p) => /^policy\/.+\.md$/i.test(p) || /^company\/policy-[^/]+\.md$/i.test(p));
+  return mdFiles.flatMap((zip_path) => {
+    const raw = readFileSync(join(dir, zip_path), "utf8").replace(/\r\n/g, "\n");
+    const base = zip_path
+      .replace(/^(?:policy|company)\//, "")
+      .replace(/\.(?:html|pdf)?\.md$/i, "")
+      .replace(/^policy-/i, "POL-")
+      .toUpperCase();
+    const lines = raw.split("\n");
+    const titleLine = lines.find((l) => /^#{1,2}\s+/.test(l));
+    const title = titleLine
+      ? titleLine
+          .replace(/^#{1,2}\s+/, "")
+          .replace(base, "")
+          .trim() || base
+      : base;
+    const pdf = `company/policy-${base.replace(/^POL-/i, "").toLowerCase()}.pdf`;
+    const pdfPath = files.includes(pdf) ? pdf : files.includes(`${pdf}.md`) ? `${pdf}.md` : null;
+    const out: PolicyRule[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      const h = lines[i]!.match(/^###\s+(.+)$/);
+      if (!h) continue;
+      let j = i + 1;
+      while (j < lines.length && !lines[j]!.trim()) j++;
+      const para: string[] = [];
+      while (j < lines.length && lines[j]!.trim() && !/^#{1,6}\s+/.test(lines[j]!)) {
+        para.push(lines[j]!.trim());
+        j++;
+      }
+      if (para.length) {
+        out.push({ doc: base, title, label: h[1]!.trim(), value: para.join(" "), zip_path, pdf_path: pdfPath });
+      }
+      i = j - 1;
+    }
+    return out;
+  });
 }
 
 /** Lessors from rent schedules ("Lessor,Name") and lease agreements (named in the text). */

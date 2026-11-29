@@ -8,6 +8,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router";
 import { ConfigResponse } from "@audit-clue/contracts";
 import { useApi } from "../api.ts";
+import { useOpenDataset } from "../dataset.ts";
 import { useDesktop } from "../desktop.ts";
 import { MOVE, popIn, TabIndicator } from "../motion.tsx";
 import { useSession } from "../session.tsx";
@@ -130,12 +131,13 @@ export function NavPill({ flat = false, engagement }: { flat?: boolean; engageme
   const location = useLocation();
   // The server's own dataset matters only on the admin pages (Evaluation scores it); the Analyst works on the shared
   // dataset that is open, never on a fallback, so the workbench does not ask.
+  const open = useOpenDataset();
   const config = useApi(location.pathname.startsWith("/admin") ? "/api/config" : null, ConfigResponse);
   // A synthetic company: its overview (?example=…) and its people's case cards (/app/cases/x-<company>~<person>).
   const synthetic =
     (location.pathname.replace(/\/$/, "") === "/app/cases" && !!new URLSearchParams(location.search).get("example")) ||
     location.pathname.startsWith("/app/cases/x-");
-  const final = config.data?.configured_dataset === "final";
+  const final = config.data?.configured_dataset === "final" || open === "final";
   // Everyone gets Analyst and Datasets (process a company's files, share them with the team); admins also get
   // Evaluation and Users, unless they view the app as an analyst.
   const tabs = [

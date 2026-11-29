@@ -6,6 +6,7 @@ import { Session } from "chdb";
 import { loadConfig } from "../config.ts";
 import { openDb } from "../db.ts";
 import { ingestLocalFiles } from "../ingest/index.ts";
+import { loadFacts } from "../workbench/facts.ts";
 import { fakeCloud } from "./fake-cloud.ts";
 import { ledgerExportSql, recordPaths, teamDatasetGate } from "./open.ts";
 import { TABLE, TEAM_DB } from "./schema.ts";
@@ -162,12 +163,18 @@ test("a member's first open writes the dataset in the free layout, and the inges
       dataset_id: "d-1",
       path: "acme/company/staff-directory.csv",
       meta: [["Company", "Anron, Inc."]],
-      columns: ["Person ID", "Name", "Title"],
-      rows: [["p-1", "Ann Lee", "Clerk"]],
+      columns: ["Person ID", "Employee No", "Name", "Title", "Department", "Site", "Manager"],
+      rows: [["p-1", "100001", "Ann Lee", "Clerk", "Finance", "HQ", ""]],
     },
   ];
   fc.tables[TABLE.documents] = [
     { team_id: "t-1", dataset_id: "d-1", path: "acme/board/minutes.pdf", markdown: "# Minutes\n\nApproved." },
+    {
+      team_id: "t-1",
+      dataset_id: "d-1",
+      path: "acme/policy/POL-EXP.html",
+      markdown: "# Expense Policy\n\n### Second approval from\n\nUSD 500\n",
+    },
   ];
   const home = temp();
   const cfg = loadConfig("local-team-d-1", {}, home);
@@ -178,7 +185,7 @@ test("a member's first open writes the dataset in the free layout, and the inges
     LEDGER_CSV,
   );
   expect(readFileSync(join(cfg.dataDir, "records", "company", "staff-directory.csv"), "utf8")).toBe(
-    'Company,"Anron, Inc."\n\nPerson ID,Name,Title\np-1,Ann Lee,Clerk\n',
+    'Company,"Anron, Inc."\n\nPerson ID,Employee No,Name,Title,Department,Site,Manager\np-1,100001,Ann Lee,Clerk,Finance,HQ,\n',
   );
   expect(readFileSync(join(cfg.dataDir, "records", "board", "minutes.pdf.md"), "utf8")).toBe("# Minutes\n\nApproved.");
   expect(existsSync(`${cfg.dataDir}.partial`)).toBe(false);
@@ -191,6 +198,15 @@ test("a member's first open writes the dataset in the free layout, and the inges
       { tx_id: "GJ-2025-0000001", line: 2, debit: null },
     ]);
     expect(await db.rows("SELECT person_id, name FROM persons")).toEqual([{ person_id: "p-1", name: "Ann Lee" }]);
+    const facts = await loadFacts(cfg, db);
+    expect(facts.policies).toContainEqual({
+      doc: "POL-EXP",
+      title: "Expense Policy",
+      label: "Second approval from",
+      value: "USD 500",
+      zip_path: "policy/POL-EXP.html.md",
+      pdf_path: null,
+    });
   } finally {
     db.close();
   }

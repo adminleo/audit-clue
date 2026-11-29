@@ -147,9 +147,9 @@ export async function reconciliationLeads(
 ): Promise<Lead[]> {
   // Work on control accounts to avoid counting every line of a balanced entry as a separate payment.
   const rows = await db.rows<Movement>(`
-    SELECT tx_id AS tx, company_code AS company, toString(min(posting_date)) AS day, any(memo) AS memo,
-      any(document_number) AS doc, any(source) AS source, toFloat64(sum(ifNull(debit, 0) - ifNull(credit, 0)) * 100) AS cents,
-      any(preparer_id) AS preparer, any(approver_id) AS approver
+    SELECT tx_id AS tx, company_code AS company, toString(min(posting_date)) AS day, argMin(memo, line) AS memo,
+      argMin(document_number, line) AS doc, argMin(source, line) AS source, toFloat64(sum(ifNull(debit, 0) - ifNull(credit, 0)) * 100) AS cents,
+      argMin(preparer_id, line) AS preparer, argMin(approver_id, line) AS approver
     FROM ledger
     WHERE (positionCaseInsensitive(account, 'accounts payable') > 0 OR positionCaseInsensitive(account, 'accounts receivable') > 0)
     GROUP BY company_code, tx_id ORDER BY day, tx`);

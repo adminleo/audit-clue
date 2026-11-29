@@ -100,7 +100,7 @@ export function computePairPMI(
   let totalHigh = 0;
   let totalNormal = 0;
 
-  for (const p of pairs) {
+  for (const p of [...pairs].sort((a, b) => a.txId.localeCompare(b.txId))) {
     const key = `${p.leftId}|${p.rightId}`;
     if (p.highRisk) {
       totalHigh += 1;
@@ -142,7 +142,13 @@ export function computePairPMI(
     });
   }
 
-  return out.sort((a, b) => b.pmi - a.pmi || b.highRiskCount - a.highRiskCount);
+  return out.sort(
+    (a, b) =>
+      b.pmi - a.pmi ||
+      b.highRiskCount - a.highRiskCount ||
+      a.leftId.localeCompare(b.leftId) ||
+      a.rightId.localeCompare(b.rightId),
+  );
 }
 
 export type PprReferral = {

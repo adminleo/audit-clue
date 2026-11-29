@@ -86,18 +86,26 @@ test("drafts: staff name and number for a person, none for a subject, no documen
   const cfg = loadConfig("final", {}, root);
   mkdirSync(cfg.stateDir, { recursive: true });
   const subjectLead = { ...lead, lead_id: "v1-ghost-p-9", person_id: "", pattern_id: "P5" };
-  writeFileSync(join(cfg.stateDir, "leads.json"), JSON.stringify([lead, subjectLead]));
+  const stockLead = {
+    ...lead,
+    lead_id: "v1-stock-site-05",
+    person_id: "",
+    pattern_id: "P10",
+    signals: [{ ...lead.signals[0]!, zip_paths: [] }],
+  };
+  writeFileSync(join(cfg.stateDir, "leads.json"), JSON.stringify([lead, subjectLead, stockLead]));
   const { drafts, worded, missingLeads } = await prepareDrafts(
     cfg,
     [
       c,
       { lead_id: "v1-ghost-p-9", pattern: "P5", who: "employee_record:p-9", first: "GJ-2025-0000009" },
+      { lead_id: "v1-stock-site-05", pattern: "P10", who: "account:stock:site-05", first: "GJ-2025-0000010" },
       { ...c, lead_id: "gone" },
     ],
     {
       llm: null,
       staff: new Map([["p-7", { name: "Ada Fenwick", employee_no: "100200" }]]),
-      records: new Set(records),
+      records: new Set([...records, "access_rights/all.csv", "company/policy-proc.pdf"]),
     },
   );
   expect(worded).toBe(0);
@@ -105,11 +113,18 @@ test("drafts: staff name and number for a person, none for a subject, no documen
   expect(drafts.map((d) => [d.person_id, d.name, d.employee_id, d.document_ids.length])).toEqual([
     ["p-7", "Ada Fenwick", "100200", 0],
     ["", "", "", 0],
+    ["", "", "", 0],
   ]);
   expect(drafts[0]!.needs.map((n) => n.tx_id)).toEqual(["GJ-2025-0000001"]);
   expect(drafts[0]!.zip_paths).toEqual(["company/policy-exp.pdf", "company/staff-directory.csv"]);
   // The subject lead carries the same signal: its file first, then the P5 master file.
   expect(drafts[1]!.zip_paths).toEqual(["company/policy-exp.pdf", "company/staff-directory.csv"]);
+  // P10 stock-count leads cite access rights, staff directory and procurement policy.
+  expect(drafts[2]!.zip_paths).toEqual([
+    "access_rights/all.csv",
+    "company/staff-directory.csv",
+    "company/policy-proc.pdf",
+  ]);
   expect(drafts.every((d) => d.status === "draft" && d.reasoning.length >= 50)).toBe(true);
 });
 

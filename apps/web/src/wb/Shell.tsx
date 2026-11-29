@@ -12,7 +12,7 @@ import { Toaster, useLoading, useWb, WbDataProvider } from "./data.tsx";
 import { DrawerProvider, FloatingDrawer } from "./drawer.tsx";
 import { Jump } from "./Jump.tsx";
 import { PAGE_MAX } from "../page.ts";
-import { openDataset, teamDatasetKey, useOpenDataset } from "../dataset.ts";
+import { isChallengeDataset, openDataset, teamDatasetKey, useConfiguredDataset, useOpenDataset } from "../dataset.ts";
 import { useSharedDatasets } from "../datasets/team.ts";
 import { NoDataset } from "./NoDataset.tsx";
 
@@ -45,12 +45,23 @@ function Frame() {
     (/^\/app\/cases\/?$/.test(pathname) && new URLSearchParams(search).has("example")) ||
     pathname.startsWith("/app/cases/x-");
   const needsDataset = !open && !synthetic && !ACCOUNT_PAGES.test(pathname);
-  // The open dataset is no longer shared with you (deleted, or you left the team): close it.
+  // The open dataset is no longer shared with you (deleted, or you left the team), or no longer matches the
+  // server's configured challenge dataset: close it.
   const shared = useSharedDatasets();
-  const gone = !!open && !!shared.list && !shared.list.some((d) => teamDatasetKey(d.dataset_id) === open);
+  const configured = useConfiguredDataset();
+  const teamGone =
+    !!open &&
+    !isChallengeDataset(open) &&
+    !!shared.list &&
+    !shared.list.some((d) => teamDatasetKey(d.dataset_id) === open);
+  const challengeGone =
+    !!open &&
+    isChallengeDataset(open) &&
+    !!configured.data &&
+    (!configured.data.challenge || configured.data.dataset !== open);
   useEffect(() => {
-    if (gone) openDataset(null);
-  }, [gone]);
+    if (teamGone || challengeGone) openDataset(null);
+  }, [teamGone, challengeGone]);
   const progress = useWb(open ? "/api/wb/progress" : null, WbProgress);
   const loading = useLoading();
   const [jump, setJump] = useState(false);
