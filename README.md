@@ -2,9 +2,11 @@
 
 Our entry to the Cortea track **"Audit Clue: Who Cooked the Books?"** at Big Berlin Hack 2026.
 
-From a company's free records (general ledger + company records), the workbench ranks who may have manipulated the books, spends as few metered document requests as possible to prove it, and lets an auditor click from every conclusion back to the ledger entry and the document — before a human releases the accusation with two-factor approval.
+From a company's free records (general ledger + company records), the workbench ranks who may have manipulated the books, spends as few metered document requests as possible to prove it, and lets an auditor click from every conclusion back to the ledger entry and the document — before an auditor sends the accusation from the case page.
 
-> Status: work in progress during the hackathon (28–29 Nov 2026).
+**Live:** https://audit-clue.creativate.tech (accounts are approved by an admin; sign-up confirms the phone by SMS).
+
+> Status: submitted at Big Berlin Hack 2026 (28–29 Nov 2026).
 
 ## How it works
 
@@ -19,7 +21,7 @@ free data (ledger + records zip) ──► detectors in ClickHouse (chDB) ──
                                                                           │
                lead proven → accusation draft (every sentence cites a source)
                                                                           │
-                     human approval: "Freigeben" + Vonage Verify code → send
+        case page: verdict → admin/auditor sends (gates: proven, documents received) → withdraw
 ```
 
 - **Deterministic first.** Free data narrows suspects, documents prove, the language model extracts and drafts. It never decides guilt.
@@ -28,16 +30,25 @@ free data (ledger + records zip) ──► detectors in ClickHouse (chDB) ──
 
 ## Partner technologies
 
-| Partner                       | Used for                                                                                                                                                |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **ClickHouse** (chDB + Cloud) | ledger, records, detector SQL, trail of every request, model call and accusation (chDB); the team's shared ClickHouse Cloud service for evaluation runs |
-| **Google DeepMind — Gemini**  | document reading (incl. scans/photos), hypothesis generation, reasoning drafts                                                                          |
-| **Vonage** Verify             | second factor on the accusation gate                                                                                                                    |
-| **Aikido**                    | security scanning of this repository                                                                                                                    |
-| **F13 Espresso**              | figure drawing from the ledger (server API; no screen since the admin became Evaluation)                                                                |
-| Docling (open source)         | PDF and scan parsing with page/bbox provenance                                                                                                          |
+| Partner                       | Used for                                                                                                                                                                                |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **ClickHouse** (chDB + Cloud) | ledger, records, detector SQL, trail of every request, model call and accusation (chDB); the team's shared ClickHouse Cloud service for requests, documents, drafts and evaluation runs |
+| **Google DeepMind — Gemini**  | document reading (incl. scans/photos), hypothesis generation, reasoning drafts                                                                                                          |
+| **Vonage** Verify             | phone confirmation at sign-up and second factor at login                                                                                                                                |
+| **Aikido**                    | security scanning of this repository                                                                                                                                                    |
+| **F13 Espresso**              | figure drawing from the ledger (server API; no screen since the admin became Evaluation)                                                                                                |
+| Docling (open source)         | PDF and scan parsing with page/bbox provenance                                                                                                                                          |
 
 Details: [PARTNERS.md](PARTNERS.md).
+
+## How we ran the Final
+
+1. **Free data first.** Detectors in chDB ranked every suspect by suspicion; nothing cost units.
+2. **Staged document requests from production.** Stage 1 sent one entry per distinct fraud mechanism (10 units), then the planned entry of every prepared accusation draft (30 units in total). Every request carries a written reason, is cached, never sent twice and is written to the team's request log in ClickHouse Cloud, so every machine sees the same requests and documents.
+3. **Drafts and proof.** A draft per suspect picks up its documents automatically; the proof check reads only documents already received and says proven, strong or insufficient.
+4. **Verdict on the case page.** An admin or auditor sends a proven accusation; the server re-checks the gates (token, `AUDIT_CLUE_ACCUSE=on`, proven, every cited document received, reasoning length, staff directory). A sent accusation can be withdrawn at the challenge.
+
+Production and development share one code base: `AUDIT_CLUE_ENV=production` on the server, `local` on a laptop (separate ClickHouse databases, shared team tables). Releases deploy automatically from a `v*.*.*` tag.
 
 ## Setup
 
