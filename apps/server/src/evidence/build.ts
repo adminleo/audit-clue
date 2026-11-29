@@ -429,6 +429,25 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
       }
     }
 
+    for (const dr of byField(".approval_override")) {
+      const asPid = dr.fact.value.match(/recorded approval as (p-\d{5})/i)?.[1] ?? null;
+      const actor = dr.party;
+      if (actor && asPid && actor.person_id !== asPid && dr.item.stance === "neutral") {
+        set(
+          dr,
+          "supports",
+          "workflow approval invariant",
+          `${who(actor)} recorded approval under ${asPid} without authorization`,
+        );
+      }
+    }
+
+    for (const dr of byField(".control_override")) {
+      if (dr.party && dr.item.stance === "neutral") {
+        set(dr, "supports", "workflow control invariant", `${who(dr.party)} overrode control (${dr.fact.value})`);
+      }
+    }
+
     // Self-approval recorded via explicit approval override on a journal voucher (e.g. year-end window dressing).
     const overrideRoutes = byField(".approval_route").filter((d) => /override/i.test(d.fact.value));
     for (const dr of byField(".self_approval")) {
@@ -556,6 +575,72 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
         const text = `${msg.fact.value} ${msg.fact.quote}`;
         if (!HOLD_RELEASE_DIRECTIVE.test(text)) continue;
         set(msg, "supports", docLabel(dr.doc), `directed uncovered billing hold release executed by ${who(dr.party!)}`);
+      }
+    }
+
+    // Stock-count self-verification & unverified write-off corroboration (exact analogue of stores_log / accepted_by).
+    const noIndepCounts = byField(".no_independent_count");
+    for (const dr of noIndepCounts) {
+      set(dr, "supports", "independent count invariant", `no independent stock-count verification (${dr.fact.value})`);
+    }
+    for (const dr of byField(".counted_by").filter((d) => d.party)) {
+      const sameDocCheck = drafts.find(
+        (o) =>
+          o.doc === dr.doc &&
+          (o.item.field.endsWith(".verified_by") || o.item.field.endsWith(".approved_by")) &&
+          o.party &&
+          o.party.id === dr.party!.id,
+      );
+      if (sameDocCheck) {
+        set(
+          dr,
+          "supports",
+          docLabel(dr.doc),
+          `${who(dr.party!)} both counted and ${sameDocCheck.item.field.endsWith(".verified_by") ? "verified" : "approved"} own stock write-off`,
+        );
+        continue;
+      }
+      const missingWitness = noIndepCounts.find((n) => n.doc === dr.doc || sameTxOrSingleBundle(dr, n));
+      const bundleBypass = drafts.find(
+        (b) =>
+          b !== dr &&
+          b.item.stance === "supports" &&
+          sameTxOrSingleBundle(dr, b) &&
+          /\.(forged_approval|approval_override|self_approval|control_override|self_handling)$/.test(b.item.field),
+      );
+      if (missingWitness && bundleBypass) {
+        set(
+          dr,
+          "supports",
+          docLabel(bundleBypass.doc),
+          `signed unverified stock count without independent verification alongside control bypass`,
+        );
+      }
+    }
+
+    // Collusive control-bypass directive in correspondence (strictly attributes to sender, never recipient,
+    // and only when the same bundle already carries a confirmed control bypass or unverified count).
+    const BYPASS_DIRECTIVE =
+      /\b(?:skip|waive|bypass|override|ignore|omit)\b[^.\n]{0,45}\b(?:count|recount|verification|witness|check|approval|review|log|match|audit|policy|quote|tender|threshold)\b|\b(?:write\s*off|book|post|record|capitali[sz]e|reclassif\w*)\b[^.\n]{0,50}\b(?:without|skipping|no\s+need\s+for)\b[^.\n]{0,35}\b(?:count|verification|witness|check|approval|receipt|review|audit|second)\b|\b(?:split|share)\b[^.\n]{0,30}\b(?:proceeds|cash|cut|margin|kickback|rebate)\b/i;
+    const confirmedBypasses = drafts.filter(
+      (b) =>
+        b.item.stance === "supports" &&
+        /\.(forged_approval|approval_override|self_approval|control_override|dup_override|no_independent_count|stores_log|self_handling)$/.test(
+          b.item.field,
+        ),
+    );
+    for (const msg of messages) {
+      if (msg.item.stance !== "neutral" || !msg.party?.person_id) continue;
+      const text = `${msg.fact.value} ${msg.fact.quote}`;
+      if (!BYPASS_DIRECTIVE.test(text)) continue;
+      const bypass = confirmedBypasses.find((b) => sameTxOrSingleBundle(b, msg));
+      if (bypass) {
+        set(
+          msg,
+          "supports",
+          docLabel(bypass.doc),
+          `directed or coordinated control bypass (${bypass.item.field.split(".").pop()})`,
+        );
       }
     }
   }

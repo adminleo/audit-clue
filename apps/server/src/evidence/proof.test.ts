@@ -204,3 +204,34 @@ test("employee personal bank account shared with an undisclosed supplier proves 
   expect(ghost.verdict).toBe("strong");
   expect(ghost.checks.find((c) => c.id === "independent_documents")!.ok).toBe(false);
 });
+
+test("control override and journal approval override satisfy concealment; delegated self-approval stays blocked", () => {
+  const ctrl = checkProof(
+    draft(["d1"]),
+    built(item("d1", "change_history.control_override", "price_check: overridden", "supports", "overrode control")),
+    ctx(["d1"], { "GJ-2025-0000500": "2025-02-03" }),
+  );
+  expect(ctrl.checks.find((c) => c.id === "concealment")!.ok).toBe(true);
+
+  const jv = checkProof(
+    draft(["d1"]),
+    built(
+      item(
+        "d1",
+        "document.approval_override",
+        "p-00010 recorded approval as p-00020",
+        "supports",
+        "without authorization",
+      ),
+    ),
+    ctx(["d1"], { "GJ-2025-0000500": "2025-02-03" }),
+  );
+  expect(jv.checks.find((c) => c.id === "concealment")!.ok).toBe(true);
+
+  const delegatedSelf = checkProof(
+    draft(["d1"]),
+    built(item("d1", "document.self_approval", "p-00010 approved own entry via override", "supports")),
+    ctx(["d1"], { "GJ-2025-0000500": "2025-02-03" }, [["2025-02-01", "2025-02-05"]]),
+  );
+  expect(delegatedSelf.checks.find((c) => c.id === "concealment")!.ok).toBe(false);
+});

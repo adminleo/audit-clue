@@ -117,6 +117,12 @@ const LABELS: LabelRule[] = [
   { re: /^total claimed$/i, name: "claimed", read: "amount" },
   { re: /^first payment$/i, name: "first_payment", read: "id", id: ID.entry },
   { re: /^prepared by$/i, name: "prepared_by", read: "party" },
+  { re: /^counted by$|^count performed by$|^count recorded by$/i, name: "counted_by", read: "party" },
+  {
+    re: /^(?:independent\s+)?(?:verified by|witness(?:ed by)?|second count(?: by)?|counter-?signed by|independent verification)$/i,
+    name: "verified_by",
+    read: "party",
+  },
   { re: /^approval recorded by$/i, name: "approval_recorded_by", read: "party" },
   { re: /^approval route$/i, name: "approval_route", read: "text" },
   { re: /^payment terms$|^terms( \(days\))?$/i, name: "payment_terms", read: "terms" },
@@ -370,6 +376,21 @@ function tableFacts(t: Table, prefix: string, subject: Subject): Fact[] {
           target: { kind: "supplier", id: sid, label: sid },
           detail: baseDetail,
         });
+      } else if (
+        /\b(overrid\w*|bypass\w*|waiv\w*|forced|manual_override)\b/i.test(newVal) &&
+        /(check|price|variance|tolerance|match|count|stock|writeoff|write_off|verif|witness|limit|capex|capital|policy|control|override)/i.test(
+          fld,
+        )
+      ) {
+        facts.push({
+          field: `${prefix}.control_override`,
+          value: `${fld}: ${newVal}`,
+          quote: newVal,
+          page: t.page,
+          relation: "overrode_control",
+          party: actor,
+          detail: baseDetail,
+        });
       }
     }
   }
@@ -516,7 +537,21 @@ export function readFacts(doc: ParsedDoc, ref: DocRef): DocFacts {
 
   for (const f of doc.fields) {
     const rule = LABELS.find((r) => r.re.test(f.label));
-    if (!rule || isEmpty(f.value)) continue;
+    if (!rule) continue;
+    if (
+      rule.name === "verified_by" &&
+      (isEmpty(f.value) || /\b(waiv\w*|skip\w*|bypass\w*|none|not\s+(?:performed|verified|witnessed))\b/i.test(f.value))
+    ) {
+      facts.push({
+        field: `${prefix}.no_independent_count`,
+        value: f.value.trim() || "none recorded",
+        quote: f.value,
+        page: f.page,
+        detail: f.label,
+      });
+      continue;
+    }
+    if (isEmpty(f.value)) continue;
     const base = { field: `${prefix}.${rule.name}`, quote: f.value, page: f.page };
     switch (rule.read) {
       case "party": {
@@ -622,6 +657,8 @@ export function readFacts(doc: ParsedDoc, ref: DocRef): DocFacts {
   const byName = (name: string) => facts.find((f) => f.field === `${prefix}.${name}`)?.party;
   const approver = byName("approved_by");
   const recorder = byName("approval_recorded_by");
+  const preparer = byName("prepared_by");
+  const route = facts.find((f) => f.field === `${prefix}.approval_route`)?.value ?? "";
   if (approver && recorder && (approver.person_id ?? approver.name) !== (recorder.person_id ?? recorder.name))
     facts.push({
       field: `${prefix}.approval_override`,
@@ -629,6 +666,19 @@ export function readFacts(doc: ParsedDoc, ref: DocRef): DocFacts {
       quote: doc.fields.find((f) => /^approval recorded by$/i.test(f.label))!.value,
       page: null,
       party: recorder,
+    });
+  else if (
+    preparer &&
+    approver &&
+    /override/i.test(route) &&
+    (preparer.person_id ?? preparer.name) === (approver.person_id ?? approver.name)
+  )
+    facts.push({
+      field: `${prefix}.self_approval`,
+      value: `${preparer.person_id ?? preparer.name} approved own entry via override`,
+      quote: doc.fields.find((f) => /^approval route$/i.test(f.label))?.value ?? route,
+      page: null,
+      party: preparer,
     });
 
   // Ledger entries a document names (e.g. a change history about an entry) link it to the ledger (pattern from #6).

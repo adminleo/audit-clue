@@ -75,15 +75,21 @@ const BENEFIT: { field: RegExp; text?: RegExp; label: string }[] = [
 
 /** Reader findings that show a bypassed control or a false record. */
 const CONCEALMENT: { field: RegExp; text?: RegExp; label: string }[] = [
-  { field: /\.forged_approval$/, label: "approval recorded under someone else's ID" },
+  { field: /\.(forged_approval|approval_override)$/, label: "approval recorded under someone else's ID" },
+  { field: /\.control_override$/, label: "control check overridden" },
   { field: /\.(record_created|hr_actions_none)$/, label: "record created without an approved HR action" },
   { field: /\.dup_override$/, label: "duplicate check overridden" },
   { field: /\.bank_change$/, text: /unverified bank notice|tied to/i, label: "bank change without a verified notice" },
   { field: /\.release_hold$/, label: "billing hold released without cover" },
   {
     field: /\.message$/,
-    text: /directed uncovered billing hold release/i,
-    label: "directed a billing hold release without contract cover",
+    text: /directed uncovered billing hold release|directed or coordinated control bypass/i,
+    label: "directed or coordinated a control bypass",
+  },
+  {
+    field: /\.counted_by$/,
+    text: /own stock write-off|without independent verification/i,
+    label: "signed off an unverified or self-approved stock write-off",
   },
   {
     field: /\.(keyed_address|holder_address|address)$/,
@@ -230,9 +236,13 @@ export function checkProof(draft: Draft, built: BuildResult, ctx: ProofContext):
     );
 
   const conceal = match(CONCEALMENT, mine);
-  // Self-approval ("approved as" the actor's own ID) only counts outside every delegation window.
+  // Self-approval ("approved as" the actor's own ID or override route) only counts outside every delegation window.
   const windows = ctx.delegations.get(p) ?? [];
-  const self = naming.filter((i) => i.field.endsWith(".forged_approval") && i.stance !== "supports");
+  const self = naming.filter(
+    (i) =>
+      (i.field.endsWith(".forged_approval") && i.stance !== "supports") ||
+      (i.field.endsWith(".self_approval") && i.stance === "supports"),
+  );
   const uncovered = draft.transaction_ids.filter((t) => {
     const day = ctx.entryDate.get(t);
     return !!day && !windows.some(([f, to]) => f <= day && day <= to);

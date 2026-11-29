@@ -458,13 +458,17 @@ export function pipelineFamilies(
       return { ...l, candidateTxIds: txs, score: 1 - (1 - base) * (1 - w) };
     }),
   );
-  // Results misstated without money moving: year-end reclassification, revenue cut-off, and round-tripped sales (misstatement route).
+  // Results misstated or off-book asset/cost manipulation where no company cash moves to a personal account
+  // (year-end reclassification, capitalized opex, revenue cut-off, round-tripped sales, stock write-offs, price drift).
   return {
     families,
     dressing: [
       ...(byDetector.get("year_end_reclass") ?? []),
+      ...(byDetector.get("capitalized_opex") ?? []),
       ...(byDetector.get("revenue_cutoff_cn") ?? []),
       ...(byDetector.get("roundtrip_sales_funding") ?? []),
+      ...(byDetector.get("stock_count_outliers") ?? []),
+      ...(byDetector.get("price_drift") ?? []),
     ],
   };
 }
@@ -491,9 +495,15 @@ export function familiesFromLeads(leads: Lead[]): { families: CandidateLead[][];
   }
   return {
     families: [...byDetector.values()],
-    dressing: ["year_end_reclass", "revenue_cutoff_cn", "year_end_credit", "roundtrip_sales_funding"].flatMap(
-      (d) => byDetector.get(d) ?? [],
-    ),
+    dressing: [
+      "year_end_reclass",
+      "capitalized_opex",
+      "revenue_cutoff_cn",
+      "year_end_credit",
+      "roundtrip_sales_funding",
+      "stock_count_outliers",
+      "price_drift",
+    ].flatMap((d) => byDetector.get(d) ?? []),
   };
 }
 
@@ -612,6 +622,7 @@ export function makeInvestigator(
       const emptyLeads = new Set<string>();
       const docsSeenForLead = new Map<string, number>();
       const who = (l: CandidateLead) => l.personId || l.leadId;
+      const dressingWho = new Set(dressing.map(who));
       const askedFor = new Map<string, string[]>();
       const wanters = new Map<string, Set<string>>();
       for (const l of families.flat())
@@ -654,11 +665,15 @@ export function makeInvestigator(
         if (planned && read.length) {
           const sofar = buildEvidence(docs, { dataset: "practice", directory, entryOwners });
           const cited = new Set<string>();
-          for (const v of proveEveryone(sofar.evidence, sofar, docs, txOfDoc, all, windows))
-            if (v.verdict.verdict === "proven") {
+          for (const v of proveEveryone(sofar.evidence, sofar, docs, txOfDoc, all, windows)) {
+            const hasConcealment = v.verdict.checks.find((c) => c.id === "concealment")?.ok === true;
+            const settledMisstatement =
+              v.verdict.verdict === "strong" && hasConcealment && dressingWho.has(v.personId) && v.txIds.includes(txId);
+            if (v.verdict.verdict === "proven" || settledMisstatement) {
               proved.add(v.personId);
               for (const t of v.txIds) cited.add(t);
             }
+          }
           for (const [k, txs] of askedFor) if (txs.some((t) => cited.has(t))) proved.add(k);
         }
       }
@@ -703,7 +718,11 @@ export function makeInvestigator(
           .filter((e) => e.stance === "supports" && e.person_id && e.document_id && documentIds.includes(e.document_id))
           .map((e) => e.person_id!);
         const people = [...new Set([lead.personId, ...inDocs])].filter(
-          (p) => p && !proven.some((v) => v.personId === p),
+          (p) =>
+            p &&
+            !instruments.has(p) &&
+            !proven.some((v) => v.personId === p) &&
+            !partners.some((v) => v.personId === p),
         );
         return people.flatMap((personId) => {
           const verdict = checkProof(
@@ -722,10 +741,16 @@ export function makeInvestigator(
             : [];
         });
       });
-      const chosen =
+      const rawChosen =
         gate === "proven"
           ? [...proven, ...partners, ...misstated]
           : [...verdicts.filter((v) => v.verdict.verdict !== "insufficient"), ...misstated];
+      const seenAccused = new Set<string>();
+      const chosen = rawChosen.filter((v) => {
+        if (seenAccused.has(v.personId)) return false;
+        seenAccused.add(v.personId);
+        return true;
+      });
       const accusations: ProposedAccusation[] = chosen.map((v) => ({
         personId: v.personId,
         txIds: v.txIds,
