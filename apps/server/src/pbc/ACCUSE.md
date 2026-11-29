@@ -2,7 +2,7 @@
 
 The only code that talks to `/api/{dataset}/accuse` is `AccuseClient` in `accuse.ts`. A wrong accusation costs
 points and is counted, so sending is closed by default and every send has to pass every gate below. Nothing in this
-flow requests documents: requests go through the Requests page (`PbcClient`), never through the sender.
+flow requests documents: requests go through the request buttons on the case trail (`PbcClient`), never through the sender.
 
 ## Switches
 
@@ -67,7 +67,7 @@ cache (`/opt/audit-clue/cache/<dataset>/pbc` and `docs`). The production templat
 - the laptop that made the requests copies its `cache/<dataset>/`, `state/<dataset>/drafts.json` and
   `logs/<dataset>/` to the server first.
 
-1. **Request:** send the one planned request per case from the Requests page.
+1. **Request:** send the one planned request per case from its step on the case trail.
 2. **Read:** the reader and attribution run on what came back; a subject case gets its person, name and employee ID.
 3. **Cite:** add the received document IDs to the draft and run the proof check.
 4. **Release:** if it says proven, an admin or auditor confirms **Freigeben** by phone.
