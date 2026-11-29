@@ -1,3 +1,13 @@
+## Environments
+
+| | Dev | Prod |
+|---|---|---|
+| Where | your laptop, `bun run dev` | EC2 `audit-clue-prod`, `https://audit-clue.creativate.tech` |
+| `AUDIT_CLUE_ENV` | `local` (root `.env.example`) | `production` (`deploy/env.production.example` → `/opt/audit-clue/.env`) |
+| 2FA | mock allowed | real Vonage only |
+| ClickHouse Cloud databases | `audit_clue_dev_<dataset>` | `audit_clue_<dataset>` |
+| Release | — | tag `vX.Y.Z` on main → build → approve → SSM rollout |
+
 # Deployment — https://audit-clue.creativate.tech
 
 - Server: dedicated small EC2 (eu-central-1), Docker + Caddy (automatic TLS). Only ports 80/443 are open; no SSH, administration via AWS Systems Manager.
