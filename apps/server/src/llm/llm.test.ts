@@ -8,6 +8,7 @@ import { openDb } from "../db.ts";
 import { addEdges, addNodes } from "../graph/store.ts";
 import { ask, explainNextStep } from "./guide.ts";
 import { type GenerateRequest, geminiModel, loadLlmConfig, type Model, type Part } from "./model.ts";
+import { requestReasonCache } from "./request-reason.ts";
 import { llmRoutes, toolDeps, type LlmCtx } from "./routes.ts";
 import { buildTools, READ_ONLY_TOOLS, type ToolDeps } from "./tools.ts";
 
@@ -130,13 +131,57 @@ test("request review describes the selected suggestion or manual entries and can
     expect((await review({ suggestion_id: "second" })).status).toBe(409);
     const manual = { tx_ids: [TX], reason: "Verify the recipient of the payment.", lead_id: null };
     expect((await review({ ...manual, tx_ids: [TX2] })).status).toBe(404);
-    expect((await review(manual)).status).toBe(502);
+    expect(await (await review(manual)).json()).toEqual({ why: "The invoice may identify who received the payment." });
     expect((await review(manual)).status).toBe(200);
     expect(JSON.stringify(requests.at(-1)?.contents)).toContain("INV-100");
+    expect(requests.at(-1)?.system).toContain("Shorten the explanation");
     expect(requests).toHaveLength(3);
   } finally {
     db.close();
   }
+});
+
+test("the two-sentence check preserves supplied initials, titles and a numbered invoice", async () => {
+  const facts = { tx_ids: [TX], reason: "Identify who authorized invoice No. 35.", affected_cases: ["Jane Q. Miller"] };
+  const sentences = [
+    "The file could show whether Dr. Jane Q. Miller authorized invoice No. 35.",
+    "The signature may identify the approver.",
+  ];
+  const { model, requests } = scripted(json({ sentences }));
+  const answer = await requestReasonCache()(model, "m", "practice", facts);
+  expect(answer.why).toBe(sentences.join(" "));
+  expect(requests).toHaveLength(1);
+});
+
+test("invalid wording gets one rewrite but invented IDs and accusations cannot pass or fill the cache", async () => {
+  const facts = { tx_ids: [TX], reason: "Check who released the payment." };
+  const explain = requestReasonCache();
+  const { model, requests } = scripted(
+    json({ sentences: [`Check the payment in ${TX2}.`] }),
+    json({ sentences: ["The preparer is guilty."] }),
+    [{ text: "broken JSON" }],
+    json({ sentences: ["The payment release may identify who authorized the transfer."] }),
+  );
+  const error = await explain(model, "m", "practice", facts).catch((err: Error) => err.message);
+  expect(error).toBe("Gemini returned an unsuitable request explanation.");
+  expect(requests).toHaveLength(2);
+  expect(requests[1]?.system).toContain("Omit entry IDs");
+  expect((await explain(model, "m", "practice", facts)).why).toContain("authorized the transfer");
+  expect(requests[3]?.system).toContain("Return the requested JSON");
+});
+
+test("provider failures propagate immediately without a wording retry", async () => {
+  let calls = 0;
+  const model: Model = () => {
+    calls++;
+    return Promise.reject(new Error("HTTP 429"));
+  };
+  const result = await requestReasonCache()(model, "m", "practice", {
+    tx_ids: [TX],
+    reason: "Check who released the payment.",
+  }).catch((err: Error) => err.message);
+  expect(result).toBe("HTTP 429");
+  expect(calls).toBe(1);
 });
 
 test("tool list is read-only: no write, request or accuse tools", () => {
