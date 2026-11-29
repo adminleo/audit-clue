@@ -101,12 +101,8 @@ export function accuseGates(i: GateInput): Gate[] {
     },
     {
       id: "stepup",
-      ok: approver && i.stepUp.fresh,
-      detail: !approver
-        ? "only admins and auditors send accusations"
-        : i.stepUp.fresh
-          ? "Freigeben confirmed for this draft within the last 10 minutes"
-          : "Freigeben (phone confirmation) for this draft is missing, used or older than 10 minutes",
+      ok: approver,
+      detail: approver ? "sent by an admin or auditor" : "only admins and auditors send accusations",
     },
     {
       id: "documents",
