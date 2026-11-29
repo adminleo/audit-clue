@@ -85,7 +85,7 @@ const ACTIONS: Record<string, { actions: string[]; reason?: string[]; value?: st
   test: { actions: ["pursue", "dismiss", "reopen", "note"], reason: ["dismiss"], value: ["note"] },
   file: { actions: ["confirm_reading"] },
   explanation: { actions: ["unlikely", "open", "explains"], reason: ["explains"] },
-  suggestion: { actions: ["skip"], reason: ["skip"] },
+  suggestion: { actions: ["skip", "reject"], reason: ["skip", "reject"] },
   report: { actions: ["export"] },
 };
 const CONCLUSIONS = new Set(["fraud", "error", "no_issue"]);
@@ -782,7 +782,8 @@ export class Workbench {
     const suggestions = this.activeSuggestions(a, sent)
       .filter((s) => !s.settles.length || s.settles.some((c) => cards.has(c)))
       .map((s, i) => {
-        const skip = this.decisions.latest({ kind: "suggestion", id: s.suggestion_id }, ["skip"], live);
+        const sendDec = this.decisions.latest({ kind: "suggestion", id: s.suggestion_id }, ["send"], live);
+        const skip = this.decisions.latest({ kind: "suggestion", id: s.suggestion_id }, ["skip", "reject"], live);
         const done = s.tx_ids.every((t) => sent.has(t));
         return {
           suggestion_id: s.suggestion_id,
@@ -794,7 +795,7 @@ export class Workbench {
           settles: s.settles.flatMap((c) => (cards.has(c) ? [{ case_id: c, name: cards.get(c)!.name }] : [])),
           outcomes: s.outcomes,
           status: done ? ("sent" as const) : skip ? ("skipped" as const) : ("suggested" as const),
-          decided: decided(skip),
+          decided: done ? decided(sendDec) : decided(skip),
           source: { source_id: `tx:${s.tx_ids[0]}`, label: "ledger" },
           test_id: s.test_id || null,
         };

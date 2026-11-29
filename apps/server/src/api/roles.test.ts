@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { adminOnly, protect, requireApprover } from "./app.ts";
+import { workbenchRoutes } from "../workbench/routes.ts";
 
 const ok = () => Response.json({ ok: true });
 const routes = protect(
@@ -52,10 +53,104 @@ test("role matrix: no login 401, analyst 403 on admin routes, admin everywhere",
     expect(await status(p, m, "admin")).toBe(200);
 });
 
-test("accusations: only admins and auditors may send, viewers never", () => {
+test("accusations and PBC requests: only admins and auditors may approve or reject, viewers never", async () => {
   expect(requireApprover({ role: "admin" }).role).toBe("admin");
   expect(requireApprover({ role: "auditor" }).role).toBe("auditor");
   expect(() => requireApprover({ role: "viewer" })).toThrow("only admins and auditors send accusations");
+  expect(() => requireApprover({ role: "viewer" }, "approve document requests")).toThrow(
+    "only admins and auditors approve document requests",
+  );
   // The route is not admin-only (auditors send too); the role check lives in the handler.
   expect(adminOnly("/api/wb/drafts/:draft_id/accuse", "POST")).toBe(false);
+
+  // Workbench PBC send / reject / undo routes refuse viewers with 403 before touching the workbench engine.
+  let called = false;
+  const fakeBench = {
+    decisions: {
+      all: () => [
+        {
+          decision_id: "d-rej-1",
+          target: { kind: "suggestion", id: "s-1" },
+          action: "reject",
+          reason: "not needed",
+          value: null,
+          by: { user_id: "u-aud", name: "Auditor" },
+          at: "2026-11-29T12:00:00Z",
+          undone: null,
+        },
+      ],
+    },
+    send: async () => {
+      called = true;
+      return {};
+    },
+    decide: async () => {
+      called = true;
+      return {};
+    },
+    undo: () => {
+      called = true;
+      return {};
+    },
+  };
+  const wbRoutes = workbenchRoutes(
+    async () => {
+      throw new Error("context should not be called");
+    },
+    (req) => ({ user_id: "u-1", name: "Viewer", role: req.headers.get("x-role") ?? "viewer" }),
+    null,
+    null,
+    null,
+    async () => fakeBench as never,
+  );
+  const sendPost = wbRoutes["/api/wb/requests/:suggestion_id/send"].POST;
+  const sendErr = await sendPost(
+    Object.assign(
+      new Request("http://x/api/wb/requests/s-1/send", {
+        method: "POST",
+        headers: { "x-role": "viewer", "content-type": "application/json" },
+        body: JSON.stringify({
+          confirm: true,
+          dataset: "final",
+          tx_ids: ["GJ-2025-0000001"],
+          dry_run: false,
+          max_units: 1,
+        }),
+      }),
+      { params: { suggestion_id: "s-1" } },
+    ),
+  ).catch((e: { status?: number; message?: string }) => e);
+  expect(sendErr).toMatchObject({ status: 403 });
+
+  const decPost = wbRoutes["/api/wb/decisions"].POST;
+  const rejectErr = await decPost(
+    Object.assign(
+      new Request("http://x/api/wb/decisions", {
+        method: "POST",
+        headers: { "x-role": "viewer", "content-type": "application/json" },
+        body: JSON.stringify({
+          target: { kind: "suggestion", id: "s-1" },
+          action: "reject",
+          reason: "duplicate",
+          value: null,
+        }),
+      }),
+      { params: {} },
+    ),
+  ).catch((e: { status?: number }) => e);
+  expect(rejectErr).toMatchObject({ status: 403 });
+
+  const undoPost = wbRoutes["/api/wb/decisions/:decision_id/undo"].POST;
+  const undoErr = await undoPost(
+    Object.assign(
+      new Request("http://x/api/wb/decisions/d-rej-1/undo", {
+        method: "POST",
+        headers: { "x-role": "viewer", "content-type": "application/json" },
+        body: JSON.stringify({ reason: "reopen" }),
+      }),
+      { params: { decision_id: "d-rej-1" } },
+    ),
+  ).catch((e: { status?: number }) => e);
+  expect(undoErr).toMatchObject({ status: 403 });
+  expect(called).toBe(false);
 });

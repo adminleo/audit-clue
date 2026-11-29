@@ -248,10 +248,9 @@ export function adminOnly(path: string, method: string): boolean {
   return path.startsWith("/api/admin/") || (path.startsWith("/api/benchmarks/") && method !== "GET");
 }
 
-/** Sending accusations: admins and auditors only (viewers read, they never release). */
-export function requireApprover<U extends { role: string }>(user: U): U {
-  if (user.role !== "admin" && user.role !== "auditor")
-    throw new HttpError(403, "only admins and auditors send accusations");
+/** Sending accusations or approving PBC document requests: admins and auditors only (viewers read, never release). */
+export function requireApprover<U extends { role: string }>(user: U, action = "send accusations"): U {
+  if (user.role !== "admin" && user.role !== "auditor") throw new HttpError(403, `only admins and auditors ${action}`);
   return user;
 }
 
@@ -555,9 +554,19 @@ export function createServer(
 
     "/api/pbc": {
       POST: async (req) => {
+        const user = requireApprover(auth.requireUser(req), "approve document requests");
         const { cfg, db, pbc } = await context(req);
         const body = PbcRequestBody.parse(await req.json());
-        const result = await pbc.request(body.tx_ids, body.reason, body.lead_id, body);
+        const result = await pbc.request(body.tx_ids, body.reason, body.lead_id, body, user.name);
+        (await bench(req)).decisions.add(
+          {
+            target: { kind: "suggestion", id: body.lead_id ? `pbc:${body.lead_id}` : `pbc:${body.tx_ids.join(",")}` },
+            action: "send",
+            reason: body.reason,
+            value: result.mode,
+          },
+          { user_id: user.user_id, name: user.name },
+        );
         if (result.mode === "live") {
           await readReceived(cfg, db, pbc, { download: true }).catch((err) =>
             console.warn(`[pbc] reading returned documents failed: ${err instanceof Error ? err.message : err}`),

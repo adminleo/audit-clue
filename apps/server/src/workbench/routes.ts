@@ -19,6 +19,7 @@ import { documentsByPerson, Suspicion, type SuspicionRunner, suspectFacts } from
 type WbCtx = { cfg: Config; db: Db; pbc: PbcClient; store: Store };
 type Req = Request & { params: Record<string, string> };
 type Actor = { user_id: string; name: string };
+type SessionActor = Actor & { role?: string };
 
 export { WbError };
 
@@ -36,7 +37,7 @@ export function workbenchFor(context: (req: Request) => Promise<WbCtx>) {
 
 export function workbenchRoutes(
   context: (req: Request) => Promise<WbCtx>,
-  requireUser: (req: Request, role?: "admin") => Actor,
+  requireUser: (req: Request, role?: "admin") => SessionActor,
   opinion: OpinionRunner | null = null,
   narrative: NarrativeRunner | null = null,
   suspicionRun: SuspicionRunner | null = null,
@@ -44,6 +45,13 @@ export function workbenchRoutes(
 ) {
   const actor = (req: Request): Actor => {
     const u = requireUser(req);
+    return { user_id: u.user_id, name: u.name };
+  };
+  /** Approving or rejecting PBC document requests: admins and auditors only (viewers read, never spend units). */
+  const approver = (req: Request): Actor => {
+    const u = requireUser(req);
+    if (u.role && u.role !== "admin" && u.role !== "auditor")
+      throw new WbError(403, "Only admins and auditors can approve or reject document requests");
     return { user_id: u.user_id, name: u.name };
   };
   const query = (req: Request, name: string) => new URL(req.url).searchParams.get(name) ?? "";
@@ -163,10 +171,11 @@ export function workbenchRoutes(
 
     "/api/wb/requests": async (req: Req) => json(await (await bench(req)).requests()),
     "/api/wb/requests/:suggestion_id/send": {
-      // Sending spends units: the body must carry the explicit confirmation the dialog collects.
+      // Sending spends units: requires an approver (admin/auditor) and the explicit confirmation collected in the trail.
       POST: async (req: Req) => {
+        const who = approver(req);
         const approval = WbSendBody.parse(await req.json());
-        return json(await (await bench(req)).send(req.params.suggestion_id ?? "", actor(req), approval));
+        return json(await (await bench(req)).send(req.params.suggestion_id ?? "", who, approval));
       },
     },
     "/api/wb/requests/returned/:key": async (req: Req) => json(await (await bench(req)).returned(req.params.key ?? "")),
@@ -191,13 +200,18 @@ export function workbenchRoutes(
       GET: async (req: Req) => json((await bench(req)).decisions.all()),
       POST: async (req: Req) => {
         const body = WbDecisionBody.parse(await req.json());
-        return json(await (await bench(req)).decide(body, actor(req)));
+        const who = body.target.kind === "suggestion" ? approver(req) : actor(req);
+        return json(await (await bench(req)).decide(body, who));
       },
     },
     "/api/wb/decisions/:decision_id/undo": {
       POST: async (req: Req) => {
         const { reason } = WbUndoBody.parse(await req.json().catch(() => ({})));
-        return json((await bench(req)).undo(req.params.decision_id ?? "", actor(req), reason));
+        const wb = await bench(req);
+        const id = req.params.decision_id ?? "";
+        const target = wb.decisions.all().find((d) => d.decision_id === id);
+        const who = target?.target.kind === "suggestion" ? approver(req) : actor(req);
+        return json(wb.undo(id, who, reason));
       },
     },
 

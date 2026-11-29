@@ -38,6 +38,11 @@ export function useSession() {
   return s;
 }
 
+/** Optional session lookup for shared components that also render in standalone tests. */
+export function useSessionOptional() {
+  return useContext(SessionCtx);
+}
+
 export function RequireSession({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const { pathname, search } = useLocation();
