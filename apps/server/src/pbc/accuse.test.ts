@@ -21,7 +21,7 @@ const ready: GateInput = {
   cfg: { env: "production", accuse: true, token: "t", dataset: "final" },
   draft,
   verdict: "proven",
-  stepUp: { role: "auditor", fresh: true },
+  role: "auditor",
   received: new Set(["doc-1"]),
   staff: { person_id: "p-1", name: "Ada Fenwick", employee_no: "100200" },
 };
@@ -48,11 +48,11 @@ test("(b) only proven: strong, insufficient or no check at all are refused", () 
   }
 });
 
-test("(c) only an admin or auditor sends; no phone step-up is needed", () => {
-  expect(failed({ ...ready, stepUp: { role: "auditor", fresh: false } })).toEqual([]);
-  expect(failed({ ...ready, stepUp: { role: "viewer", fresh: true } })).toEqual(["stepup"]);
-  expect(gateStatus(accuseGates({ ...ready, stepUp: { role: "viewer", fresh: true } }))).toBe(403);
-  expect(failed({ ...ready, stepUp: { role: "admin", fresh: true } })).toEqual([]);
+test("(c) admins and auditors send; no phone step-up is needed any more, viewers never", () => {
+  expect(failed({ ...ready, role: "auditor" })).toEqual([]);
+  expect(failed({ ...ready, role: "admin" })).toEqual([]);
+  expect(failed({ ...ready, role: "viewer" })).toEqual(["role"]);
+  expect(gateStatus(accuseGates({ ...ready, role: "viewer" }))).toBe(403);
 });
 
 test("(d) every cited document must have come back from a request, and at least one is cited", () => {

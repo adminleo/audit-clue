@@ -17,17 +17,17 @@ laptop or with the switch off.
 
 ## Gates (checked on every `POST /api/wb/drafts/:draft_id/accuse`)
 
-| Gate       | Passes when                                                                                                                                                            | Refused with    |
-| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
-| production | `AUDIT_CLUE_ENV=production`                                                                                                                                            | 403             |
-| challenge  | the dataset is the challenge's `practice` or `final`; a team or local dataset (`local-*`) has no /accuse, its accusations stay previews, and the client refuses it too | 403             |
-| switch     | `AUDIT_CLUE_ACCUSE=on`                                                                                                                                                 | 403             |
-| token      | `AUDIT_CLUE_TOKEN` is set                                                                                                                                              | 403             |
-| proven     | the draft's latest proof check (audit trail) says **proven**; strong or insufficient never send                                                                        | 409             |
-| stepup     | the user is an admin or auditor (no phone step-up since v1.7.0; the other gates decide)                                                                                | 403 for viewers |
-| documents  | at least one document is cited and every cited document came back from one of our requests                                                                             | 409             |
-| payload    | name, employee ID, 1–100 ledger entries, 1–20 documents, reasoning 50–4000 characters                                                                                  | 409             |
-| staff      | name and employee ID are exactly the staff directory's entry for the draft's person                                                                                    | 409             |
+| Gate       | Passes when                                                                                                                                                                                                                | Refused with |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ |
+| production | `AUDIT_CLUE_ENV=production`                                                                                                                                                                                                | 403          |
+| challenge  | the dataset is the challenge's `practice` or `final`; a team or local dataset (`local-*`) has no /accuse, its accusations stay previews, and the client refuses it too                                                     | 403          |
+| switch     | `AUDIT_CLUE_ACCUSE=on`                                                                                                                                                                                                     | 403          |
+| token      | `AUDIT_CLUE_TOKEN` is set                                                                                                                                                                                                  | 403          |
+| proven     | the draft's latest proof check (audit trail) says **proven**; strong or insufficient never send                                                                                                                            | 409          |
+| role       | the user is an admin or auditor; the case page asks once more in a dialog (person, entries, documents) before it sends. No phone step-up since v1.7 (Leo's decision); who sent it is in `accuse.jsonl` and the audit trail | 403          |
+| documents  | at least one document is cited and every cited document came back from one of our requests                                                                                                                                 | 409          |
+| payload    | name, employee ID, 1–100 ledger entries, 1–20 documents, reasoning 50–4000 characters                                                                                                                                      | 409          |
+| staff      | name and employee ID are exactly the staff directory's entry for the draft's person                                                                                                                                        | 409          |
 
 `GET` on the same route returns every gate with its reason, the exact JSON `/accuse` would receive and the draft's
 `needs`. The case page shows **Send accusation** only when all gates pass; otherwise it lists what is missing, and on a
@@ -43,7 +43,16 @@ laptop it shows the JSON.
 Same accusation, same `Idempotency-Key` (hash of dataset and content): a resend is free and never a second accusation.
 429 and 503 are retried after `Retry-After`; calls keep at least one second apart.
 
-## Preparing cases before documents arrive
+## Drafts appear by themselves (v1.7)
+
+Every person on the Analyst list (in its order, by suspicion) who has no draft yet gets one on the server as soon as
+the list or a case loads (`review/auto-drafts.ts`): their strongest lead, the same content `accuse:prepare` writes
+(below). The planned entry prefers one already requested, so documents already on the server are picked up at once.
+Drafts start as plain facts; with a Gemini key the server words them in the background (only the reasoning
+changes). No request, no units. Team drafts keep precedence: a person, lead or draft ID they cover gets no automatic
+draft, and the team's copy wins over the server's own with the same ID.
+
+## Preparing cases before documents arrive (optional, from a laptop)
 
 `bun run accuse:prepare -- --dataset final` turns the chosen cases (`state/<dataset>/the-20.json`: lead, pattern,
 person or subject, planned first entry) into drafts in `state/<dataset>/drafts.json`:
@@ -64,8 +73,9 @@ Proof and accusations run on the production server, never on a laptop; nothing i
 Token, Final budget and `AUDIT_CLUE_ACCUSE=on` go into the server's `.env` only when Leo says so
 (`deploy/env.production.example` keeps them commented and empty). Drafts, requests and documents get there like this:
 
-- **Drafts:** the laptop prepares them and shares them with its team (`accuse:prepare --team-of <email>`,
-  `audit_clue_teams.team_drafts`, see `teams/drafts.ts`). The production server shows the team's drafts on the case
+- **Drafts:** the production server drafts every Analyst case itself (above). A laptop may also prepare drafts and
+  share them with its team (`accuse:prepare --team-of <email>`, `audit_clue_teams.team_drafts`, see
+  `teams/drafts.ts`). The production server shows the team's drafts on the case
   card and writes back the documents a draft picked up, the proof verdict and the accusation status (sent with its
   ID, or withdrawn); never documents or the token.
 - **Requests:** one planned entry per draft (`needs`). Whoever sends it (the production server, or a teammate's app),
@@ -81,6 +91,6 @@ Token, Final budget and `AUDIT_CLUE_ACCUSE=on` go into the server's `.env` only 
 
 1. **Request:** the one planned entry per draft, in the shared order (engine order), from the case trail or a teammate's app, only once the budget is raised.
 2. **Pick-up:** the draft takes the documents (and, for a subject case, the person) and the proof check runs by itself.
-3. **Release:** if it says proven, an admin or auditor sends it from the case page.
-4. **Send:** within 10 minutes, **Send accusation** appears. Sending uses up that approval.
-5. **Withdraw:** a sent accusation is withdrawn through `AccuseClient.withdraw` (the ID is in `accuse.jsonl`).
+3. **Send:** if it says proven and every gate passes, **Send accusation** appears at the bottom of the case; an admin
+   or auditor confirms the dialog (person, entries, documents) and it is sent.
+4. **Withdraw:** a sent accusation is withdrawn through `AccuseClient.withdraw` (the ID is in `accuse.jsonl`).
