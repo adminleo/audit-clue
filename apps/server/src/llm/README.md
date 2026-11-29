@@ -9,11 +9,22 @@ curl -b cookies.txt -X POST localhost:8787/api/llm/next-step -d '{}'
 curl -b cookies.txt -X POST localhost:8787/api/llm/ask -d '{"question":"Who approved GJ-2025-0000001?","person_id":"p-00001"}'
 ```
 
-| Route                     | Body                     | Response                                                                                               |
-| ------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------ |
-| `GET /api/llm/status`     | –                        | `{enabled, model}` (UI hides the features when `enabled` is false)                                     |
-| `POST /api/llm/next-step` | `{lead_id?}`             | `{next: null}` or `{next: {title, why, cost_units, primary_action: {kind, tx_ids, lead_id, reason}}}`  |
-| `POST /api/llm/ask`       | `{question, person_id?}` | `{sentences: [{text, sources: [{tx_id} \| {document_id, quote} \| {zip_path}]}], dropped, tools_used}` |
+| Route                      | Body                                                          | Response                                                                                               |
+| -------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `GET /api/llm/status`      | –                                                             | `{enabled, model}` (UI hides the features when `enabled` is false)                                     |
+| `POST /api/llm/next-step`  | `{lead_id?}`                                                  | `{next: null}` or `{next: {title, why, cost_units, primary_action: {kind, tx_ids, lead_id, reason}}}`  |
+| `POST /api/llm/ask`        | `{question, person_id?}`                                      | `{sentences: [{text, sources: [{tx_id} \| {document_id, quote} \| {zip_path}]}], dropped, tools_used}` |
+| `GET/POST /api/llm/refine` | `{max_iterations?, target_culprits?, focus?, persist_leads?}` | Latest or freshly run iterative refinement report (`state/{dataset}/refinement.json`)                  |
+
+## Iterative Refinement Engine (`refine.ts`, `refine-cli.ts`)
+
+- **Iterative Refinement Loop (`refine.ts` / `bun run refine` / `/api/llm/refine`):** Takes the current analysis results (leads, Docling-converted received PBC document text, extracted evidence, deterministic proof verdicts, budget/unavailable status) plus read-only access to the live data (bounded ClickHouse SQL via `query_ledger`, free `records/` zip files, and cached PBC docs via `read_received_doc`) and runs 1–5 bounded Gemini refinement passes targeting all 20 Final culprits with maximum efficiency, zero false accusations, and seriousness-first ordering.
+- Every SQL discovery passes read-only + attribution + ≤10% peer-prevalence gates; every `ready_for_human_review` case is hard-gated on deterministic `checkProof() === "proven"` and verified received `document_ids`.
+
+```bash
+bun run refine --dataset final --iterations 3 --target 20 --persist-leads
+bun run refine --dataset practice --fake   # offline dry-run, 0 API calls, 0 units
+```
 
 - No key → 503; Gemini error/timeout → 502 with the reason. All routes sit behind the session guard.
 - `POST /api/llm/request-reason` accepts a suggestion ID and its reviewed entries, or manual entry IDs, reason and lead ID. It returns `{why}` with one or two sentences. The model uses the selected request facts and cannot order documents. If the wording fails validation, the server asks Gemini to rephrase it once. Reopening the same request can reuse its explanation.
