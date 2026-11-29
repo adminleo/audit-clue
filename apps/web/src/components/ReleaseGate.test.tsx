@@ -40,3 +40,17 @@ test("the send button appears only when every gate passes", () => {
   expect(page).toContain("Send accusation");
   expect(page).not.toContain("Exact JSON");
 });
+
+test("Send accusation asks once more: person, entries and documents, then Send or Cancel", () => {
+  const ready = status({ can_send: true, preview_only: false, gates: [{ id: "proven", ok: true, detail: "proven" }] });
+  const asking = renderToStaticMarkup(
+    <AccuseView s={ready} result={null} error={null} busy={false} confirming onSend={() => {}} />,
+  );
+  expect(asking).toContain('role="dialog"');
+  expect(asking).toContain("Send this accusation to the challenge server?");
+  expect(asking).toContain("Ada Fenwick");
+  expect(asking).toContain("100200");
+  expect(asking).toContain(">Send<");
+  expect(asking).toContain(">Cancel<");
+  expect(asking).not.toContain("Send accusation");
+});

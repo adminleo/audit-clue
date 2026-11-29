@@ -1,5 +1,5 @@
 /** Backend HTTP API (CONTRACTS.md), consumed by apps/web. `?dataset=` defaults to config. */
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { z } from "zod";
 import {
@@ -46,6 +46,7 @@ import { setWithdrawal, SharedWithdrawals, syncWithdrawals, withWithdrawals } fr
 import { narrativeRunner } from "../llm/narrative.ts";
 import { suspicionRunner } from "../llm/suspicion.ts";
 import { loadLlmConfig } from "../llm/model.ts";
+import { ensureAutoDrafts, plannedEntry, recordPaths } from "../review/auto-drafts.ts";
 import { opinionRunner } from "../llm/second_opinion.ts";
 import type { PreviewRuntime } from "../preview/runtime.ts";
 import { listTeamDrafts, pushTeamDrafts, recordTeamDraft } from "../teams/drafts.ts";
@@ -208,17 +209,6 @@ function makeContext(
 }
 
 /** The records files a dataset holds (`company/supplier-list.csv`, …): the unpacked records folder, or the zip's list. */
-function recordPaths(dataDir: string): Set<string> {
-  const dir = join(dataDir, "records");
-  if (existsSync(dir))
-    return new Set(
-      readdirSync(dir, { recursive: true, encoding: "utf8" }).filter((p) => statSync(join(dir, p)).isFile()),
-    );
-  const zip = join(dataDir, "raw", "records.zip");
-  if (!existsSync(zip)) return new Set();
-  return new Set(Bun.spawnSync(["unzip", "-Z1", zip]).stdout.toString().split("\n").filter(Boolean));
-}
-
 /** Received PBC documents with the transaction IDs whose requests returned them. */
 function receivedDocuments(pbc: PbcClient): Map<string, { doc: PbcDocument; txIds: Set<string> }> {
   const docs = new Map<string, { doc: PbcDocument; txIds: Set<string> }>();
@@ -349,28 +339,37 @@ export function createServer(
    * for production. A draft stored here wins over the team copy with the same id. `team` is set for team drafts.
    */
   async function allDrafts(req: Request): Promise<{ draft: AccusationDraft; team: string | null }[]> {
-    const { cfg, store } = await context(req);
-    const local = store.drafts().filter((d) => d.dataset === cfg.dataset);
-    const ids = new Set(local.map((d) => d.draft_id));
+    const ctx = await context(req);
+    const { cfg, store } = ctx;
     const mine = await myTeamId(req);
     const shared = mine && teamCloud ? await listTeamDrafts(teamCloud, mine, cfg.dataset) : [];
+    // Every person on the Analyst list gets a draft without a laptop step (review/auto-drafts.ts); people, leads and
+    // draft IDs the team or this server already drafted are skipped.
+    if (!preview) {
+      const people = (await (await bench(req)).cases()).map((c) => c.person_id);
+      const known = [...store.drafts().filter((d) => d.dataset === cfg.dataset), ...shared.map((t) => t.draft)];
+      await ensureAutoDrafts(ctx, people, known, loadLlmConfig()).catch((err: Error) =>
+        console.warn(`[drafts] automatic drafts failed: ${err.message}`),
+      );
+    }
+    // The team's copy wins over this server's own draft with the same id (it may already carry a verdict or a send).
+    const teamIds = new Set(shared.map((t) => t.draft.draft_id));
+    const local = store.drafts().filter((d) => d.dataset === cfg.dataset && !teamIds.has(d.draft_id));
     const all = [
       ...local.map((draft) => ({ draft, team: null })),
-      ...shared
-        .filter((t) => !ids.has(t.draft.draft_id))
-        .map((t) => ({
-          team: mine,
-          draft: {
-            ...t.draft,
-            status:
-              t.accuse_status === "sent"
-                ? ("sent" as const)
-                : t.accuse_status === "withdrawn"
-                  ? ("withdrawn" as const)
-                  : t.draft.status,
-            response: t.accusation_id ? { accusation_id: t.accusation_id, correct: null, raw: {} } : t.draft.response,
-          },
-        })),
+      ...shared.map((t) => ({
+        team: mine,
+        draft: {
+          ...t.draft,
+          status:
+            t.accuse_status === "sent"
+              ? ("sent" as const)
+              : t.accuse_status === "withdrawn"
+                ? ("withdrawn" as const)
+                : t.draft.status,
+          response: t.accusation_id ? { accusation_id: t.accusation_id, correct: null, raw: {} } : t.draft.response,
+        },
+      })),
     ];
     return Promise.all(all.map((d) => pickUp(req, d)));
   }
@@ -434,7 +433,7 @@ export function createServer(
       cfg: ctx.cfg,
       draft,
       verdict: latestVerdicts(ctx.cfg).get(draft.draft_id)?.verdict ?? null,
-      stepUp: { role: user.role, fresh: Boolean(authStore?.freshStepUp(user.user_id, draft.draft_id)) },
+      role: user.role,
       received: ctx.pbc.receivedDocumentIds(),
       staff: staff ?? null,
     });
@@ -613,7 +612,7 @@ export function createServer(
 
     // Draft the accusation of one case's person from the page, like `accuse:prepare` does from the command line: the
     // person's strongest lead, its entries and records, the reasoning decided in code (Gemini may word it). Sends
-    // nothing: the draft then needs its proof check, Freigeben and the phone step-up (ReleaseGate). Shared with the
+    // nothing: the draft then needs its proof check and the send's confirmation (ReleaseGate). Shared with the
     // team so every server shows it. Auditors and admins only; asking again returns the existing draft.
     "/api/wb/cases/:case_id/draft": {
       POST: async (req) => {
@@ -629,7 +628,8 @@ export function createServer(
           .leads()
           .filter((l) => l.person_id === personId)
           .sort((a, b) => b.suspicion_score - a.suspicion_score)[0];
-        const first = lead?.candidate_tx[0]?.tx_id ?? lead?.signals.flatMap((s) => s.tx_ids)[0];
+        const { pbc } = await context(req);
+        const first = lead && plannedEntry(lead, new Set([...pbc.requestedIds(), ...pbc.cachedIds()]));
         if (!lead || !first)
           throw new HttpError(
             409,
@@ -732,9 +732,7 @@ export function createServer(
           client.refused(draft.draft_id, user.email, gates);
           throw new HttpError(refuse, new AccuseRefused(refuse, gates).message);
         }
-        // One Freigeben releases one accusation: used up right before the call, never before the gates pass.
-        if (!authStore?.consumeStepUp(user.user_id, draft.draft_id))
-          throw new HttpError(409, "Freigeben for this draft was just used or expired: confirm again");
+        // No phone step-up any more (Leo, v1.7): the app's confirmation dialog is the release; who sent it is logged.
         const res = await client.post(draft, user.email);
         const sent = res.status >= 200 && res.status < 300;
         // Only the status goes back to the team table: never documents or the token.

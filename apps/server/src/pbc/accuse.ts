@@ -19,7 +19,7 @@ export type GateId =
   | "switch"
   | "token"
   | "proven"
-  | "stepup"
+  | "role"
   | "documents"
   | "payload"
   | "staff";
@@ -37,8 +37,8 @@ export type GateInput = {
   >;
   /** The draft's latest proof check (audit trail), or null if it never ran. */
   verdict: "proven" | "strong" | "insufficient" | null;
-  /** The requesting user holds a fresh (≤ 10 min), unused Freigeben for exactly this draft. */
-  stepUp: { role: string; fresh: boolean };
+  /** The requesting user's role: admins and auditors send, after the app's confirmation dialog. */
+  role: string;
   /** Document IDs we received from requests (PBC cache). */
   received: ReadonlySet<string>;
   /** The draft's person in the staff directory, or null. */
@@ -64,7 +64,7 @@ export function accuseGates(i: GateInput): Gate[] {
   const payload = accusePayload(i.draft);
   const shape = SubmissionPayload.safeParse(payload);
   const missing = i.draft.document_ids.filter((d) => !i.received.has(d));
-  const approver = i.stepUp.role === "admin" || i.stepUp.role === "auditor";
+  const approver = i.role === "admin" || i.role === "auditor";
   return [
     {
       id: "production",
@@ -100,13 +100,9 @@ export function accuseGates(i: GateInput): Gate[] {
               : "needs documents: request the planned entry, then run the proof check",
     },
     {
-      id: "stepup",
-      ok: approver && i.stepUp.fresh,
-      detail: !approver
-        ? "only admins and auditors send accusations"
-        : i.stepUp.fresh
-          ? "Freigeben confirmed for this draft within the last 10 minutes"
-          : "Freigeben (phone confirmation) for this draft is missing, used or older than 10 minutes",
+      id: "role",
+      ok: approver,
+      detail: approver ? "admin or auditor" : "only admins and auditors send accusations",
     },
     {
       id: "documents",
@@ -144,8 +140,7 @@ export function accuseGates(i: GateInput): Gate[] {
 export function gateStatus(gates: Gate[]): 403 | 409 | null {
   const failed = gates.filter((g) => !g.ok).map((g) => g.id);
   if (!failed.length) return null;
-  return failed.some((f) => f === "production" || f === "challenge" || f === "switch" || f === "token") ||
-    gates.some((g) => g.id === "stepup" && !g.ok && g.detail.startsWith("only admins"))
+  return failed.some((f) => f === "production" || f === "challenge" || f === "switch" || f === "token" || f === "role")
     ? 403
     : 409;
 }

@@ -698,7 +698,7 @@ export const AccuseGateId = z.enum([
   "switch",
   "token",
   "proven",
-  "stepup",
+  "role",
   "documents",
   "payload",
   "staff",

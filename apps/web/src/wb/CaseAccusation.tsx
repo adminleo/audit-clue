@@ -2,7 +2,7 @@
  * The accusation on the case page, so the case explains itself from the conclusion back to the records: the verdict,
  * the proof check with each check opening the document it rests on, the documents by file name and the entries.
  * Every chip opens the original in the evidence panel. Sending in the verdict is at the bottom of the case
- * (SendVerdict, with the phone step-up). A prepared draft without documents shows the request it waits for instead.
+ * (SendVerdict, with one confirmation in the app). A prepared draft without documents shows the request it waits for instead.
  * The proof check reads only documents already received: it spends no units.
  */
 import { useEffect, useMemo, useState } from "react";
@@ -245,10 +245,11 @@ export function CaseAccusation({ personId }: { personId: string }) {
 }
 
 /**
- * The end of the case page: send in the verdict for the person's latest accusation (ReleaseGate, phone step-up).
+ * The end of the case page: send in the verdict for the person's latest accusation (ReleaseGate, one confirmation).
  * Opened with #send-verdict (the accusation card's link, old accusation links), the page scrolls to it.
  */
 export function SendVerdict({ personId }: { personId: string }) {
+  const { refresh } = useWbCtx();
   const drafts = useWb("/api/drafts", Drafts);
   const progress = useWb("/api/wb/progress", WbProgress);
   const draft = useMemo(
@@ -265,7 +266,7 @@ export function SendVerdict({ personId }: { personId: string }) {
   const verdict = progress.data?.proof.find((p) => p.draft_id === draft.draft_id)?.verdict ?? null;
   return (
     <div className="space-y-3">
-      <ReleaseGate key={draft.draft_id} draft={draft} verdict={verdict} />
+      <ReleaseGate key={draft.draft_id} draft={draft} verdict={verdict} onSent={refresh} />
       <Withdraw draft={draft} />
     </div>
   );
@@ -358,7 +359,8 @@ function Withdraw({ draft }: { draft: AccusationDraft }) {
 
 /**
  * No accusation yet: draft one from the person's strongest lead (the server does what `accuse:prepare` does). Nothing
- * is sent; the draft appears above with its proof check, and this section becomes Freigeben with the phone code.
+ * is sent; the draft appears above with its proof check, and this section becomes the send with its confirmation.
+ * Drafts normally appear by themselves (review/auto-drafts.ts); this is for a person the list has not drafted yet.
  */
 function NoDraft({ personId }: { personId: string }) {
   const { refresh, showToast } = useWbCtx();
@@ -383,8 +385,8 @@ function NoDraft({ personId }: { personId: string }) {
       <h2 className="text-[17px] font-semibold">Send in the verdict</h2>
       <p className="mt-1.5 max-w-[68ch] text-[14px] text-ink-2">
         No accusation is drafted for this person yet. Drafting one gathers their strongest lead: the ledger entries, the
-        records it rests on and the reasoning. Nothing is sent: the draft then needs a proof check that says proven,
-        Freigeben and your phone code.
+        records it rests on and the reasoning. Nothing is sent: the draft then needs a proof check that says proven and
+        your confirmation.
       </p>
       <div className="mt-3">
         {canDraft ? (
