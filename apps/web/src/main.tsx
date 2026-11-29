@@ -23,7 +23,6 @@ import { DesktopSettings } from "./pages/DesktopSettings.tsx";
 import { AccusationScreen, OldAccusationLink } from "./wb/AccusationsScreen.tsx";
 import { CasesScreen } from "./wb/CasesScreen.tsx";
 import { IntakeScreen } from "./wb/IntakeScreen.tsx";
-import { RequestsScreen } from "./wb/RequestsScreen.tsx";
 import { RulesScreen } from "./wb/RulesScreen.tsx";
 import { WorkbenchShell } from "./wb/Shell.tsx";
 import "./style.css";
@@ -109,8 +108,8 @@ createRoot(document.getElementById("root")!).render(
           <Route path="accuse" element={<Navigate to="/app/cases" replace />} />
           <Route path="accuse/:draftId" element={<OldAccusationLink />} />
           <Route path="chat" element={<Navigate to="/app/cases" replace />} />
-          <Route path="requests" element={<RequestsScreen />} />
-          <Route path="requests/sent/:key" element={<RequestsScreen />} />
+          {/* Requests live on the case, on the step they settle: old links land on the cases. */}
+          <Route path="requests/*" element={<Navigate to="/app/cases" replace />} />
           <Route path="report" element={<Navigate to="/app/cases" replace />} />
           <Route path="report/accusations/:draftId" element={<OldAccusationLink />} />
           <Route path="accusations/:draftId" element={<AccusationScreen />} />

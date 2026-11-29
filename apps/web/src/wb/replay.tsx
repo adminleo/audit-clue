@@ -10,16 +10,16 @@
  */
 import { type ReactNode, useEffect, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
-import { Link } from "react-router";
 import { z } from "zod";
 import { WbCaseFile, WbRequests, WbSent, type WbSourceRef, type WbSuggestion, WbTest } from "@audit-clue/contracts";
 import { api } from "../api.ts";
 import { useLlmEnabled } from "../components/llm.ts";
 import { EASE_OUT } from "../motion.tsx";
 import { RelatedReviews } from "../pages/ExpenseReviews.tsx";
-import { useDecide, useWb, useWbCtx } from "./data.tsx";
-import { n, usd } from "./format.ts";
-import { Btn, ErrorLine, Num, SourceChip, STATE_LABEL, STRENGTH_LABEL, Working } from "./ui.tsx";
+import { useWb, useWbCtx } from "./data.tsx";
+import { usd } from "./format.ts";
+import { RequestCard } from "./request.tsx";
+import { Btn, ErrorLine, SourceChip, STATE_LABEL, STRENGTH_LABEL, Working } from "./ui.tsx";
 
 const Tests = z.array(WbTest);
 const STEP_MS = 900;
@@ -86,7 +86,9 @@ export type Step = {
   /** What was found, in words (shown unless the step has items, and what Gemini rewords for wordable kinds). */
   text: string;
   /** A list shown instead of the text: the warning signs (with their chips) or the checks run (bulleted). */
-  items?: { id: string; text: string; source?: WbSourceRef }[];
+  items?: { id: string; text: string; source?: WbSourceRef; requests?: WbSuggestion[] }[];
+  /** Open document requests that would settle this step, each with its Request button. */
+  requests?: WbSuggestion[];
   bullets?: boolean;
   /** Shown under the text, as is (interactive Yes/No document request controls or related reviews). */
   extra?: ReactNode;
@@ -132,8 +134,6 @@ const READINESS_LABEL: Record<RefineCaseReview["readiness"], string> = {
   hold_innocent_risk: "Hold — innocent explanation risk",
 };
 
-const unitsLabel = (u: number) => `${n(u)} ${u === 1 ? "unit" : "units"}`;
-
 export type CaseRequestState = {
   openSuggestion: WbSuggestion | null;
   moreOpenCount: number;
@@ -175,6 +175,13 @@ export function buildAuditTrailSteps(opts: {
   const flags = tests.filter(
     (t) => t.unexplained > 0 && t.status !== "dismissed" && t.people.some((x) => x.person_id === f.card.person_id),
   );
+  // Each open request sits on the warning sign it asks about; one about no sign shown here sits on the act.
+  const asked = (requests?.suggestions ?? []).filter(
+    (s) => s.status === "suggested" && s.settles.some((c) => c.case_id === f.card.case_id),
+  );
+  const onSign = (testId: string) => asked.filter((s) => s.test_id === testId);
+  const shownSigns = new Set(flags.map((t) => t.test_id));
+  const onAct = asked.filter((s) => !s.test_id || !shownSigns.has(s.test_id));
   steps.push({
     kind: "signs",
     text: flags.length ? flags.map((t) => t.title).join("; ") : f.card.reason,
@@ -186,7 +193,7 @@ export function buildAuditTrailSteps(opts: {
         : flags.length === 1
           ? "One warning sign alone points neither way."
           : "No ledger warning sign, as in a legitimate case; what put them here is in the documents.",
-    items: flags.map((t) => ({ id: t.test_id, text: t.title, source: t.source })),
+    items: flags.map((t) => ({ id: t.test_id, text: t.title, source: t.source, requests: onSign(t.test_id) })),
   });
   steps.push({
     kind: "could",
@@ -203,6 +210,7 @@ export function buildAuditTrailSteps(opts: {
     text: f.did.finding ?? "Nothing found.",
     title: "Did they do it?",
     source: f.did.source,
+    requests: onAct,
     lane: f.did.finding ? "off" : "legit",
     contrast: f.did.finding
       ? "A legitimate case has no entries like these."
@@ -265,16 +273,6 @@ export function buildAuditTrailSteps(opts: {
       })),
       contrast:
         "Every returned record was parsed into text, compared against ledger & master data, and reflected above.",
-      extra: reqState.openSuggestion ? documentRequestExtra : undefined,
-    });
-  } else if (reqState.openSuggestion) {
-    const s = reqState.openSuggestion;
-    steps.push({
-      kind: "document_request",
-      title: "Document request suggested",
-      text: `${s.label}: ${s.purpose}`,
-      lane: "open",
-      contrast: `Requesting ${s.tx_ids.join(", ")} would cost ${unitsLabel(s.units)}. Requests are decided on the Requests page, never from the trail.`,
       extra: documentRequestExtra,
     });
   } else if (reqState.declinedSuggestion) {
@@ -283,7 +281,7 @@ export function buildAuditTrailSteps(opts: {
       title: "Additional document request declined",
       text: `Skipped "${reqState.declinedSuggestion.label}" — continuing with current evidence (0 units spent).`,
       lane: "same",
-      contrast: "No additional records requested. You can still revisit skipped requests from the Requests screen.",
+      contrast: "No additional records requested.",
       extra: documentRequestExtra,
     });
   } else if (documentRequestExtra) {
@@ -319,7 +317,6 @@ export function buildAuditTrailSteps(opts: {
 
 export function AuditReplay({ caseId }: { caseId: string }) {
   const { refresh, showToast } = useWbCtx();
-  const decide = useDecide();
   const state = useWb(`/api/wb/cases/${caseId}`, WbCaseFile);
   const tests = useWb("/api/wb/tests", Tests);
   const requests = useWb("/api/wb/requests", WbRequests);
@@ -327,18 +324,15 @@ export function AuditReplay({ caseId }: { caseId: string }) {
   const llm = useLlmEnabled();
 
   const f = state.data?.card.case_id === caseId ? state.data : undefined;
-  const reqState = caseRequestState(caseId, requests.data);
 
   const [shown, setShown] = useState(() => (replayedCases().includes(caseId) ? Infinity : 1));
   const [sendError, setSendError] = useState<string | undefined>();
-  const [trailNotice, setTrailNotice] = useState<string | null>(null);
   const [refining, setRefining] = useState(false);
   const [liveRefine, setLiveRefine] = useState<z.infer<typeof RefineReportLite> | null>(null);
 
   const refineReport = liveRefine ?? refineState.data?.latest ?? null;
   const caseReview = f ? (refineReport?.case_reviews.find((c) => c.person_id === f.card.person_id) ?? null) : null;
   const plan = requests.data;
-  const openSug = reqState.openSuggestion;
   async function runGeminiRefineForCase() {
     if (!f || refining) return;
     setRefining(true);
@@ -364,51 +358,9 @@ export function AuditReplay({ caseId }: { caseId: string }) {
   }
 
   const documentRequestExtra =
-    f && (openSug || caseReview || llm || trailNotice) ? (
+    f && (caseReview || llm) ? (
       <div className="mt-2.5 space-y-2.5 rounded-lg border border-line bg-bg/60 p-3 text-[13px]">
-        {trailNotice && (
-          <p className="rounded-md bg-checked/10 px-2.5 py-1.5 text-[12px] font-medium text-checked" role="status">
-            {trailNotice}
-          </p>
-        )}
-        {openSug && plan && (
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-muted">
-              <span>{openSug.tx_ids.length === 1 ? "Entry" : "Entries"}</span>
-              {openSug.tx_ids.slice(0, 3).map((id) => (
-                <Num key={id} source={`tx:${id}`}>
-                  {id}
-                </Num>
-              ))}
-              <span>· Cost: {unitsLabel(plan.dry_run ? 0 : openSug.units)}</span>
-              <span>· Remaining: {unitsLabel(Math.max(0, plan.budget - plan.used))}</span>
-              {reqState.moreOpenCount > 0 && <span>· +{reqState.moreOpenCount} more open</span>}
-            </div>
-            {openSug.outcomes.length > 0 && (
-              <ul className="list-disc space-y-0.5 pl-4 text-[12px] text-ink-2">
-                {openSug.outcomes.map((o, idx) => (
-                  <li key={idx}>
-                    <span className="font-medium text-ink">If {o.if.toLowerCase()}:</span> {o.then}
-                  </li>
-                ))}
-              </ul>
-            )}
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <Link
-                to={`/app/requests?review=${encodeURIComponent(openSug.suggestion_id)}`}
-                className="text-[13px] font-medium text-ink underline underline-offset-2"
-              >
-                Review on the Requests page →
-              </Link>
-              {llm && (
-                <Btn size="sm" disabled={refining} onClick={() => void runGeminiRefineForCase()}>
-                  {refining ? "Refining with Gemini…" : "Refine with Gemini"}
-                </Btn>
-              )}
-            </div>
-          </div>
-        )}
-        {!openSug && llm && (
+        {llm && (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[12px] text-muted">
               Ask Gemini to re-check proof, innocent explanations, and remaining gaps against the live data.
@@ -584,11 +536,14 @@ export function AuditReplay({ caseId }: { caseId: string }) {
                       {s.items.map((it) => {
                         const said = w?.items.find((x) => x.id === it.id)?.text;
                         return (
-                          <li key={it.id} className={it.source ? "flex items-baseline justify-between gap-4" : ""}>
-                            <span className="min-w-0">
-                              <Words worded={!!said}>{said || it.text}</Words>
-                            </span>
-                            {it.source && <SourceChip source={it.source} />}
+                          <li key={it.id}>
+                            <div className={it.source ? "flex items-baseline justify-between gap-4" : ""}>
+                              <span className="min-w-0">
+                                <Words worded={!!said}>{said || it.text}</Words>
+                              </span>
+                              {it.source && <SourceChip source={it.source} />}
+                            </div>
+                            {plan && it.requests?.map((r) => <RequestCard key={r.suggestion_id} s={r} plan={plan} />)}
                           </li>
                         );
                       })}
@@ -596,6 +551,7 @@ export function AuditReplay({ caseId }: { caseId: string }) {
                   ) : (
                     <Words worded={!!w?.what}>{w?.what || s.text}</Words>
                   )}
+                  {plan && s.requests?.map((r) => <RequestCard key={r.suggestion_id} s={r} plan={plan} />)}
                   {s.extra}
                 </div>
                 {s.source && <SourceChip source={s.source} />}

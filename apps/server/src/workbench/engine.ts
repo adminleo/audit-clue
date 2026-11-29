@@ -51,6 +51,9 @@ import type { OpinionRunner } from "../llm/second_opinion.ts";
 import { LlmError } from "../llm/model.ts";
 import { caseFacts, type Fact, factsHash, type NarrativeRunner, plainNarrative } from "../llm/narrative.ts";
 
+/** How often the team's shared request log is read (pbc/shared.ts). */
+const TEAM_SYNC_MS = 30_000;
+
 /** Gemini briefs per dataset and day; the rest show their facts as they are. */
 const NARRATIVE_DAILY_CAP = Number(Bun.env.NARRATIVE_DAILY_CAP ?? 60);
 type NarrativeStore = { cases: Record<string, WbNarrative>; calls: { day: string; count: number } };
@@ -161,6 +164,30 @@ export class Workbench {
       people: new Set(leads.flatMap((l) => (l.person_id ? [l.person_id] : []))).size,
       red_flags: a.runs.filter((r) => r.hits.some((h) => !h.explained)).length,
     };
+  }
+
+  private teamSyncAt = 0;
+  private teamSync: Promise<void> | null = null;
+
+  /**
+   * Reads the team's requests from ClickHouse Cloud (pbc/shared.ts), at most every 30 s and never twice at once.
+   * When teammates' answers came in, their documents are read like this app's own and the cases are weighed again.
+   */
+  syncTeam(): Promise<void> {
+    if (this.teamSync || Date.now() - this.teamSyncAt < TEAM_SYNC_MS) return this.teamSync ?? Promise.resolve();
+    this.teamSyncAt = Date.now();
+    this.teamSync = (async () => {
+      const added = await this.pbc.syncShared();
+      if (!added.responses && !added.entries) return;
+      if (added.responses)
+        await readReceived(this.cfg, this.db, this.pbc, { download: true }).catch((err) =>
+          console.warn(`[wb] reading the team's documents failed: ${err instanceof Error ? err.message : err}`),
+        );
+      this.analysisP = null;
+    })()
+      .catch((err: Error) => console.warn(`[wb] team requests not read: ${err.message}`))
+      .finally(() => (this.teamSync = null));
+    return this.teamSync;
   }
 
   analysis(): Promise<Analysis> {
@@ -783,6 +810,7 @@ export class Workbench {
           status: done ? ("sent" as const) : skip ? ("skipped" as const) : ("suggested" as const),
           decided: decided(skip),
           source: { source_id: `tx:${s.tx_ids[0]}`, label: "ledger" },
+          test_id: s.test_id || null,
         };
       });
     return {
