@@ -850,7 +850,9 @@ export function generateSyntheticCompany(profile: CompanyProfile): GeneratedWorl
     content,
   });
   const attachDocs = (txId: string, docs: HiddenDocument[]) => {
-    vault.set(txId, [...(vault.get(txId) ?? []), ...docs]);
+    const list = vault.get(txId);
+    if (list) list.push(...docs);
+    else vault.set(txId, [...docs]);
   };
 
   const postBalanced = (

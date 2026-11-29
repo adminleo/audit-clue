@@ -109,6 +109,17 @@ export type DetectorV1Options = {
 const PERSON_ID_RE = /\((p-\d+)\)/;
 const round3 = (v: number) => Math.round(v * 1000) / 1000;
 const clamp = (v: number) => Math.max(0, Math.min(1, v));
+const pushMap = <K, V>(map: Map<K, V[]>, key: K, val: V): void => {
+  const arr = map.get(key);
+  if (arr) arr.push(val);
+  else map.set(key, [val]);
+};
+const pushMapAll = <K, V>(map: Map<K, V[]>, key: K, vals: readonly V[]): void => {
+  if (!vals.length) return;
+  const arr = map.get(key);
+  if (arr) arr.push(...vals);
+  else map.set(key, [...vals]);
+};
 
 const isEnabled = (id: DetectorV1Id, switches?: DetectorV1Switches) => switches?.[id] !== false;
 
@@ -123,9 +134,21 @@ function mad(vals: number[], med: number): number {
   return median(vals.map((v) => Math.abs(v - med)));
 }
 
+const isoDayMsCache = new Map<string, number>();
+
+function isoDayMs(dateStr: string): number {
+  const hit = isoDayMsCache.get(dateStr);
+  if (hit !== undefined) return hit;
+  if (isoDayMsCache.size > 4096) isoDayMsCache.clear();
+  const ms = Date.parse(`${dateStr}T00:00:00Z`);
+  isoDayMsCache.set(dateStr, ms);
+  return ms;
+}
+
 function daysBetween(a: string, b: string): number {
-  const ta = Date.parse(`${a}T00:00:00Z`);
-  const tb = Date.parse(`${b}T00:00:00Z`);
+  if (!a || !b) return NaN;
+  const ta = isoDayMs(a);
+  const tb = isoDayMs(b);
   if (!Number.isFinite(ta) || !Number.isFinite(tb)) return NaN;
   return Math.round((tb - ta) / 86_400_000);
 }
@@ -480,7 +503,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
   const delegs = new Map<string, Array<[string, string]>>();
   for (const d of free.delegations) {
     const to = d.to.match(PERSON_ID_RE)?.[1];
-    if (to) delegs.set(to, [...(delegs.get(to) ?? []), [d.validFrom, d.validTo]]);
+    if (to) pushMap(delegs, to, [d.validFrom, d.validTo]);
   }
   const isDelegated = (pid: string, day: string) =>
     (delegs.get(pid) ?? []).some(([from, to]) => from <= day && day <= to);
@@ -555,7 +578,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         const emp = extractEmpNo(e.memo);
         if (!emp) continue;
         const wage = e.lines.filter((l) => isWagesAcct(l.account) && l.debit > 0).reduce((s, l) => s + l.debit, 0);
-        if (wage > 0) payByEmp.set(emp, [...(payByEmp.get(emp) ?? []), { date: e.date, amt: wage, txId: e.txId }]);
+        if (wage > 0) pushMap(payByEmp, emp, { date: e.date, amt: wage, txId: e.txId });
       }
       const hourlyPop: string[] = [];
       const hits: Array<{ pid: string; emp: string; txs: string[]; firstDate: string; pay: number }> = [];
@@ -714,8 +737,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
     } else {
       const bySupAmt = new Map<string, ApRec[]>();
       for (const r of apRecs) {
-        const k = `${r.sup}|${r.amt.toFixed(2)}`;
-        bySupAmt.set(k, [...(bySupAmt.get(k) ?? []), r]);
+        pushMap(bySupAmt, `${r.sup}|${r.amt.toFixed(2)}`, r);
       }
       const pairsBySup = new Map<string, Array<{ first: ApRec; second: ApRec; gap: number }>>();
       for (const group of bySupAmt.values()) {
@@ -732,7 +754,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
             isAlteredInvoiceRef(a.inv, b.inv) &&
             (b.payDate !== null || a.payDate !== null)
           ) {
-            pairsBySup.set(a.sup, [...(pairsBySup.get(a.sup) ?? []), { first: a, second: b, gap }]);
+            pushMap(pairsBySup, a.sup, { first: a, second: b, gap });
           }
         }
       }
@@ -839,7 +861,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         const srcLower = e.source.toLowerCase();
         prepPayeeEntries.push({ e, payee, srcLower });
         if (srcLower === "property") {
-          propByPayee.set(payee, [...(propByPayee.get(payee) ?? []), e]);
+          pushMap(propByPayee, payee, e);
         }
       }
       const exemptPropertyPayees = new Set<string>();
@@ -873,8 +895,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
 
       for (const { e, payee, srcLower } of prepPayeeEntries) {
         if (srcLower === "property" && exemptPropertyPayees.has(payee)) continue;
-        const k = `${e.preparerId}|${srcLower}|${payee}`;
-        byPrepPayee.set(k, [...(byPrepPayee.get(k) ?? []), e]);
+        pushMap(byPrepPayee, `${e.preparerId}|${srcLower}|${payee}`, e);
       }
       const findings: DetectorFinding[] = [];
       const flaggedPids = new Set<string>();
@@ -924,16 +945,18 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       pushUnavailable("goods_3way_bypass_fast_pay", "missing goods-category supplier AP entries");
     } else {
       const lagsBySup = new Map<string, number[]>();
-      for (const r of goodsAp) if (r.lag !== null) lagsBySup.set(r.sup, [...(lagsBySup.get(r.sup) ?? []), r.lag]);
+      for (const r of goodsAp) if (r.lag !== null) pushMap(lagsBySup, r.sup, r.lag);
       const allLags = goodsAp.map((r) => r.lag).filter((x): x is number => x !== null);
       const globalMedLag = median(allLags) || 30;
+      const supMedBySup = new Map<string, number>();
+      for (const [sup, ls] of lagsBySup) supMedBySup.set(sup, median(ls) || globalMedLag);
 
       const bySup = new Map<string, ApRec[]>();
       for (const r of goodsAp) {
         if (r.amt >= goodsLimit || !r.appr || r.lag === null) continue;
-        const supMed = median(lagsBySup.get(r.sup) ?? []) || globalMedLag;
+        const supMed = supMedBySup.get(r.sup) ?? globalMedLag;
         if (r.lag <= 5 || r.lag < supMed * 0.4) {
-          bySup.set(r.sup, [...(bySup.get(r.sup) ?? []), r]);
+          pushMap(bySup, r.sup, r);
         }
       }
       const goodsSups = [...new Set(goodsAp.map((r) => r.sup))];
@@ -943,13 +966,15 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         if (disclosedSups.has(sup) || rows.length < 2) continue;
         const sample = rows[0]!;
         const actor = sample.prep ?? sample.appr ?? free.staff[0]?.personId ?? "p-00001";
+        let minLag = Infinity;
+        for (const r of rows) if (r.lag! < minLag) minLag = r.lag!;
         findings.push({
           detectorId: "goods_3way_bypass_fast_pay",
           patternId: "P1",
           personId: actor,
           txId: sample.txId,
           additionalTxIds: rows.slice(1, 3).map((r) => r.txId),
-          reason: `${rows.length} goods AP invoices for ${sup} below USD ${goodsLimit} carry manual approver (bypassed 3-way match) with fast payment (min lag ${Math.min(...rows.map((r) => r.lag!))} d)`,
+          reason: `${rows.length} goods AP invoices for ${sup} below USD ${goodsLimit} carry manual approver (bypassed 3-way match) with fast payment (min lag ${minLag} d)`,
           settlingDocument: "purchase_order + goods_receipt + payee_setup + personnel_file",
           zipPaths: ["disclosures/all.csv", "policy/POL-PROC.html"],
           weight: clamp(0.65 + 0.08 * rows.length),
@@ -1115,8 +1140,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       const minMaterialCnSale = Math.max(12_000, medSaleAmt * 0.75);
       const cnByGroup = new Map<string, CnCutoffPair[]>();
       for (const p of cnPairs) {
-        const k = `${p.actor}|${p.cust}`;
-        cnByGroup.set(k, [...(cnByGroup.get(k) ?? []), p]);
+        pushMap(cnByGroup, `${p.actor}|${p.cust}`, p);
       }
       const qualifiedCnByActor = new Map<string, CnCutoffPair[]>();
       for (const pairs of cnByGroup.values()) {
@@ -1126,7 +1150,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         const isRepeatSameCust = ordered.length >= 2 && total >= 10_000;
         const isMaterialSingle = top.amt >= minMaterialCnSale;
         if (!isRepeatSameCust && !isMaterialSingle) continue;
-        qualifiedCnByActor.set(top.actor, [...(qualifiedCnByActor.get(top.actor) ?? []), ...ordered]);
+        pushMapAll(qualifiedCnByActor, top.actor, ordered);
       }
 
       const flagged = new Set([...earlyByActor.keys(), ...qualifiedCnByActor.keys()]);
@@ -1181,14 +1205,29 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       pushUnavailable("price_drift", "missing item_master standard cost table");
     } else {
       const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const itemMatchers = [...free.itemMaster]
+      const sortedItems = [...free.itemMaster]
         .filter((i) => i.item && i.standardCost > 0)
-        .sort((a, b) => b.item.length - a.item.length)
-        .map((i) => ({
-          item: i.item,
-          std: i.standardCost,
-          re: new RegExp(`(?<![A-Za-z0-9])${esc(i.item)}(?![A-Za-z0-9])`, "i"),
-        }));
+        .sort((a, b) => b.item.length - a.item.length);
+      const itemInfoByLower = new Map<string, { item: string; std: number }>();
+      for (const i of sortedItems) {
+        const k = i.item.toLowerCase();
+        if (!itemInfoByLower.has(k)) itemInfoByLower.set(k, { item: i.item, std: i.standardCost });
+      }
+      // Chunked combined alternation regex (longest item first) avoids O(N * |itemMaster|) regex loops.
+      const itemChunkRegexes: RegExp[] = [];
+      for (let i = 0; i < sortedItems.length; i += 200) {
+        const chunk = sortedItems.slice(i, i + 200);
+        itemChunkRegexes.push(
+          new RegExp(`(?<![A-Za-z0-9])(${chunk.map((x) => esc(x.item)).join("|")})(?![A-Za-z0-9])`, "i"),
+        );
+      }
+      const matchItem = (text: string): { item: string; std: number } | null => {
+        for (const re of itemChunkRegexes) {
+          const m = text.match(re);
+          if (m) return itemInfoByLower.get(m[1]!.toLowerCase()) ?? null;
+        }
+        return null;
+      };
       const extractUnitPrice = (memo: string, amt: number): number | null => {
         const direct =
           memo.match(/(?:@|unit\s*(?:price|cost)\s*[:=]?\s*)(?:USD|\$|EUR|€|GBP|£|CHF)?\s*([\d,]+(?:\.\d+)?)/i) ??
@@ -1210,6 +1249,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       type PriceObs = {
         txId: string;
         date: string;
+        dayNum: number;
         sup: string;
         item: string;
         std: number;
@@ -1222,14 +1262,16 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         if (e.source !== "Accounts Payable" || reversedEntries.has(e.txId)) continue;
         if (/\b(reversal|void|credit note|correction)\b/i.test(e.rawMemo)) continue;
         const text = `${e.rawMemo} ${e.memo}`;
-        const hitItem = itemMatchers.find((m) => m.re.test(text));
+        const hitItem = matchItem(text);
         if (!hitItem) continue;
         const unitPrice = extractUnitPrice(e.rawMemo, e.totalDebit || e.totalCredit);
         if (!unitPrice) continue;
         const sup = extractSupName(e.memo) ?? extractSupName(e.rawMemo) ?? "unknown";
+        const ms = isoDayMs(e.date);
         obs.push({
           txId: e.txId,
           date: e.date,
+          dayNum: Number.isFinite(ms) ? Math.round(ms / 86_400_000) : 0,
           sup,
           item: hitItem.item,
           std: hitItem.std,
@@ -1245,29 +1287,146 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         const byItem = new Map<string, PriceObs[]>();
         const bySupItem = new Map<string, PriceObs[]>();
         for (const o of obs) {
-          byItem.set(o.item, [...(byItem.get(o.item) ?? []), o]);
-          const sk = `${o.sup}|${o.item}`;
-          bySupItem.set(sk, [...(bySupItem.get(sk) ?? []), o]);
+          pushMap(byItem, o.item, o);
+          pushMap(bySupItem, `${o.sup}|${o.item}`, o);
         }
+        for (const list of byItem.values()) list.sort((a, b) => a.dayNum - b.dayNum);
+        for (const list of bySupItem.values()) list.sort((a, b) => a.dayNum - b.dayNum);
+
+        // Exact O(log M * log k) leave-one-supplier-out window median using binary search + Float64Array sorting.
+        const lbDay = (arr: PriceObs[], d: number): number => {
+          let lo = 0;
+          let hi = arr.length;
+          while (lo < hi) {
+            const mid = (lo + hi) >>> 1;
+            if (arr[mid]!.dayNum < d) lo = mid + 1;
+            else hi = mid;
+          }
+          return lo;
+        };
+        const ubDay = (arr: PriceObs[], d: number): number => {
+          let lo = 0;
+          let hi = arr.length;
+          while (lo < hi) {
+            const mid = (lo + hi) >>> 1;
+            if (arr[mid]!.dayNum <= d) lo = mid + 1;
+            else hi = mid;
+          }
+          return lo;
+        };
+        const lbF64 = (arr: Float64Array, x: number): number => {
+          let lo = 0;
+          let hi = arr.length;
+          while (lo < hi) {
+            const mid = (lo + hi) >>> 1;
+            if (arr[mid]! < x) lo = mid + 1;
+            else hi = mid;
+          }
+          return lo;
+        };
+        const ubF64 = (arr: Float64Array, x: number): number => {
+          let lo = 0;
+          let hi = arr.length;
+          while (lo < hi) {
+            const mid = (lo + hi) >>> 1;
+            if (arr[mid]! <= x) lo = mid + 1;
+            else hi = mid;
+          }
+          return lo;
+        };
+        const kthExcluding = (allSorted: Float64Array, supSorted: Float64Array, targetRank: number): number => {
+          let lo = targetRank;
+          let hi = Math.min(allSorted.length - 1, targetRank + supSorted.length);
+          while (lo <= hi) {
+            const m = (lo + hi) >>> 1;
+            const v = allSorted[m]!;
+            const lessPeer = lbF64(allSorted, v) - lbF64(supSorted, v);
+            const lePeer = ubF64(allSorted, v) - ubF64(supSorted, v);
+            if (lessPeer <= targetRank && targetRank < lePeer) return v;
+            if (lePeer <= targetRank) lo = m + 1;
+            else hi = m - 1;
+          }
+          return allSorted[Math.min(lo, allSorted.length - 1)]!;
+        };
+        const leaveOneOutMedian = (allSorted: Float64Array, supSorted: Float64Array): number => {
+          const peerN = allSorted.length - supSorted.length;
+          if (peerN <= 0) return 0;
+          if (!supSorted.length) {
+            const mid = peerN >> 1;
+            return peerN % 2 === 1 ? allSorted[mid]! : (allSorted[mid - 1]! + allSorted[mid]!) / 2;
+          }
+          if (peerN % 2 === 1) return kthExcluding(allSorted, supSorted, peerN >> 1);
+          const mid = peerN >> 1;
+          return (kthExcluding(allSorted, supSorted, mid - 1) + kthExcluding(allSorted, supSorted, mid)) / 2;
+        };
+        const sortedWindowPrices = (arr: PriceObs[], loDay: number, hiDay: number): Float64Array => {
+          const l = lbDay(arr, loDay);
+          const r = ubDay(arr, hiDay);
+          const out = new Float64Array(r - l);
+          for (let i = l; i < r; i++) out[i - l] = arr[i]!.unitPrice;
+          out.sort();
+          return out;
+        };
+
+        const itemWinCache = new Map<string, Float64Array>();
+        const getItemWin = (item: string, halfWin: number, dayNum: number): Float64Array => {
+          const k = halfWin < 0 ? `${item}|all` : `${item}|${halfWin}|${dayNum}`;
+          let cached = itemWinCache.get(k);
+          if (!cached) {
+            const arr = byItem.get(item) ?? [];
+            if (halfWin < 0) {
+              cached = new Float64Array(arr.length);
+              for (let i = 0; i < arr.length; i++) cached[i] = arr[i]!.unitPrice;
+              cached.sort();
+            } else {
+              cached = sortedWindowPrices(arr, dayNum - halfWin, dayNum + halfWin);
+            }
+            itemWinCache.set(k, cached);
+          }
+          return cached;
+        };
+        const peerMedCache = new Map<string, number>();
 
         type DriftHit = PriceObs & { peerBaseline: number; stdRatio: number; peerRatio: number; hasPeers: boolean };
         const hitsByGroup = new Map<string, DriftHit[]>();
         for (const o of obs) {
-          const peers = (byItem.get(o.item) ?? []).filter((p) => p.sup !== o.sup);
-          const hasPeers = peers.length > 0;
+          const stdRatio = o.unitPrice / o.std;
+          // Fast O(1) short-circuit before querying peer windows on normal-priced rows.
+          if (stdRatio <= 1.2) continue;
+          const itemArr = byItem.get(o.item) ?? [];
+          const supArr = bySupItem.get(`${o.sup}|${o.item}`) ?? [];
+          const hasPeers = itemArr.length > supArr.length;
           let peerBaseline = o.std;
           if (hasPeers) {
-            const w45 = peers.filter((p) => Math.abs(daysBetween(p.date, o.date)) <= 45);
-            const w75 = w45.length >= 2 ? w45 : peers.filter((p) => Math.abs(daysBetween(p.date, o.date)) <= 75);
-            const pool = w75.length >= 2 ? w75 : peers;
-            peerBaseline = median(pool.map((p) => p.unitPrice));
+            const pmKey = `${o.item}|${o.sup}|${o.dayNum}`;
+            const cachedMed = peerMedCache.get(pmKey);
+            if (cachedMed !== undefined) {
+              peerBaseline = cachedMed;
+            } else {
+              const all45 = getItemWin(o.item, 45, o.dayNum);
+              const sup45 = sortedWindowPrices(supArr, o.dayNum - 45, o.dayNum + 45);
+              if (all45.length - sup45.length >= 2) {
+                peerBaseline = leaveOneOutMedian(all45, sup45);
+              } else {
+                const all75 = getItemWin(o.item, 75, o.dayNum);
+                const sup75 = sortedWindowPrices(supArr, o.dayNum - 75, o.dayNum + 75);
+                if (all75.length - sup75.length >= 2) {
+                  peerBaseline = leaveOneOutMedian(all75, sup75);
+                } else {
+                  const allFull = getItemWin(o.item, -1, 0);
+                  const supFull = new Float64Array(supArr.length);
+                  for (let i = 0; i < supArr.length; i++) supFull[i] = supArr[i]!.unitPrice;
+                  supFull.sort();
+                  peerBaseline = leaveOneOutMedian(allFull, supFull);
+                }
+              }
+              peerMedCache.set(pmKey, peerBaseline);
+            }
           }
-          const stdRatio = o.unitPrice / o.std;
           const peerRatio = o.unitPrice / Math.max(peerBaseline, 0.01);
           const exceeds = hasPeers ? stdRatio > 1.2 && peerRatio > 1.2 : stdRatio > 1.25;
           if (!exceeds) continue;
-          const gk = `${o.sup}|${o.appr ?? ""}`;
-          hitsByGroup.set(gk, [...(hitsByGroup.get(gk) ?? []), { ...o, peerBaseline, stdRatio, peerRatio, hasPeers }]);
+          pushMap(hitsByGroup, `${o.sup}|${o.appr ?? ""}`, { ...o, peerBaseline, stdRatio, peerRatio, hasPeers });
         }
 
         const supPop = new Set(obs.map((o) => o.sup));
@@ -1333,7 +1492,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       pushUnavailable("split_po", "missing Accounts Payable entries or numeric authority limits");
     } else {
       const bySup = new Map<string, ApRec[]>();
-      for (const r of apRecs) bySup.set(r.sup, [...(bySup.get(r.sup) ?? []), r]);
+      for (const r of apRecs) pushMap(bySup, r.sup, r);
       const findings: DetectorFinding[] = [];
       const flaggedSups = new Set<string>();
       for (const [sup, rows] of bySup) {
@@ -1486,7 +1645,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
           ) {
             continue;
           }
-          byActor.set(actor, [...(byActor.get(actor) ?? []), { e, selfWindowDressing, genOpexReclass }]);
+          pushMap(byActor, actor, { e, selfWindowDressing, genOpexReclass });
         }
       }
       const findings: DetectorFinding[] = [];
@@ -1561,8 +1720,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         const byPair = new Map<string, EntryAgg[]>();
         for (const e of entries) {
           if (!e.preparerId && !e.approverId) continue;
-          const pk = `${e.preparerId ?? ""}|${e.approverId ?? ""}`;
-          byPair.set(pk, [...(byPair.get(pk) ?? []), e]);
+          pushMap(byPair, `${e.preparerId ?? ""}|${e.approverId ?? ""}`, e);
         }
 
         let repeatedClusters = 0;
@@ -1570,8 +1728,12 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         const emitCluster = (groupEntries: EntryAgg[], actors: string[], groupCount: number) => {
           const groupTxSet = new Set(groupEntries.map((e) => e.txId));
           const otherAmts = entries.filter((e) => !groupTxSet.has(e.txId)).map(amtOf);
-          const useSingleOther =
-            otherAmts.length === 1 && groupEntries.length >= 3 && Math.max(...groupEntries.map(amtOf)) >= 5_000;
+          let maxGroupAmt = 0;
+          for (const g of groupEntries) {
+            const a = amtOf(g);
+            if (a > maxGroupAmt) maxGroupAmt = a;
+          }
+          const useSingleOther = otherAmts.length === 1 && groupEntries.length >= 3 && maxGroupAmt >= 5_000;
           const baseMed = otherAmts.length >= 2 ? median(otherAmts) : useSingleOther ? otherAmts[0]! : lowerMed;
           const baseScale =
             otherAmts.length >= 2
@@ -1621,7 +1783,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
           const byPrep = new Map<string, EntryAgg[]>();
           for (const e of entries) {
             if (!e.preparerId) continue;
-            byPrep.set(e.preparerId, [...(byPrep.get(e.preparerId) ?? []), e]);
+            pushMap(byPrep, e.preparerId, e);
           }
           for (const [prep, prepEntries] of byPrep) {
             if (prepEntries.length < 2) continue;
@@ -1738,7 +1900,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
             ? (rec.e.approverId ?? rec.e.preparerId)
             : (rec.e.preparerId ?? rec.e.approverId);
         if (!actor) continue;
-        byActor.set(actor, [...(byActor.get(actor) ?? []), rec]);
+        pushMap(byActor, actor, rec);
       }
       const findings: DetectorFinding[] = [...byActor].map(([actor, recs]) => {
         const sorted = [...recs].sort((a, b) => b.e.totalDebit - a.e.totalDebit || a.e.date.localeCompare(b.e.date));
@@ -1796,7 +1958,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       const near = (amt: number) => amt >= 0.9 * limit && amt < limit && Math.round(amt * 100) % 100 !== 0;
       const base = claims.filter((c) => near(c.amt)).length / claims.length;
       const byEmp = new Map<string, typeof claims>();
-      for (const c of claims) byEmp.set(c.emp, [...(byEmp.get(c.emp) ?? []), c]);
+      for (const c of claims) pushMap(byEmp, c.emp, c);
       // Bonferroni multiple-testing adjustment across all claimants (family-wise alpha = 0.01, floor z = 3.0).
       const zMin = Math.max(3, Math.sqrt(2 * Math.log(Math.max(byEmp.size, 1) / 0.01)));
       const findings: DetectorFinding[] = [];
@@ -1842,7 +2004,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         .sort()[0]!
         .slice(0, 7);
       const byEmp = new Map<string, EntryAgg[]>();
-      for (const p of pay) byEmp.set(p.emp, [...(byEmp.get(p.emp) ?? []), p.e]);
+      for (const p of pay) pushMap(byEmp, p.emp, p.e);
       const avg = new Map([...byEmp].map(([emp, es]) => [emp, es.reduce((s, e) => s + e.totalDebit, 0) / es.length]));
       const titleOf = (emp: string) => titles.get(empToPerson.get(emp)!) ?? "";
       const titleMedian = new Map<string, number>();
@@ -1928,7 +2090,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         const hasOpexCr = e.lines.some((l) => l.credit > 0 && !isNonOpexReclassCredit(l.account));
         const hasNonOpexCr = e.lines.some((l) => l.credit > 0 && isNonOpexReclassCredit(l.account));
         if (!hasTargetDr || !hasOpexCr || hasNonOpexCr) continue;
-        clusterByPrep.set(e.preparerId, [...(clusterByPrep.get(e.preparerId) ?? []), e]);
+        pushMap(clusterByPrep, e.preparerId, e);
       }
 
       const byPrep = new Map<string, { entries: Map<string, EntryAgg>; selfApproved: boolean }>();
@@ -2325,7 +2487,8 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
           best.r.prep ??
           free.staff[0]?.personId ??
           "p-00001";
-        const maxGap = Math.max(...matches.map((m) => m.gap));
+        let maxGap = 0;
+        for (const m of matches) if (m.gap > maxGap) maxGap = m.gap;
         return {
           detectorId: "roundtrip_sales_funding",
           patternId: "P12",
@@ -2435,7 +2598,8 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
           best.second.e.txId,
           ...(pairs[1] ? [pairs[1]!.first.e.txId, pairs[1]!.second.e.txId] : []),
         ];
-        const maxGap = Math.max(...pairs.map((p) => p.gap));
+        let maxGap = 0;
+        for (const p of pairs) if (p.gap > maxGap) maxGap = p.gap;
         return {
           detectorId: "duplicate_expense_claim",
           patternId: "P3",
@@ -2532,7 +2696,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
             !hasRehireMemo &&
             postStd < 0.01 &&
             postRows.length >= 2 &&
-            (!lastOp || lastOp <= finalRow.date) &&
+            (!lastOp || lastOp < postRows[0]!.date) &&
             (!Number.isFinite(firstPostGap) || firstPostGap <= Math.max(cadence * 2.2, 65))
           ) {
             matched.push({ emp, pid, postRows, cutoffDate: finalRow.date, mode: "final_marker" });
@@ -2745,7 +2909,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       type ClaimRec = (typeof claims)[number];
       type SplitPair = { a: ClaimRec; b: ClaimRec; sum: number; gap: number; wholeSum: boolean };
       const byEmp = new Map<string, ClaimRec[]>();
-      for (const c of claims) byEmp.set(c.emp, [...(byEmp.get(c.emp) ?? []), c]);
+      for (const c of claims) pushMap(byEmp, c.emp, c);
       const flagged: Array<{ pid: string; incidents: SplitPair[] }> = [];
       for (const [emp, list] of byEmp) {
         const pid = empToPerson.get(emp);
@@ -2819,15 +2983,20 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       pushUnavailable("supplier_velocity_shift", "missing paid Accounts Payable entries with payment lag");
     } else {
       const bySup = new Map<string, ApRec[]>();
-      for (const r of paidAp) bySup.set(r.sup, [...(bySup.get(r.sup) ?? []), r]);
+      for (const r of paidAp) pushMap(bySup, r.sup, r);
       const shifted: Array<{ sup: string; preMed: number; postMed: number; fastPost: ApRec[] }> = [];
       for (const [sup, rawRows] of bySup) {
         const supObj = supByName.get(sup);
         if (disclosedSups.has(sup) || (supObj && disclosedSupIds.has(supObj.supplierId))) continue;
         if (rawRows.length < 6) continue;
         const rows = [...rawRows].sort((a, b) => a.date.localeCompare(b.date) || a.txId.localeCompare(b.txId));
+        // Any split k > firstFastIdx fails `pre.some(lag <= 5)`; bounding k around firstFastIdx keeps this O(R log R).
+        const firstFastIdx = rows.findIndex((r) => r.lag! <= 5);
+        if (firstFastIdx < 3) continue;
+        const kStart = Math.max(3, firstFastIdx - 2);
+        const kEnd = Math.min(firstFastIdx, rows.length - 3);
         let bestSplit: { preMed: number; postMed: number; fastPost: ApRec[] } | null = null;
-        for (let k = 3; k <= rows.length - 3; k++) {
+        for (let k = kStart; k <= kEnd; k++) {
           const pre = rows.slice(0, k);
           const post = rows.slice(k);
           const preMed = median(pre.map((r) => r.lag!));
@@ -2888,10 +3057,13 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       const ym = e.date.slice(0, 7);
       allYms.add(ym);
       const row: OcPayRow = { txId: e.txId, date: e.date, docNo: e.docNo, memo: e.memo, rawMemo: e.rawMemo, amt };
-      const ymMap = byEmpYm.get(emp) ?? new Map<string, OcPayRow[]>();
-      ymMap.set(ym, [...(ymMap.get(ym) ?? []), row]);
-      byEmpYm.set(emp, ymMap);
-      allRowsByEmp.set(emp, [...(allRowsByEmp.get(emp) ?? []), row]);
+      let ymMap = byEmpYm.get(emp);
+      if (!ymMap) {
+        ymMap = new Map<string, OcPayRow[]>();
+        byEmpYm.set(emp, ymMap);
+      }
+      pushMap(ymMap, ym, row);
+      pushMap(allRowsByEmp, emp, row);
     }
     if (!byEmpYm.size) {
       pushUnavailable("offcycle_payroll", "no Payroll entries naming a staff employee number");

@@ -60,7 +60,11 @@ export function runBaselineV0Detectors(free: FreeRecords): CandidateLead[] {
   const delegations = new Map<string, Array<[string, string]>>();
   for (const d of free.delegations) {
     const to = d.to.match(PERSON_ID_RE)?.[1];
-    if (to) delegations.set(to, [...(delegations.get(to) ?? []), [d.validFrom, d.validTo]]);
+    if (to) {
+      const list = delegations.get(to);
+      if (list) list.push([d.validFrom, d.validTo]);
+      else delegations.set(to, [[d.validFrom, d.validTo]]);
+    }
   }
   const covered = (pid: string, day: string) =>
     (delegations.get(pid) ?? []).some(([from, to]) => from <= day && day <= to);
@@ -130,14 +134,17 @@ export function runBaselineV0Detectors(free: FreeRecords): CandidateLead[] {
   // 2. Self-approvals outside written delegations
   const entryMeta = new Map<string, { day: string; prep: string | null; appr: string | null; amt: number }>();
   for (const line of free.ledger) {
-    const cur = entryMeta.get(line.entryNumber) ?? {
-      day: line.postingDate,
-      prep: line.preparerId,
-      appr: line.approverId,
-      amt: 0,
-    };
+    let cur = entryMeta.get(line.entryNumber);
+    if (!cur) {
+      cur = {
+        day: line.postingDate,
+        prep: line.preparerId,
+        appr: line.approverId,
+        amt: 0,
+      };
+      entryMeta.set(line.entryNumber, cur);
+    }
     cur.amt += line.debit;
-    entryMeta.set(line.entryNumber, cur);
   }
   const selfStats = new Map<string, { n: number; open: string[] }>();
   for (const [txId, m] of entryMeta) {
@@ -179,7 +186,9 @@ export function runBaselineV0Detectors(free: FreeRecords): CandidateLead[] {
     apprTotal.set(m.appr, (apprTotal.get(m.appr) ?? 0) + 1);
     const limit = limits.get(title);
     if (limit !== undefined && m.amt > limit && !covered(m.appr, m.day)) {
-      overHits.set(m.appr, [...(overHits.get(m.appr) ?? []), [m.amt, txId]]);
+      const list = overHits.get(m.appr);
+      if (list) list.push([m.amt, txId]);
+      else overHits.set(m.appr, [[m.amt, txId]]);
     }
   }
   const overFlagged = new Set(overHits.keys());
@@ -308,7 +317,9 @@ export function buildAccusationsFromEvidence(leads: CandidateLead[], evidence: E
   const byPerson = new Map<string, EvidenceItem[]>();
   for (const item of evidence) {
     if (!item.person_id || !/^p-\d{5}$/.test(item.person_id) || ghostTargetIds.has(item.person_id)) continue;
-    byPerson.set(item.person_id, [...(byPerson.get(item.person_id) ?? []), item]);
+    const list = byPerson.get(item.person_id);
+    if (list) list.push(item);
+    else byPerson.set(item.person_id, [item]);
   }
   const leadByPerson = new Map<string, CandidateLead>();
   for (const l of leads) if (!leadByPerson.has(l.personId)) leadByPerson.set(l.personId, l);

@@ -133,23 +133,14 @@ function median(vals: number[]): number {
   return s.length % 2 === 1 ? s[m]! : (s[m - 1]! + s[m]!) / 2;
 }
 
-function quantile(vals: number[], q: number): number {
-  if (!vals.length) return 0;
-  const s = [...vals].sort((a, b) => a - b);
-  const pos = (s.length - 1) * q;
-  const lo = Math.floor(pos);
-  const hi = Math.ceil(pos);
-  if (lo === hi) return s[lo]!;
-  return s[lo]! + (s[hi]! - s[lo]!) * (pos - lo);
-}
-
 function benfordChi2(amounts: number[]): number {
   const counts = new Array<number>(10).fill(0);
   let n = 0;
   for (const a of amounts) {
-    const abs = Math.abs(a);
-    if (abs < 1) continue;
-    const d = Number(String(abs).replace(/^0+\.?0*/, "")[0] ?? "0");
+    let x = Math.abs(a);
+    if (x < 1) continue;
+    while (x >= 10) x *= 0.1;
+    const d = Math.floor(x);
     if (d >= 1 && d <= 9) {
       counts[d]! += 1;
       n += 1;
@@ -164,11 +155,28 @@ function benfordChi2(amounts: number[]): number {
   return chi2 / n;
 }
 
+const isoMsCache = new Map<string, number>();
+const isoWeekendCache = new Map<string, boolean>();
+
+function isoDayMs(dateStr: string): number {
+  const iso = dateStr.slice(0, 10);
+  const hit = isoMsCache.get(iso);
+  if (hit !== undefined) return hit;
+  if (isoMsCache.size > 4096) isoMsCache.clear();
+  const ms = Date.parse(`${iso}T00:00:00Z`);
+  isoMsCache.set(iso, ms);
+  return ms;
+}
+
 function isWeekend(dateStr: string): boolean {
   const iso = dateStr.slice(0, 10);
-  const dt = new Date(`${iso}T00:00:00Z`);
-  const day = dt.getUTCDay();
-  return day === 0 || day === 6;
+  const hit = isoWeekendCache.get(iso);
+  if (hit !== undefined) return hit;
+  if (isoWeekendCache.size > 4096) isoWeekendCache.clear();
+  const day = new Date(`${iso}T00:00:00Z`).getUTCDay();
+  const w = day === 0 || day === 6;
+  isoWeekendCache.set(iso, w);
+  return w;
 }
 
 function isOffHours(dateStr: string): boolean {
@@ -179,8 +187,9 @@ function isOffHours(dateStr: string): boolean {
 }
 
 function daysDiff(a: string, b: string): number {
-  const ta = Date.parse(`${a.slice(0, 10)}T00:00:00Z`);
-  const tb = Date.parse(`${b.slice(0, 10)}T00:00:00Z`);
+  if (!a || !b) return NaN;
+  const ta = isoDayMs(a);
+  const tb = isoDayMs(b);
   return Number.isFinite(ta) && Number.isFinite(tb) ? Math.round((tb - ta) / 86_400_000) : NaN;
 }
 
@@ -208,7 +217,7 @@ export function extractEntityFeatures(free: FreeRecords): {
     label: string;
     peerGroup: string;
     amounts: number[];
-    txIds: Set<string>;
+    sampleTxIds: string[];
     weekendCount: number;
     offHoursCount: number;
     periodEndCount: number;
@@ -235,7 +244,7 @@ export function extractEntityFeatures(free: FreeRecords): {
     label,
     peerGroup,
     amounts: [],
-    txIds: new Set(),
+    sampleTxIds: [],
     weekendCount: 0,
     offHoursCount: 0,
     periodEndCount: 0,
@@ -300,22 +309,25 @@ export function extractEntityFeatures(free: FreeRecords): {
   };
   const entries = new Map<string, Entry>();
   for (const l of free.ledger) {
-    const cur = entries.get(l.entryNumber) ?? {
-      txId: l.entryNumber,
-      date: l.postingDate,
-      source: l.source,
-      docNo: l.documentNumber,
-      memo: l.memo,
-      prepId: l.preparerId,
-      apprId: l.approverId,
-      amt: 0,
-      hasParentSplit: false,
-      accounts: [],
-    };
+    let cur = entries.get(l.entryNumber);
+    if (!cur) {
+      cur = {
+        txId: l.entryNumber,
+        date: l.postingDate,
+        source: l.source,
+        docNo: l.documentNumber,
+        memo: l.memo,
+        prepId: l.preparerId,
+        apprId: l.approverId,
+        amt: 0,
+        hasParentSplit: false,
+        accounts: [],
+      };
+      entries.set(l.entryNumber, cur);
+    }
     if (l.debit > 0) cur.amt += l.debit;
     if (l.lineId && l.parentLineId && l.lineId !== l.parentLineId) cur.hasParentSplit = true;
     cur.accounts.push(l.account);
-    entries.set(l.entryNumber, cur);
   }
 
   // Detect duplicate (supplier, amount) pairs for supplier & actor features.
@@ -326,7 +338,10 @@ export function extractEntityFeatures(free: FreeRecords): {
     const m = e.memo.match(/^(.+?)\s+inv\s+(\S+)/i);
     if (!m) continue;
     const key = `${m[1]!.trim()}|${e.amt.toFixed(2)}`;
-    apBySupAmt.set(key, [...(apBySupAmt.get(key) ?? []), { txId: e.txId, date: e.date, inv: m[2]!.trim() }]);
+    const item = { txId: e.txId, date: e.date, inv: m[2]!.trim() };
+    const list = apBySupAmt.get(key);
+    if (list) list.push(item);
+    else apBySupAmt.set(key, [item]);
   }
   for (const grp of apBySupAmt.values()) {
     if (grp.length < 2) continue;
@@ -340,7 +355,7 @@ export function extractEntityFeatures(free: FreeRecords): {
   }
 
   const recordTouch = (acc: Acc, e: Entry, counterparty: string | null, limitRef: number) => {
-    acc.txIds.add(e.txId);
+    if (acc.sampleTxIds.length < 5 && !acc.sampleTxIds.includes(e.txId)) acc.sampleTxIds.push(e.txId);
     acc.amounts.push(e.amt);
     if (isWeekend(e.date)) acc.weekendCount += 1;
     if (hasTimestamps && isOffHours(e.date)) acc.offHoursCount += 1;
@@ -406,36 +421,56 @@ export function extractEntityFeatures(free: FreeRecords): {
     }
   }
 
+  const sortedQuantile = (sorted: number[], p: number): number => {
+    if (!sorted.length) return 0;
+    const idx = p * (sorted.length - 1);
+    const lo = Math.floor(idx);
+    const hi = Math.ceil(idx);
+    return lo === hi ? sorted[lo]! : sorted[lo]! + (sorted[hi]! - sorted[lo]!) * (idx - lo);
+  };
   const rows: EntityFeatureRow[] = [];
   for (const acc of accs.values()) {
     const n = acc.amounts.length;
     const denom = Math.max(n, 1);
-    const total = acc.amounts.reduce((s, v) => s + v, 0);
+    let total = 0;
+    let fracCnt = 0;
+    let round100 = 0;
+    for (const a of acc.amounts) {
+      total += a;
+      if (Math.abs(a - Math.round(a)) > 0.001) fracCnt += 1;
+      if (a >= 100 && Math.abs(a % 100) < 0.01) round100 += 1;
+    }
     const mean = total / denom;
-    const med = median(acc.amounts);
-    const std = Math.sqrt(acc.amounts.reduce((s, v) => s + (v - mean) ** 2, 0) / denom);
-    const iqr = quantile(acc.amounts, 0.75) - quantile(acc.amounts, 0.25);
-    const maxAmt = acc.amounts.length ? Math.max(...acc.amounts) : 0;
-    const fracCnt = acc.amounts.filter((a) => Math.abs(a - Math.round(a)) > 0.001).length;
-    const round100 = acc.amounts.filter((a) => a >= 100 && Math.abs(a % 100) < 0.01).length;
+    let sqSum = 0;
+    for (const a of acc.amounts) sqSum += (a - mean) ** 2;
+    const std = Math.sqrt(sqSum / denom);
+    acc.amounts.sort((a, b) => a - b);
+    const med = sortedQuantile(acc.amounts, 0.5);
+    const iqr = sortedQuantile(acc.amounts, 0.75) - sortedQuantile(acc.amounts, 0.25);
+    const maxAmt = acc.amounts.length ? acc.amounts[acc.amounts.length - 1]! : 0;
 
-    const cpTot = [...acc.counterparties.values()].reduce((s, c) => s + c, 0);
-    const hhi = cpTot > 0 ? [...acc.counterparties.values()].reduce((s, c) => s + (c / cpTot) ** 2, 0) : 0;
+    let cpTot = 0;
+    for (const c of acc.counterparties.values()) cpTot += c;
+    let hhi = 0;
+    if (cpTot > 0) for (const c of acc.counterparties.values()) hhi += (c / cpTot) ** 2;
 
     const salMean = acc.salaries.length ? acc.salaries.reduce((s, v) => s + v, 0) / acc.salaries.length : 0;
     const salStd = acc.salaries.length
       ? Math.sqrt(acc.salaries.reduce((s, v) => s + (v - salMean) ** 2, 0) / acc.salaries.length)
       : 0;
-    const medLag = median(acc.payLags);
-    const minLag = acc.payLags.length ? Math.min(...acc.payLags) : 0;
-    const fastPay = acc.payLags.length ? acc.payLags.filter((d) => d <= 5).length / acc.payLags.length : 0;
+    acc.payLags.sort((a, b) => a - b);
+    const medLag = sortedQuantile(acc.payLags, 0.5);
+    const minLag = acc.payLags.length ? acc.payLags[0]! : 0;
+    let fastPayCnt = 0;
+    for (const d of acc.payLags) if (d <= 5) fastPayCnt += 1;
+    const fastPay = acc.payLags.length ? fastPayCnt / acc.payLags.length : 0;
 
     rows.push({
       entityId: acc.entityId,
       entityType: acc.entityType,
       label: acc.label,
       peerGroup: acc.peerGroup,
-      sampleTxIds: [...acc.txIds].slice(0, 5),
+      sampleTxIds: acc.sampleTxIds,
       features: {
         log_entry_count: Math.log1p(n),
         log_total_volume: Math.log1p(total),
@@ -668,12 +703,16 @@ export function runPeerAnomalyDetection(free: FreeRecords, opts: AnomalyOptions 
   const rawGroups = new Map<string, EntityFeatureRow[]>();
   for (const r of filtered) {
     const k = `${r.entityType}|${r.peerGroup}`;
-    rawGroups.set(k, [...(rawGroups.get(k) ?? []), r]);
+    const list = rawGroups.get(k);
+    if (list) list.push(r);
+    else rawGroups.set(k, [r]);
   }
   const finalGroups = new Map<string, EntityFeatureRow[]>();
   for (const [k, grp] of rawGroups) {
     const targetKey = grp.length >= minPeerSize ? k : `${grp[0]!.entityType}|__cohort__`;
-    finalGroups.set(targetKey, [...(finalGroups.get(targetKey) ?? []), ...grp]);
+    const list = finalGroups.get(targetKey);
+    if (list) list.push(...grp);
+    else finalGroups.set(targetKey, [...grp]);
   }
 
   const scored: Array<Omit<AnomalyScoreRow, "iforestBhQ" | "mahalanobisBhQ" | "ensembleBhQ" | "flagged">> = [];
