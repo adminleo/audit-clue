@@ -11,6 +11,7 @@
  * second, SCOPE §3), so budget and repeat checks never race.
  */
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import type { z } from "zod";
 import { PbcLogEntry, PLANNER_BATCH_LIMIT, TxId, type Unavailable, type WbSendBody } from "@audit-clue/contracts";
@@ -51,6 +52,13 @@ export class PbcClient {
   readonly localDir: string;
   private queue: Promise<unknown> = Promise.resolve();
   private lastSentAt = 0;
+  /** True when requests are shared with the team (ClickHouse Cloud). */
+  get sharing(): boolean {
+    return this.shared !== null;
+  }
+
+  /** Goes up whenever the team's requests, answers or documents arrive here: whoever caches on it reads again. */
+  generation = 0;
 
   constructor(
     readonly cfg: Config,
@@ -122,13 +130,14 @@ export class PbcClient {
 
   // ---- the team's shared log (pbc/shared.ts) ----------------------------------
   /** Logs a live request and hands it to the team's log; a failed upload never fails the request. */
-  private share(entry: z.input<typeof PbcLogEntry>, response: PbcResponse): PbcLogEntry {
+  private share(entry: z.input<typeof PbcLogEntry>, response: PbcResponse, sentBy: string): PbcLogEntry {
     const parsed = this.append(entry);
     if (this.shared)
       this.shared
         .push(
           parsed,
           parsed.tx_ids.map((tx_id) => ({ tx_id, response })),
+          { sent_by: sentBy, host: hostname() },
         )
         .catch((err: Error) => console.warn(`[pbc] request not shared with the team: ${err.message}`));
     return parsed;
@@ -164,13 +173,53 @@ export class PbcClient {
           const response = this.cached(tx_id);
           return response ? [{ tx_id, response }] : [];
         }),
+        { sent_by: "", host: hostname() },
       );
+    if (fresh.length || added) this.generation += 1;
     return { entries: fresh.length, responses: added };
+  }
+
+  /**
+   * Every document an answer here lists but this machine does not hold yet (a teammate's request, or a download that
+   * failed): fetched one by one from the API (GET /api/{ds}/documents/{id}: free, not metered), checked against the
+   * server's X-Content-SHA256 and cached. Without a token nothing is fetched: those documents are on another machine.
+   * A failed document is tried again on the next call. Local datasets copy from their folders.
+   */
+  async fetchMissingDocuments(): Promise<{ fetched: number; elsewhere: number; failed: number }> {
+    let fetched = 0;
+    let elsewhere = 0;
+    let failed = 0;
+    const seen = new Set<string>();
+    for (const res of this.cachedResponses())
+      for (const doc of res.documents ?? []) {
+        if (seen.has(doc.document_id) || existsSync(this.localPath(doc))) continue;
+        seen.add(doc.document_id);
+        if (!this.cfg.local && !this.cfg.token) {
+          elsewhere += 1;
+          continue;
+        }
+        try {
+          await this.download(doc);
+          fetched += 1;
+        } catch (err) {
+          failed += 1;
+          console.warn(`[pbc] ${doc.document_id} not fetched: ${(err as Error).message}`);
+        }
+      }
+    if (fetched) this.generation += 1;
+    return { fetched, elsewhere, failed };
   }
 
   // ---- request -------------------------------------------------------------
   /** Request documents for txIds. Cached IDs are served from disk and cost nothing. */
-  request(txIds: string[], reason: string, leadId: string | null = null, approval?: WbSendBody): Promise<PbcLogEntry> {
+  request(
+    txIds: string[],
+    reason: string,
+    leadId: string | null = null,
+    approval?: WbSendBody,
+    /** The signed-in user who sends it, for the team's log. */
+    sentBy = "",
+  ): Promise<PbcLogEntry> {
     if (!reason || reason.trim().length < 10) {
       return Promise.reject(new Error("every request needs a written reason (>= 10 chars)"));
     }
@@ -178,7 +227,7 @@ export class PbcClient {
     if (ids.length > MAX_IDS_PER_REQUEST) {
       return Promise.reject(new Error(`at most ${MAX_IDS_PER_REQUEST} IDs per request`));
     }
-    const run = this.queue.then(() => this.send(ids, reason, leadId, approval));
+    const run = this.queue.then(() => this.send(ids, reason, leadId, approval, sentBy));
     this.queue = run.catch(() => undefined);
     return run;
   }
@@ -188,6 +237,7 @@ export class PbcClient {
     reason: string,
     leadId: string | null,
     approval?: WbSendBody,
+    sentBy = "",
   ): Promise<PbcLogEntry> {
     let used = this.unitsUsed();
     const key = `ac-${new Bun.CryptoHasher("sha256")
@@ -296,6 +346,7 @@ export class PbcClient {
         unavailable: data.unavailable ?? [],
       },
       { ...data, _requested_ids: ids },
+      sentBy,
     );
   }
 
