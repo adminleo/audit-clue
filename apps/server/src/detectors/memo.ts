@@ -32,8 +32,12 @@ export function canonicalMemo(
   if (/payable/i.test(source)) {
     if (/^.+?\s+inv\s+\S+/i.test(memo)) return memo;
     const sup = longestName(memo, dir.suppliers);
-    const ref = refs.find((r) => !sup?.includes(r)) ?? l.documentNumber;
-    return sup && ref ? `${correction}${sup} inv ${ref}` : memo;
+    const ref = l.documentNumber || refs.find((r) => !sup?.includes(r));
+    if (!sup || !ref) return memo;
+    // Preserve unit-price / item-quantity metadata so price-drift detectors remain format-free on reworded memos.
+    const hasPricing =
+      /@\s*(?:USD|\$|EUR|€|GBP|£)?\s*[\d,.]+|unit\s*(?:price|cost)|\/\s*(?:ea|each|unit|pc|pcs)\b|\bqty\b/i.test(memo);
+    return hasPricing ? `${correction}${sup} inv ${ref} — ${memo}` : `${correction}${sup} inv ${ref}`;
   }
 
   if (/disburse/i.test(source)) {

@@ -1033,3 +1033,86 @@ test("P4/P12 evidence invariants: shared employee-supplier bank/address and chan
   // Disclosed supplier decoy stays strictly neutral (0 false positives).
   expect(evidence.filter((e) => e.person_id === "p-00961" && e.stance === "supports")).toEqual([]);
 });
+
+test("P7/P9/P10/P11 evidence invariants: control overrides, unverified stock counts, and collusive bypass directives support proof while clean write-offs stay neutral", async () => {
+  const { evidence } = await runSyntheticBundle(
+    [
+      {
+        id: "D-SC-BAD",
+        filename: "stock_count_sheet-970.html",
+        tx_ids: ["GJ-2025-0009700"],
+        content: `<!doctype html><html><head><title>Stock count sheet SC-970</title></head><body>
+          <table>
+            <tr><th>Counted by</th><td>Alex M. Crane (p-00970)</td></tr>
+            <tr><th>Approved by</th><td>Jordan P. Blake (p-00971)</td></tr>
+            <tr><th>Verified by</th><td>None recorded</td></tr>
+          </table></body></html>`,
+      },
+      {
+        id: "D-CH-CTRL",
+        filename: "entry_change_history-970.csv",
+        tx_ids: ["GJ-2025-0009700"],
+        content: [
+          "Record,Change history about a ledger entry",
+          'Source,"Example Corp"',
+          "Journal entry,GJ-2025-0009700",
+          "Records,GJ-2025-0009700",
+          "",
+          "Changed at,Changed by,Record,Record type,Field,Old value,New value",
+          "2025-04-12 16:00,Jordan P. Blake (p-00971),GJ-2025-0009700,inventory,count_verification,required,overridden",
+        ].join("\n"),
+      },
+      {
+        id: "D-MAIL-COLL",
+        filename: "entry_correspondence-970.html",
+        tx_ids: ["GJ-2025-0009700"],
+        content: `<!doctype html><html><head><title>Correspondence GJ-2025-0009700</title></head><body>
+          <div class="msg"><table>
+            <tr><th>From</th><td>Alex M. Crane (p-00970)</td></tr>
+            <tr><th>To</th><td>Jordan P. Blake (p-00971)</td></tr>
+            <tr><th>Sent</th><td>2025-04-12 15:30</td></tr>
+            <tr><th>Subject</th><td>Q2 write-off</td></tr>
+          </table><div class="body"><p>Please waive the second count verification so we can post the adjustment today.</p></div></div>
+        </body></html>`,
+      },
+      // Counter-decoy: independently verified obsolescence write-off stays strictly neutral!
+      {
+        id: "D-SC-CLEAN",
+        filename: "stock_count_sheet-971.html",
+        tx_ids: ["GJ-2025-0009701"],
+        content: `<!doctype html><html><head><title>Stock count sheet SC-971</title></head><body>
+          <table>
+            <tr><th>Counted by</th><td>Taylor S. Finch (p-00972)</td></tr>
+            <tr><th>Verified by</th><td>Riley K. Shaw (p-00973)</td></tr>
+            <tr><th>Approved by</th><td>Riley K. Shaw (p-00973)</td></tr>
+          </table></body></html>`,
+      },
+    ],
+    {
+      persons: [
+        { person_id: "p-00970", name: "Alex M. Crane" },
+        { person_id: "p-00971", name: "Jordan P. Blake" },
+        { person_id: "p-00972", name: "Taylor S. Finch" },
+        { person_id: "p-00973", name: "Riley K. Shaw" },
+      ],
+      suppliers: [],
+    },
+  );
+
+  expect(
+    evidence.find((e) => e.document_id === "D-CH-CTRL" && e.field === "change_history.control_override"),
+  ).toMatchObject({
+    stance: "supports",
+    person_id: "p-00971",
+  });
+  expect(evidence.find((e) => e.document_id === "D-SC-BAD" && e.field === "document.counted_by")).toMatchObject({
+    stance: "supports",
+    person_id: "p-00970",
+  });
+  expect(evidence.find((e) => e.document_id === "D-MAIL-COLL" && e.field === "correspondence.message")).toMatchObject({
+    stance: "supports",
+    person_id: "p-00970",
+  });
+  // Clean obsolescence write-off produces zero supporting findings.
+  expect(evidence.filter((e) => e.document_id === "D-SC-CLEAN" && e.stance === "supports")).toEqual([]);
+});

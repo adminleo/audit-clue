@@ -369,6 +369,11 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
   const isDelegated = (pid: string, day: string) =>
     (delegs.get(pid) ?? []).some(([from, to]) => from <= day && day <= to);
 
+  const rawMemoByTx = new Map<string, string>();
+  for (const l of records.ledger) {
+    if (!rawMemoByTx.has(l.entryNumber)) rawMemoByTx.set(l.entryNumber, l.memo);
+  }
+
   // Group ledger lines by entryNumber for fast scans
   type EntryAgg = {
     txId: string;
@@ -376,6 +381,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
     source: string;
     docNo: string;
     memo: string;
+    rawMemo: string;
     preparerId: string | null;
     approverId: string | null;
     lines: LedgerLine[];
@@ -390,6 +396,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       source: l.source,
       docNo: l.documentNumber,
       memo: l.memo,
+      rawMemo: rawMemoByTx.get(l.entryNumber) ?? l.memo,
       preparerId: l.preparerId,
       approverId: l.approverId,
       lines: [],
@@ -822,42 +829,145 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
 
   // ---- 6. price_drift ----
   if (isEnabled("price_drift", switches)) {
-    const hasUnitPrices =
-      free.itemMaster.length > 0 && free.ledger.some((l) => /@\s*[\d,.]+|unit\s*price/i.test(l.memo));
     if (!free.itemMaster.length) {
       pushUnavailable("price_drift", "missing item_master standard cost table");
-    } else if (!hasUnitPrices) {
-      pushUnavailable("price_drift", "ledger memos do not include per-unit prices or item codes");
     } else {
-      const stdByItem = new Map(free.itemMaster.map((i) => [i.item, i.standardCost]));
-      const findings: DetectorFinding[] = [];
+      const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const itemMatchers = [...free.itemMaster]
+        .filter((i) => i.item && i.standardCost > 0)
+        .sort((a, b) => b.item.length - a.item.length)
+        .map((i) => ({
+          item: i.item,
+          std: i.standardCost,
+          re: new RegExp(`(?<![A-Za-z0-9])${esc(i.item)}(?![A-Za-z0-9])`, "i"),
+        }));
+      const extractUnitPrice = (memo: string, amt: number): number | null => {
+        const direct =
+          memo.match(/(?:@|unit\s*(?:price|cost)\s*[:=]?\s*)(?:USD|\$|EUR|€|GBP|£)?\s*([\d,]+(?:\.\d+)?)/i) ??
+          memo.match(/(?:USD|\$|EUR|€|GBP|£)?\s*([\d,]+(?:\.\d+)?)\s*\/\s*(?:ea|each|unit|pc|pcs|kg|lb|m|box|set)\b/i);
+        if (direct) {
+          const v = Number(direct[1]!.replaceAll(",", ""));
+          if (Number.isFinite(v) && v > 0) return v;
+        }
+        const qtyM = memo.match(/\bqty\s*[:=]?\s*(\d+(?:\.\d+)?)\b|\b(\d+(?:\.\d+)?)\s*(?:x|units?|pcs|each|ea)\b/i);
+        if (qtyM && amt > 0) {
+          const qty = Number(qtyM[1] ?? qtyM[2]);
+          if (Number.isFinite(qty) && qty >= 1) return amt / qty;
+        }
+        return null;
+      };
+
+      type PriceObs = {
+        txId: string;
+        date: string;
+        sup: string;
+        item: string;
+        std: number;
+        unitPrice: number;
+        appr: string | null;
+        prep: string | null;
+      };
+      const obs: PriceObs[] = [];
       for (const e of allEntries) {
-        if (e.source !== "Accounts Payable") continue;
-        const m = e.memo.match(/\b(P-\d{2})\b.*?(?:@|unit\s*price\s*)\s*([\d.]+)/i);
-        if (!m) continue;
-        const std = stdByItem.get(m[1]!);
-        const unitPrice = Number(m[2]);
-        if (std && unitPrice > std * 1.25 && (e.approverId || e.preparerId)) {
-          findings.push({
+        if (e.source !== "Accounts Payable" || reversedEntries.has(e.txId)) continue;
+        if (/\b(reversal|void|credit note|correction)\b/i.test(e.rawMemo)) continue;
+        const text = `${e.rawMemo} ${e.memo}`;
+        const hitItem = itemMatchers.find((m) => m.re.test(text));
+        if (!hitItem) continue;
+        const unitPrice = extractUnitPrice(e.rawMemo, e.totalDebit || e.totalCredit);
+        if (!unitPrice) continue;
+        const sup = extractSupName(e.memo) ?? extractSupName(e.rawMemo) ?? "unknown";
+        obs.push({
+          txId: e.txId,
+          date: e.date,
+          sup,
+          item: hitItem.item,
+          std: hitItem.std,
+          unitPrice,
+          appr: e.approverId,
+          prep: e.preparerId,
+        });
+      }
+
+      if (!obs.length) {
+        pushUnavailable("price_drift", "ledger memos do not include per-unit prices or item codes");
+      } else {
+        const byItem = new Map<string, PriceObs[]>();
+        const bySupItem = new Map<string, PriceObs[]>();
+        for (const o of obs) {
+          byItem.set(o.item, [...(byItem.get(o.item) ?? []), o]);
+          const sk = `${o.sup}|${o.item}`;
+          bySupItem.set(sk, [...(bySupItem.get(sk) ?? []), o]);
+        }
+
+        type DriftHit = PriceObs & { peerBaseline: number; stdRatio: number; peerRatio: number; hasPeers: boolean };
+        const hitsByGroup = new Map<string, DriftHit[]>();
+        for (const o of obs) {
+          const peers = (byItem.get(o.item) ?? []).filter((p) => p.sup !== o.sup);
+          const hasPeers = peers.length > 0;
+          let peerBaseline = o.std;
+          if (hasPeers) {
+            const w45 = peers.filter((p) => Math.abs(daysBetween(p.date, o.date)) <= 45);
+            const w75 = w45.length >= 2 ? w45 : peers.filter((p) => Math.abs(daysBetween(p.date, o.date)) <= 75);
+            const pool = w75.length >= 2 ? w75 : peers;
+            peerBaseline = median(pool.map((p) => p.unitPrice));
+          }
+          const stdRatio = o.unitPrice / o.std;
+          const peerRatio = o.unitPrice / Math.max(peerBaseline, 0.01);
+          const exceeds = hasPeers ? stdRatio > 1.2 && peerRatio > 1.2 : stdRatio > 1.25;
+          if (!exceeds) continue;
+          const gk = `${o.sup}|${o.appr ?? ""}`;
+          hitsByGroup.set(gk, [...(hitsByGroup.get(gk) ?? []), { ...o, peerBaseline, stdRatio, peerRatio, hasPeers }]);
+        }
+
+        const supPop = new Set(obs.map((o) => o.sup));
+        const isApClerk = (pid: string | null) =>
+          Boolean(pid && /accounts payable|ap specialist|ap clerk/i.test(titles.get(pid) ?? ""));
+        const findings: DetectorFinding[] = [];
+        const flaggedSups = new Set<string>();
+
+        for (const [, group] of hitsByGroup) {
+          const sorted = [...group].sort((a, b) => b.peerRatio - a.peerRatio || b.stdRatio - a.stdRatio);
+          const peak = sorted[0]!;
+          const supItemTotal = (bySupItem.get(`${peak.sup}|${peak.item}`) ?? []).length;
+          // When peer suppliers exist for this item, require strong peak excess (>=25%) and non-transient drift.
+          if (peak.hasPeers) {
+            if (peak.stdRatio < 1.25 || peak.peerRatio < 1.25) continue;
+            if (supItemTotal >= 2 && sorted.length < 2) continue;
+          }
+          const appr = peak.appr;
+          const nonClerkPrep = !isApClerk(peak.prep) ? peak.prep : null;
+          const actor = appr ?? nonClerkPrep ?? "";
+          const supObj = supByName.get(peak.sup);
+          if (!actor && !supObj) continue;
+          flaggedSups.add(peak.sup);
+          const baseFinding: SchemeFinding = {
             detectorId: "price_drift",
             patternId: "P7",
-            personId: e.approverId ?? e.preparerId!,
-            txId: e.txId,
-            reason: `Unit price ${unitPrice.toFixed(2)} for ${m[1]} exceeds item_master standard cost ${std.toFixed(2)} by ${(((unitPrice - std) / std) * 100).toFixed(0)}%`,
-            settlingDocument: "supplier_invoice + purchase_order + supplier_contract_file",
+            personId: actor,
+            txId: peak.txId,
+            additionalTxIds: sorted.slice(1, 3).map((h) => h.txId),
+            reason: peak.hasPeers
+              ? `${sorted.length} AP invoice(s) for ${peak.sup} (${peak.item}) priced up to ${peak.unitPrice.toFixed(2)} — ${((peak.stdRatio - 1) * 100).toFixed(0)}% above standard cost (${peak.std.toFixed(2)}) and ${((peak.peerRatio - 1) * 100).toFixed(0)}% above peer suppliers (${peak.peerBaseline.toFixed(2)})`
+              : `Unit price ${peak.unitPrice.toFixed(2)} for ${peak.item} (${peak.sup}) exceeds item_master standard cost ${peak.std.toFixed(2)} by ${((peak.stdRatio - 1) * 100).toFixed(0)}%`,
+            settlingDocument: "supplier_invoice + purchase_order + supplier_contract_file + entry_change_history",
             zipPaths: ["item_master/list.csv", "policy/POL-PROC.html"],
-            weight: 0.75,
-            baseRate: 0.05,
-          });
+            weight: round3(clamp(0.72 + 0.05 * sorted.length + Math.min(0.15, (peak.peerRatio - 1.25) * 0.4))),
+            baseRate: round3(flaggedSups.size / Math.max(supPop.size, 1)),
+            ...(!actor && supObj
+              ? { subject: { kind: "supplier" as const, id: supObj.supplierId, label: supObj.name } }
+              : {}),
+          };
+          findings.push(baseFinding);
         }
+        results.push({
+          detectorId: "price_drift",
+          available: true,
+          unavailableReason: null,
+          findings,
+          sqlTemplate: DETECTOR_SQL_TEMPLATES.price_drift,
+        });
       }
-      results.push({
-        detectorId: "price_drift",
-        available: true,
-        unavailableReason: null,
-        findings,
-        sqlTemplate: DETECTOR_SQL_TEMPLATES.price_drift,
-      });
     }
   }
 
@@ -924,40 +1034,72 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
 
   // ---- 8. capitalized_opex ----
   if (isEnabled("capitalized_opex", switches)) {
-    const capEntries = allEntries.filter((e) =>
-      e.lines.some((l) => /FIXED ASSET|BUILDINGS|LAND/i.test(l.account) && l.debit > 0),
+    const capEntries = allEntries.filter(
+      (e) =>
+        !reversedEntries.has(e.txId) &&
+        !/\b(opening|reversal|void|credit note|correction)\b/i.test(e.rawMemo) &&
+        !e.lines.some((l) => /\b(retained earnings|share capital|opening)\b/i.test(l.account)) &&
+        e.lines.some((l) => /FIXED ASSET|BUILDINGS|LAND|EQUIPMENT|PP&E/i.test(l.account) && l.debit > 0),
     );
     if (!capEntries.length) {
       pushUnavailable("capitalized_opex", "no Fixed Asset / Buildings / Land debit entries in ledger");
     } else {
-      const findings: DetectorFinding[] = [];
+      const NON_OPEX_CREDIT =
+        /\b(cash|payable|ap\s*\d+|accrued|tax|withholding|fixed asset|buildings|land|equipment|wip|work in progress|construction|clearing|depreciation|accum|equity|capital|premium|retained|loan|debt|opening|ar\s*\d+|receivable|inventory|prepaid|unearned|deferred)\b/i;
+      const OPEX_MEMO =
+        /\b(repair|repairs|maintenance|servicing|upkeep|cleaning|janitorial|consulting|retainer|office\s+supplies|supplies|travel|subscription|routine|utilities|landscaping|pest\s+control)\b/i;
+      const CAPEX_PROJECT_MEMO =
+        /\b(capital\s+project|capex|equipment\s+purchase|machinery|commissioning|new\s+(?:line|plant|building|machine|system)|construction|expansion|renovation)\b/i;
+
+      const byActor = new Map<string, Array<{ e: EntryAgg; selfWindowDressing: boolean; genOpexReclass: boolean }>>();
       for (const e of capEntries) {
-        const supName = extractSupName(e.memo);
-        const isServiceSup = supName ? supByName.get(supName)?.category === "services" : false;
-        const looksOpex = /repair|maintenance|cleaning|consulting|retainer|supplies|travel|subscription/i.test(e.memo);
+        const actor = e.preparerId ?? e.approverId;
+        if (!actor) continue;
+        const memoText = `${e.rawMemo} ${e.memo}`;
         const nearFy = Math.abs(daysBetween(e.date, fyEnd)) <= 30;
+        const creditsOpex = e.lines.some((l) => l.credit > 0 && !NON_OPEX_CREDIT.test(l.account));
+        const genOpexReclass = e.source === "General" && creditsOpex;
         const selfWindowDressing =
-          e.source === "General" &&
+          genOpexReclass &&
           nearFy &&
           Boolean(e.preparerId) &&
           e.preparerId === e.approverId &&
-          !isDelegated(e.preparerId!, e.date) &&
-          !e.lines.some((l) => /\b(cash|payable|ap 001)\b/i.test(l.account) && l.credit > 0);
-        if ((isServiceSup || looksOpex || selfWindowDressing) && (e.preparerId || e.approverId)) {
-          findings.push({
-            detectorId: "capitalized_opex",
-            patternId: selfWindowDressing ? "P13" : "P11",
-            personId: e.preparerId ?? e.approverId!,
-            txId: e.txId,
-            reason: selfWindowDressing
-              ? `Self-approved year-end journal capitalizes expenses into fixed assets ("${e.memo}", USD ${e.totalDebit.toFixed(2)})`
-              : `Operating/service spend ("${e.memo}") capitalized to fixed-asset account (USD ${e.totalDebit.toFixed(2)})`,
-            settlingDocument: "journal_voucher + entry_change_history + approval_record",
-            zipPaths: ["policy/POL-DOA.html"],
-            weight: selfWindowDressing ? 0.92 : 0.78,
-            baseRate: round3(1 / Math.max(capEntries.length, 1)),
-          });
+          !isDelegated(e.preparerId!, e.date);
+        const apOpex = e.source !== "General" && OPEX_MEMO.test(memoText) && !CAPEX_PROJECT_MEMO.test(memoText);
+        if (genOpexReclass || apOpex) {
+          // Respect valid delegation for self-approved General journals only when NOT clearly routine opex.
+          if (
+            genOpexReclass &&
+            e.preparerId &&
+            e.preparerId === e.approverId &&
+            isDelegated(e.preparerId, e.date) &&
+            !OPEX_MEMO.test(memoText)
+          ) {
+            continue;
+          }
+          byActor.set(actor, [...(byActor.get(actor) ?? []), { e, selfWindowDressing, genOpexReclass }]);
         }
+      }
+      const findings: DetectorFinding[] = [];
+      for (const [actor, rows] of byActor) {
+        rows.sort((a, b) => b.e.totalDebit - a.e.totalDebit);
+        const top = rows[0]!;
+        const isP13 = rows.every((r) => r.selfWindowDressing);
+        const totalAmt = rows.reduce((s, r) => s + r.e.totalDebit, 0);
+        findings.push({
+          detectorId: "capitalized_opex",
+          patternId: isP13 ? "P13" : "P11",
+          personId: actor,
+          txId: top.e.txId,
+          additionalTxIds: rows.slice(1, 3).map((r) => r.e.txId),
+          reason: isP13
+            ? `${rows.length} self-approved year-end journal(s) capitalizing expenses into fixed assets (total USD ${totalAmt.toFixed(2)})`
+            : `${rows.length} operating/maintenance cost entry(ies) capitalized to fixed assets (e.g. "${top.e.rawMemo}", total USD ${totalAmt.toFixed(2)})`,
+          settlingDocument: "journal_voucher + entry_change_history + approval_record",
+          zipPaths: ["policy/POL-DOA.html"],
+          weight: round3(clamp((isP13 ? 0.88 : 0.78) + 0.04 * Math.min(rows.length, 4))),
+          baseRate: round3(byActor.size / Math.max(capEntries.length, 1)),
+        });
       }
       results.push({
         detectorId: "capitalized_opex",
@@ -971,32 +1113,90 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
 
   // ---- 9. stock_count_outliers ----
   if (isEnabled("stock_count_outliers", switches)) {
-    const adjEntries = allEntries.filter((e) =>
-      e.lines.some((l) => /INVENTORY ADJ|stock count/i.test(l.account) && l.debit > 0),
+    const adjEntries = allEntries.filter(
+      (e) =>
+        !reversedEntries.has(e.txId) &&
+        !/\b(reversal|void|correction)\b/i.test(e.rawMemo) &&
+        e.lines.some((l) => /INVENTORY ADJ|stock count/i.test(l.account) && l.debit > 0),
     );
     if (adjEntries.length < 3) {
       pushUnavailable("stock_count_outliers", "fewer than 3 INVENTORY ADJ stock-count entries in ledger");
     } else {
       const amts = adjEntries.map((e) => e.totalDebit);
-      const med = median(amts);
-      const m = mad(amts, med) || med * 0.25 || 1;
-      const findings: DetectorFinding[] = [];
+      const sortedAmts = [...amts].sort((a, b) => a - b);
+      const fullMed = median(sortedAmts);
+      const fullScale = Math.max(1.4826 * mad(sortedAmts, fullMed), fullMed * 0.25, 1);
+      const lowerHalf = sortedAmts.slice(0, Math.max(2, Math.floor(sortedAmts.length / 2)));
+      const lowerMed = median(lowerHalf);
+      const lowerScale = Math.max(1.4826 * mad(lowerHalf, lowerMed), lowerMed * 0.35, 1);
+
+      // Group by (preparerId, approverId) pair so repeated shrinkage clusters beat 50% median/MAD breakdown.
+      const byPair = new Map<string, EntryAgg[]>();
       for (const e of adjEntries) {
-        const z = (e.totalDebit - med) / (1.4826 * m);
-        if (z >= 2.5 && (e.preparerId || e.approverId)) {
-          findings.push({
-            detectorId: "stock_count_outliers",
-            patternId: "P10",
-            personId: e.preparerId ?? e.approverId!,
-            txId: e.txId,
-            reason: `Stock count write-off USD ${e.totalDebit.toFixed(2)} is ${z.toFixed(1)} robust SDs above peer median USD ${med.toFixed(2)}`,
-            settlingDocument: "stock_count_sheet + approval_record + entry_correspondence",
-            zipPaths: ["policy/POL-PROC.html"],
-            weight: clamp(0.5 + 0.1 * z),
-            baseRate: round3(1 / adjEntries.length),
-          });
+        if (!e.preparerId && !e.approverId) continue;
+        const pk = `${e.preparerId ?? ""}|${e.approverId ?? ""}`;
+        byPair.set(pk, [...(byPair.get(pk) ?? []), e]);
+      }
+
+      const findings: DetectorFinding[] = [];
+      let repeatedClusters = 0;
+
+      for (const [pk, pairEntries] of byPair) {
+        if (pairEntries.length < 2) continue;
+        const pairTxSet = new Set(pairEntries.map((e) => e.txId));
+        const otherAmts = adjEntries.filter((e) => !pairTxSet.has(e.txId)).map((e) => e.totalDebit);
+        const baseMed = otherAmts.length >= 2 ? median(otherAmts) : lowerMed;
+        const baseScale =
+          otherAmts.length >= 2 ? Math.max(1.4826 * mad(otherAmts, baseMed), baseMed * 0.35, 1) : lowerScale;
+        const big = pairEntries
+          .filter((e) => e.totalDebit >= baseMed * 4 && (e.totalDebit - baseMed) / baseScale >= 3.0)
+          .sort((a, b) => b.totalDebit - a.totalDebit);
+        const veryBig = big.filter((e) => e.totalDebit >= baseMed * 5);
+        if (big.length >= 2 && (big.length / pairEntries.length >= 0.4 || veryBig.length >= 3)) {
+          repeatedClusters += 1;
+          const [prep, appr] = pk.split("|") as [string, string];
+          const actors = [...new Set([prep, appr].filter(Boolean))];
+          const txs = big.map((e) => e.txId);
+          const maxAmt = big[0]!.totalDebit;
+          const ratio = maxAmt / Math.max(baseMed, 1);
+          const reason = `${big.length} repeated large stock-count write-offs by (${actors.join(" & ")}) up to USD ${maxAmt.toFixed(2)} (${ratio.toFixed(1)}x routine peer median USD ${baseMed.toFixed(2)})`;
+          for (const actor of actors) {
+            findings.push({
+              detectorId: "stock_count_outliers",
+              patternId: "P10",
+              personId: actor,
+              txId: txs[0]!,
+              additionalTxIds: txs.slice(1, 3),
+              reason,
+              settlingDocument: "stock_count_sheet + approval_record + entry_change_history + entry_correspondence",
+              zipPaths: ["policy/POL-PROC.html"],
+              weight: round3(clamp(0.84 + 0.04 * big.length)),
+              baseRate: round3(repeatedClusters / Math.max(byPair.size, 1)),
+            });
+          }
         }
       }
+
+      // Isolated 1-off extreme write-offs only when no repeated shrinkage cluster dominates (avoids approved 1-off decoys).
+      if (repeatedClusters === 0) {
+        for (const e of adjEntries) {
+          const z = (e.totalDebit - fullMed) / fullScale;
+          if (z >= 2.5 && e.totalDebit >= fullMed * 4 && (e.preparerId || e.approverId)) {
+            findings.push({
+              detectorId: "stock_count_outliers",
+              patternId: "P10",
+              personId: e.preparerId ?? e.approverId!,
+              txId: e.txId,
+              reason: `Stock count write-off USD ${e.totalDebit.toFixed(2)} is ${z.toFixed(1)} robust SDs above peer median USD ${fullMed.toFixed(2)}`,
+              settlingDocument: "stock_count_sheet + approval_record + entry_correspondence",
+              zipPaths: ["policy/POL-PROC.html"],
+              weight: round3(clamp(0.5 + 0.1 * z)),
+              baseRate: round3(1 / adjEntries.length),
+            });
+          }
+        }
+      }
+
       results.push({
         detectorId: "stock_count_outliers",
         available: true,
@@ -1009,29 +1209,43 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
 
   // ---- 10. parent_line_splits ----
   if (isEnabled("parent_line_splits", switches)) {
-    const splitEntries = allEntries.filter((e) =>
+    const anyDiffParent = allEntries.some((e) =>
       e.lines.some((l) => l.lineId && l.parentLineId && l.lineId !== l.parentLineId),
     );
-    if (!splitEntries.length) {
+    if (!anyDiffParent) {
       pushUnavailable("parent_line_splits", "no ledger rows with line_id != parent_line_id");
     } else {
-      const nonReversals = splitEntries.filter((e) => !/reversal|void|credit note/i.test(e.memo));
-      const findings: DetectorFinding[] = [];
-      for (const e of nonReversals) {
+      // Only flag lines referencing a parent_line_id in an EXTERNAL journal entry (not internal multi-line cost allocations).
+      const externalSplits = allEntries.filter((e) => {
+        if (reversedEntries.has(e.txId) || /\b(reversal|void|credit note|correction)\b/i.test(e.rawMemo)) return false;
+        const ownLineIds = new Set(e.lines.map((l) => l.lineId).filter(Boolean));
+        return e.lines.some(
+          (l) =>
+            l.lineId &&
+            l.parentLineId &&
+            l.lineId !== l.parentLineId &&
+            !ownLineIds.has(l.parentLineId) &&
+            !l.parentLineId.startsWith(`${e.txId}-`),
+        );
+      });
+      const byActor = new Map<string, EntryAgg[]>();
+      for (const e of externalSplits) {
         const actor = e.preparerId ?? e.approverId;
         if (!actor) continue;
-        findings.push({
-          detectorId: "parent_line_splits",
-          patternId: "P6",
-          personId: actor,
-          txId: e.txId,
-          reason: `Non-reversal split entry (${e.lines.length} lines referencing external parent_line_id)`,
-          settlingDocument: "entry_change_history + approval_record",
-          zipPaths: ["policy/POL-DOA.html"],
-          weight: 0.7,
-          baseRate: round3(nonReversals.length / Math.max(allEntries.length, 1)),
-        });
+        byActor.set(actor, [...(byActor.get(actor) ?? []), e]);
       }
+      const findings: DetectorFinding[] = [...byActor].map(([actor, rows]) => ({
+        detectorId: "parent_line_splits",
+        patternId: "P6",
+        personId: actor,
+        txId: rows[0]!.txId,
+        additionalTxIds: rows.slice(1, 3).map((r) => r.txId),
+        reason: `${rows.length} non-reversal split entry(ies) referencing an external parent_line_id`,
+        settlingDocument: "entry_change_history + approval_record",
+        zipPaths: ["policy/POL-DOA.html"],
+        weight: 0.7,
+        baseRate: round3(externalSplits.length / Math.max(allEntries.length, 1)),
+      }));
       results.push({
         detectorId: "parent_line_splits",
         available: true,

@@ -24,6 +24,9 @@ test("memos in another wording read like the v1 wording; v1-worded memos stay as
   expect(m("Invoice INV-100000 – Apex Fasteners Ltd", "Accounts Payable", "INV-100000")).toBe(
     "Apex Fasteners Ltd inv INV-100000",
   );
+  expect(m("Invoice INV-4001 – Apex Fasteners Ltd · 50x SKU-04 @ 180.00", "Accounts Payable", "INV-4001")).toBe(
+    "Apex Fasteners Ltd inv INV-4001 — Invoice INV-4001 – Apex Fasteners Ltd · 50x SKU-04 @ 180.00",
+  );
   expect(m("Reversal of duplicate - Apex Fasteners Ltd / INV-100007", "Accounts Payable")).toBe(
     "Void duplicate entry - Apex Fasteners Ltd inv INV-100007",
   );

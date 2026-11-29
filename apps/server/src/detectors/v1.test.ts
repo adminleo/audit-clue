@@ -547,3 +547,377 @@ test("roundtrip_sales_funding (P12): catches recurring conduit outflows followed
     world.oracle.cleanup();
   }
 });
+
+test("price_drift (P7): catches single-supplier drift with arbitrary item codes and alt memos while suppressing market-wide inflation", () => {
+  const world = generateSyntheticCompany(DEFAULT_PROFILES[0]!);
+  try {
+    const free = structuredClone(world.freeRecords);
+    const apClerk = free.staff[6]!;
+    const rogueMgr = free.staff[11]!;
+    const cleanMgr = free.staff[13]!;
+    const supA = free.suppliers[0]!;
+    const supB = free.suppliers[1]!;
+    const supC = free.suppliers[2]!;
+    free.itemMaster.push(
+      { item: "SKU-404", description: "Servo valve", unit: "each", standardCost: 100 },
+      { item: "MAT-909", description: "Alloy billet", unit: "each", standardCost: 200 },
+    );
+
+    const addAp = (txId: string, date: string, docNo: string, memo: string, amt: number, appr: typeof rogueMgr) => {
+      free.ledger.push(
+        {
+          entryNumber: txId,
+          line: 1,
+          lineId: `${txId}-1`,
+          parentLineId: `${txId}-1`,
+          postingDate: date,
+          source: "Accounts Payable",
+          documentNumber: docNo,
+          memo,
+          account: "Source account INVENTORY 001 Inventory",
+          debit: amt,
+          credit: 0,
+          preparer: apClerk.name,
+          approver: appr.name,
+          preparerId: apClerk.personId,
+          approverId: appr.personId,
+        },
+        {
+          entryNumber: txId,
+          line: 2,
+          lineId: `${txId}-2`,
+          parentLineId: `${txId}-2`,
+          postingDate: date,
+          source: "Accounts Payable",
+          documentNumber: docNo,
+          memo,
+          account: "Source account AP 001 Accounts payable",
+          debit: 0,
+          credit: amt,
+          preparer: apClerk.name,
+          approver: appr.name,
+          preparerId: apClerk.personId,
+          approverId: appr.personId,
+        },
+      );
+    };
+
+    // 1. Positive P7: single supplier (supA) drifts far above standard cost AND peer suppliers (supB, supC) on SKU-404.
+    const dates = ["2025-02-10", "2025-05-10", "2025-08-10", "2025-11-10"];
+    const driftPrices = [128, 145, 160, 175];
+    dates.forEach((d, i) => {
+      addAp(
+        `GJ-2025-009300${i}`,
+        d,
+        `INV-PD-A${i}`,
+        `Invoice INV-PD-A${i} – ${supA.name} · 20x SKU-404 @ ${driftPrices[i]!.toFixed(2)}`,
+        20 * driftPrices[i]!,
+        rogueMgr,
+      );
+      addAp(
+        `GJ-2025-009301${i}`,
+        d,
+        `INV-PD-B${i}`,
+        `Invoice INV-PD-B${i} – ${supB.name} · 20x SKU-404 @ 102.00`,
+        2040,
+        cleanMgr,
+      );
+      addAp(
+        `GJ-2025-009302${i}`,
+        d,
+        `INV-PD-C${i}`,
+        `Invoice INV-PD-C${i} – ${supC.name} · 20x SKU-404 @ 99.00`,
+        1980,
+        cleanMgr,
+      );
+    });
+
+    // 2. Counter-decoy (market_wide_price_increase): ALL 3 suppliers simultaneously rise +40% on MAT-909 -> must NOT fire!
+    dates.forEach((d, i) => {
+      const mkt = i < 2 ? 202 : 285;
+      addAp(
+        `GJ-2025-009310${i}`,
+        d,
+        `INV-MK-A${i}`,
+        `Invoice INV-MK-A${i} – ${supA.name} · 10x MAT-909 @ ${(mkt - 2).toFixed(2)}`,
+        10 * (mkt - 2),
+        cleanMgr,
+      );
+      addAp(
+        `GJ-2025-009311${i}`,
+        d,
+        `INV-MK-B${i}`,
+        `Invoice INV-MK-B${i} – ${supB.name} · 10x MAT-909 @ ${mkt.toFixed(2)}`,
+        10 * mkt,
+        cleanMgr,
+      );
+      addAp(
+        `GJ-2025-009312${i}`,
+        d,
+        `INV-MK-C${i}`,
+        `Invoice INV-MK-C${i} – ${supC.name} · 10x MAT-909 @ ${(mkt + 3).toFixed(2)}`,
+        10 * (mkt + 3),
+        cleanMgr,
+      );
+    });
+
+    const [p7] = runDetectorsV1OnFree(free, {
+      switches: {
+        ghost_payroll: false,
+        duplicate_ap_altered: false,
+        manual_wires: false,
+        goods_3way_bypass_fast_pay: false,
+        revenue_cutoff_cn: false,
+        price_drift: true,
+        split_po: false,
+        capitalized_opex: false,
+        stock_count_outliers: false,
+        parent_line_splits: false,
+        expense_near_limit: false,
+        payroll_peer_outlier: false,
+        year_end_reclass: false,
+        shell_service_supplier: false,
+        roundtrip_sales_funding: false,
+      },
+    });
+    expect(p7?.available).toBe(true);
+    expect(p7?.findings).toHaveLength(1);
+    expect(p7?.findings[0]?.patternId).toBe("P7");
+    // Attributes to approverId, never the AP clerk who keyed the invoice!
+    expect(p7?.findings[0]?.personId).toBe(rogueMgr.personId);
+    expect(p7?.findings[0]?.txId).toBe("GJ-2025-0093003");
+    expect(p7?.findings[0]?.reason).toContain("SKU-404");
+  } finally {
+    world.oracle.cleanup();
+  }
+});
+
+test("stock_count_outliers (P9/P10), capitalized_opex (P11), and parent_line_splits suppress decoys and catch planted schemes", () => {
+  const world = generateSyntheticCompany(DEFAULT_PROFILES[1]!);
+  try {
+    const free = structuredClone(world.freeRecords);
+    const storesA = free.staff[18]!;
+    const mgrBad = free.staff[12]!;
+    const storesB = free.staff[19]!;
+    const mgrClean = free.staff[13]!;
+    const finAcct = free.staff[5]!;
+    const controller = free.staff[2]!;
+    const svcContractor = free.suppliers.find((s) => s.category === "services")!;
+
+    const pushPair = (
+      txId: string,
+      date: string,
+      source: string,
+      docNo: string,
+      memo: string,
+      drAcc: string,
+      crAcc: string,
+      amt: number,
+      prep: typeof storesA,
+      appr: typeof storesA,
+    ) => {
+      free.ledger.push(
+        {
+          entryNumber: txId,
+          line: 1,
+          lineId: `${txId}-1`,
+          parentLineId: `${txId}-1`,
+          postingDate: date,
+          source,
+          documentNumber: docNo,
+          memo,
+          account: `Source account ${drAcc}`,
+          debit: amt,
+          credit: 0,
+          preparer: prep.name,
+          approver: appr.name,
+          preparerId: prep.personId,
+          approverId: appr.personId,
+        },
+        {
+          entryNumber: txId,
+          line: 2,
+          lineId: `${txId}-2`,
+          parentLineId: `${txId}-2`,
+          postingDate: date,
+          source,
+          documentNumber: docNo,
+          memo,
+          account: `Source account ${crAcc}`,
+          debit: 0,
+          credit: amt,
+          preparer: prep.name,
+          approver: appr.name,
+          preparerId: prep.personId,
+          approverId: appr.personId,
+        },
+      );
+    };
+
+    // 1. P9/P10: 5 small routine cycle counts + 4 repeated large shrinkage write-offs (50% contamination!) + 1 approved obsolescence write-off.
+    [250, 310, 380, 420, 490].forEach((amt, i) =>
+      pushPair(
+        `GJ-2025-009400${i}`,
+        `2025-01-1${i}`,
+        "Inventory",
+        `SC-R${i}`,
+        `Routine cycle count ${i}`,
+        "INVENTORY ADJ 001 Inventory adjustment",
+        "INVENTORY 001 Inventory",
+        amt,
+        storesB,
+        mgrClean,
+      ),
+    );
+    [14500, 15800, 16900, 18200].forEach((amt, i) =>
+      pushPair(
+        `GJ-2025-009401${i}`,
+        `2025-0${i + 2}-15`,
+        "Inventory",
+        `SC-B${i}`,
+        `Warehouse shrinkage write-off ${i}`,
+        "INVENTORY ADJ 001 Inventory adjustment",
+        "INVENTORY 001 Inventory",
+        amt,
+        storesA,
+        mgrBad,
+      ),
+    );
+    // Counter-decoy (approved_obsolescence_writeoff): single 1-off large write-off by clean pair.
+    pushPair(
+      "GJ-2025-0094020",
+      "2025-06-20",
+      "Inventory",
+      "SC-OBS-1",
+      "Board-approved obsolescence write-off",
+      "INVENTORY ADJ 001 Inventory adjustment",
+      "INVENTORY 001 Inventory",
+      21500,
+      storesB,
+      controller,
+    );
+
+    // 2. P11: 4 recurring Q1-Q4 General journals capitalizing maintenance expenses into FIXED ASSET + legitimate AP capital project from a services contractor.
+    ["2025-01-25", "2025-04-25", "2025-07-25", "2025-10-25"].forEach((d, i) =>
+      pushPair(
+        `GJ-2025-009410${i}`,
+        d,
+        "General",
+        `JV-CAP-${i}`,
+        `Quarterly maintenance reclass Q${i + 1}`,
+        "FIXED ASSET 001 Property and equipment",
+        "MAINT 001 Repairs and maintenance",
+        12000 + i * 500,
+        finAcct,
+        controller,
+      ),
+    );
+    // Counter-decoy (valid_capital_project): AP fixed-asset invoice from a services-category engineering contractor -> must NOT fire!
+    pushPair(
+      "GJ-2025-0094110",
+      "2025-05-12",
+      "Accounts Payable",
+      "INV-CAPEX-1",
+      `${svcContractor.name} inv INV-CAPEX-1 New production line installation and commissioning`,
+      "FIXED ASSET 001 Property and equipment",
+      "AP 001 Accounts payable",
+      45000,
+      free.staff[6]!,
+      controller,
+    );
+
+    // 3. parent_line_splits: routine internal multi-department cost allocation (same entry parentLineId) vs external split.
+    free.ledger.push(
+      {
+        entryNumber: "GJ-2025-0094200",
+        line: 1,
+        lineId: "GJ-2025-0094200-1",
+        parentLineId: "GJ-2025-0094200-1",
+        postingDate: "2025-03-10",
+        source: "General",
+        documentNumber: "ALLOC-1",
+        memo: "Monthly rent allocation across departments",
+        account: "Source account RENT 001 Facility rent",
+        debit: 3000,
+        credit: 0,
+        preparer: free.staff[4]!.name,
+        approver: controller.name,
+        preparerId: free.staff[4]!.personId,
+        approverId: controller.personId,
+      },
+      {
+        entryNumber: "GJ-2025-0094200",
+        line: 2,
+        lineId: "GJ-2025-0094200-2",
+        parentLineId: "GJ-2025-0094200-1",
+        postingDate: "2025-03-10",
+        source: "General",
+        documentNumber: "ALLOC-1",
+        memo: "Monthly rent allocation across departments",
+        account: "Source account RENT 002 Warehouse rent",
+        debit: 2000,
+        credit: 0,
+        preparer: free.staff[4]!.name,
+        approver: controller.name,
+        preparerId: free.staff[4]!.personId,
+        approverId: controller.personId,
+      },
+      {
+        entryNumber: "GJ-2025-0094200",
+        line: 3,
+        lineId: "GJ-2025-0094200-3",
+        parentLineId: "GJ-2025-0094200-1",
+        postingDate: "2025-03-10",
+        source: "General",
+        documentNumber: "ALLOC-1",
+        memo: "Monthly rent allocation across departments",
+        account: "Source account CASH 001 Cash",
+        debit: 0,
+        credit: 5000,
+        preparer: free.staff[4]!.name,
+        approver: controller.name,
+        preparerId: free.staff[4]!.personId,
+        approverId: controller.personId,
+      },
+    );
+
+    const res = runDetectorsV1OnFree(free, {
+      switches: {
+        ghost_payroll: false,
+        duplicate_ap_altered: false,
+        manual_wires: false,
+        goods_3way_bypass_fast_pay: false,
+        revenue_cutoff_cn: false,
+        price_drift: false,
+        split_po: false,
+        capitalized_opex: true,
+        stock_count_outliers: true,
+        parent_line_splits: true,
+        expense_near_limit: false,
+        payroll_peer_outlier: false,
+        year_end_reclass: false,
+        shell_service_supplier: false,
+        roundtrip_sales_funding: false,
+      },
+    });
+    const byId = new Map(res.map((r) => [r.detectorId, r]));
+
+    // P9/P10: flags BOTH colluding actors sharing the largest shrinkage tx, suppresses 1-off approved obsolescence!
+    const stockFindings = byId.get("stock_count_outliers")!.findings;
+    expect(stockFindings.map((f) => f.personId).sort()).toEqual([mgrBad.personId, storesA.personId].sort());
+    expect(stockFindings.every((f) => f.txId === "GJ-2025-0094013")).toBe(true);
+    expect(stockFindings.some((f) => f.txId === "GJ-2025-0094020")).toBe(false);
+
+    // P11: grouped into 1 finding for finAcct; legitimate services-contractor capital project is NOT flagged!
+    const capFindings = byId.get("capitalized_opex")!.findings;
+    expect(capFindings).toHaveLength(1);
+    expect(capFindings[0]?.personId).toBe(finAcct.personId);
+    expect(capFindings[0]?.additionalTxIds?.length).toBe(2);
+
+    // parent_line_splits: internal multi-line cost allocation produces 0 findings!
+    expect(byId.get("parent_line_splits")?.available).toBe(true);
+    expect(byId.get("parent_line_splits")?.findings).toHaveLength(0);
+  } finally {
+    world.oracle.cleanup();
+  }
+});
