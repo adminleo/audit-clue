@@ -168,8 +168,6 @@ function CasesOverview({ dataset }: { dataset?: string }) {
             <p className="px-4 py-6 text-[14px] text-muted">No suspects yet.</p>
           )}
         </div>
-        <AccusationsLine />
-        <SchemeRequests />
       </section>
     </>
   );
