@@ -1,4 +1,4 @@
-/** /api/wb/*: the auditor workbench (PAGES.md). Registered in api/app.ts behind the session guard. */
+/** /api/wb/*: the auditor workbench. Registered in api/app.ts behind the session guard. */
 import { join } from "node:path";
 import { z } from "zod";
 import { WbDecisionBody, WbSendBody, WbUndoBody } from "@audit-clue/contracts";

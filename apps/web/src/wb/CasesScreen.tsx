@@ -162,7 +162,8 @@ function CasesOverview({ dataset }: { dataset?: string }) {
         <div className="mt-3 border-t border-line">
           <AnalystColumnLabels />
           <AnimatePresence initial={false}>{visible.map(row)}</AnimatePresence>
-          {!visible.length && !rating && loading && <PageWorking>Loading investigation findings…</PageWorking>}
+          {/* Cases first (a big ledger takes a while to weigh); the rating starts once they are in. */}
+          {!visible.length && !cards.data && !cards.error && <PageWorking>Loading investigation findings…</PageWorking>}
           {!visible.length && !rating && !loading && cards.data && tests.data && (
             <p className="px-4 py-6 text-[14px] text-muted">No suspects yet.</p>
           )}
