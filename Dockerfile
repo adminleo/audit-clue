@@ -25,6 +25,9 @@ RUN bun run build
 # Runtime: production dependencies, server source, contracts and the built web app.
 FROM bun
 ENV NODE_ENV=production
+ARG GIT_COMMIT=unknown
+ARG RELEASE=unknown
+ENV AUDIT_CLUE_COMMIT=$GIT_COMMIT AUDIT_CLUE_RELEASE=$RELEASE
 WORKDIR /app
 COPY --from=deps /app ./
 COPY packages/contracts packages/contracts

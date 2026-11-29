@@ -36,6 +36,9 @@ jobs:
           context: .
           push: true
           tags: ${{ steps.meta.outputs.image }}
+          build-args: |
+            GIT_COMMIT=${{ github.sha }}
+            RELEASE=${{ github.ref_name }}
 
   deploy:
     needs: build
