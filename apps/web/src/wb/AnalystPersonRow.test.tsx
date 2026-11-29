@@ -25,10 +25,11 @@ const confirmed: ConfirmedPerson = {
   entries: [{ tx_id: "GJ-001", source: "General" }],
   submitted_reasoning: ["The payment was redirected."],
 };
+const rating = { person_id: "p1", score: 87, reason: "Approved her own payments to an off-list payee." };
 const rendered = (person: AnalystPerson, flags: PersonFlag[] = []) =>
   renderToStaticMarkup(
     <MemoryRouter>
-      <AnalystPersonRow person={person} flags={flags} selected={false} />
+      <AnalystPersonRow person={person} flags={flags} selected={false} suspicion={rating} />
     </MemoryRouter>,
   );
 
@@ -42,16 +43,17 @@ test("one case link combines colored findings, both sources for a shared label, 
   expect(html).toContain(">Bank redirect<");
   expect(html).toContain("bg-violet-100");
   expect(html).toContain("Checker-confirmed fraud");
-  expect(html).toContain(">Proven<");
+  expect(html).toContain(">87<");
+  expect(html).toContain("AI rating 87/100 · Approved her own payments to an off-list payee.");
   expect(html).toContain(">Bookkeeper<");
   expect(html.indexOf("</a>")).toBeLessThan(html.indexOf("<details"));
   expect(html).toContain('href="/app/entry/GJ-001"');
   expect(html).toContain("The payment was redirected.");
 });
 
-test("case strength alone cannot confer confirmation, and a checker-only row keeps its profile and ledger links", () => {
+test("a high AI rating alone cannot confer confirmation, and a checker-only row keeps its profile and ledger links", () => {
   const onlyCase = rendered({ card, personId: card.person_id, href: "/app/cases/case-1" });
-  expect(onlyCase).toContain(">Proven<");
+  expect(onlyCase).toContain(">87<");
   expect(onlyCase).not.toContain("Checker-confirmed");
   const onlyConfirmation = rendered({
     confirmed: { ...confirmed, submitted_reasoning: [] },
@@ -60,7 +62,7 @@ test("case strength alone cannot confer confirmation, and a checker-only row kee
   });
   expect(onlyConfirmation).toContain('href="/app/rules/people/p1"');
   expect(onlyConfirmation).toContain('href="/app/entry/GJ-001"');
-  expect(onlyConfirmation).not.toContain(">Proven<");
+  expect(onlyConfirmation).not.toContain(">87<");
 });
 
 test("a row shows its accusation when one is drafted, and no reason line beside the tags", () => {
@@ -71,6 +73,7 @@ test("a row shows its accusation when one is drafted, and no reason line beside 
         person={{ card: withReason, personId: card.person_id, href: "/app/cases/case-1" }}
         flags={[{ criterion: "pay", tag: "Pay spike", counts: true, titles: ["Pay far above"] }]}
         selected={false}
+        suspicion="working"
         accusation="proven"
       />
     </MemoryRouter>,

@@ -15,7 +15,7 @@ import {
   WbCaseCard as WbCaseCardSchema,
   WbTest,
 } from "@audit-clue/contracts";
-import { MOVE, Reveal, rowExit } from "../motion.tsx";
+import { ENTER, MOVE, rowExit } from "../motion.tsx";
 import { useWb } from "./data.tsx";
 import { DrawerContent, useDrawer } from "./drawer.tsx";
 import { AuditReplay } from "./replay.tsx";
@@ -24,8 +24,8 @@ import { caseShown, leaveCase } from "./morph.ts";
 import { AnalystDatasets } from "./AnalystDatasets.tsx";
 import { parseSyntheticCaseId, SyntheticCase } from "./SyntheticCase.tsx";
 import { analystPeople, type AnalystPerson } from "./analyst-people.ts";
-import { AnalystColumnLabels, AnalystPersonRow } from "./AnalystPersonRow.tsx";
-import { n } from "./format.ts";
+import { AnalystColumnLabels, AnalystPersonRow, type RowSuspicion } from "./AnalystPersonRow.tsx";
+import { bySuspicion, markViewed, useSuspicion, useViewedCases } from "./suspicion.ts";
 import { TagLegend } from "./tags.tsx";
 import { Btn, ErrorLine, PageWorking, useWide } from "./ui.tsx";
 import { CARD_FRAME } from "../page.ts";
@@ -36,10 +36,10 @@ const Tests = z.array(WbTest);
 
 // ---- overview -------------------------------------------------------------------------------------
 
-const KEY =
-  "min-w-[22px] rounded-md border border-line-2 border-b-2 bg-panel px-1.5 py-0.5 text-center font-sans text-[11px] font-medium text-ink-2";
-
-/** Ranked investigation leads and checker evidence share one row per person. */
+/**
+ * Every suspect, one row per person, most suspicious first: Gemini's 1–100 rating sets the order once it is ready
+ * (suspicion.ts); until then, or without Gemini, the rule-based order (independent warning signs first) stands.
+ */
 function CasesOverview({ dataset }: { dataset?: string }) {
   const navigate = useNavigate();
   const cards = useWb("/api/wb/cases", Cards);
@@ -55,8 +55,21 @@ function CasesOverview({ dataset }: { dataset?: string }) {
     () => analystPeople(cards.data ?? [], flagsOf, reference?.people ?? []),
     [cards.data, flagsOf, reference],
   );
-  const [showAll, setShowAll] = useState(false);
-  const visible = useMemo(() => (showAll ? [...primary, ...others] : primary), [showAll, primary, others]);
+  const suspicion = useSuspicion(!!cards.data);
+  const scores = useMemo(() => new Map((suspicion?.scores ?? []).map((s) => [s.person_id, s] as const)), [suspicion]);
+  const viewed = useViewedCases();
+  // While Gemini is still rating, only the people it has rated so far are listed, most suspicious first, and each new
+  // one slides into its place. Once it is done (or off, or failed) everyone is listed; the unrated keep the rule order.
+  const rating = !suspicion || suspicion.status === "working";
+  const visible = useMemo(() => {
+    // Cleared people, and those concluded as not fraud, are no longer suspects.
+    const suspects = [...primary, ...others].filter(
+      (p) =>
+        !p.card || (p.card.state !== "cleared" && !(p.card.state === "concluded" && p.card.conclusion !== "fraud")),
+    );
+    const ranked = bySuspicion(suspects, new Map([...scores].map(([id, s]) => [id, s.score])));
+    return rating ? ranked.filter((p) => scores.has(p.personId)) : ranked;
+  }, [primary, others, scores, rating]);
   const [selectedId, select] = useState<string | null>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -82,12 +95,28 @@ function CasesOverview({ dataset }: { dataset?: string }) {
   const loading = cards.loading || tests.loading || practice.loading;
   // Rows glide when a decision re-sorts the list and fold away when someone leaves it; J/K only moves the selection.
   const accusations = useAccusationStates();
+  const ratingOf = (person: AnalystPerson): RowSuspicion => {
+    const s = scores.get(person.personId);
+    if (s) return s;
+    if (!suspicion || suspicion.status === "working") return "working";
+    return suspicion.status === "off" ? "off" : "failed";
+  };
   const row = (person: AnalystPerson) => (
-    <motion.div key={person.personId} layout="position" transition={MOVE} exit={rowExit}>
+    <motion.div
+      key={person.personId}
+      layout="position"
+      // A rating that just arrived: the row eases in where it ranks (present on the first render: no entrance).
+      initial={{ opacity: 0, y: -4 }}
+      animate={{ opacity: 1, y: 0, transition: ENTER }}
+      transition={MOVE}
+      exit={rowExit}
+    >
       <AnalystPersonRow
         person={person}
         flags={flagsOf?.get(person.personId) ?? []}
         selected={person.personId === selectedId}
+        viewed={!!person.card && viewed.has(person.card.case_id)}
+        suspicion={ratingOf(person)}
         accusation={accusations.get(person.personId) ?? null}
       />
     </motion.div>
@@ -95,51 +124,46 @@ function CasesOverview({ dataset }: { dataset?: string }) {
   return (
     <>
       <section aria-label="Investigation findings">
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div className="flex items-center gap-4">
-            <p
-              className="hidden items-center gap-1.5 text-[12px] text-muted md:flex"
-              aria-label="J and K move, Enter opens"
-            >
-              <kbd className={KEY}>J</kbd>
-              <kbd className={KEY}>K</kbd>
-              <span className="mr-2">move</span>
-              <kbd className={KEY}>Enter</kbd>
-              <span>opens</span>
-            </p>
-          </div>
-        </div>
         {cards.error && <ErrorLine error={cards.error} />}
         {tests.error && <ErrorLine error={tests.error} />}
-        <div className="mt-6 text-[12px] text-muted">
+        {suspicion?.status === "failed" && (
+          <p className="mt-4 text-[13px] text-muted">
+            The AI rating is unavailable{suspicion.error ? ` (${suspicion.error})` : ""}; the list keeps the rule-based
+            order.
+          </p>
+        )}
+        {/* The rating's progress sits above the list, beside the legend, so it stays put while rows arrive. */}
+        <div className="mt-6 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 text-[12px] text-muted">
           <TagLegend />
+          {cards.data && rating && (
+            <span aria-live="polite" className="inline-flex items-center gap-2 tabular-nums">
+              <span className="relative h-1 w-20 overflow-hidden rounded-full bg-line" aria-hidden>
+                <motion.span
+                  className="absolute inset-y-0 left-0 rounded-full bg-ink-2"
+                  initial={false}
+                  animate={{ width: `${suspicion?.total ? (scores.size / suspicion.total) * 100 : 4}%` }}
+                  transition={MOVE}
+                />
+              </span>
+              {suspicion?.total
+                ? `Gemini is rating suspects · ${scores.size} of ${suspicion.total}`
+                : "Gemini is rating suspects"}
+            </span>
+          )}
+          {suspicion?.status === "ready" && suspicion.scores.length > 0 && (
+            <span title={suspicion.model ? `Rated by ${suspicion.model}` : undefined}>
+              Ordered by Gemini’s suspicion rating
+            </span>
+          )}
         </div>
         <div className="mt-3 border-t border-line">
           <AnalystColumnLabels />
-          <AnimatePresence initial={false}>{primary.map(row)}</AnimatePresence>
-          {!primary.length && loading && <PageWorking>Loading investigation findings…</PageWorking>}
-          {!primary.length && !loading && cards.data && tests.data && (
-            <p className="px-4 py-6 text-[14px] text-muted">No investigation leads meet the evidence threshold yet.</p>
+          <AnimatePresence initial={false}>{visible.map(row)}</AnimatePresence>
+          {!visible.length && !rating && loading && <PageWorking>Loading investigation findings…</PageWorking>}
+          {!visible.length && !rating && !loading && cards.data && tests.data && (
+            <p className="px-4 py-6 text-[14px] text-muted">No suspects yet.</p>
           )}
         </div>
-        {others.length > 0 && (
-          <section className="mt-6" aria-label="Also flagged">
-            <button
-              type="button"
-              aria-expanded={showAll}
-              onClick={() => setShowAll((v) => !v)}
-              className="px-4 text-[13px] font-medium text-accent hover:underline"
-            >
-              {showAll ? "Hide" : "Show"} the other {n(others.length)} flagged{" "}
-              {others.length === 1 ? "person" : "people"}
-            </button>
-            <Reveal show={showAll}>
-              <div className="mt-2 border-t border-line opacity-80">
-                <AnimatePresence initial={false}>{others.map(row)}</AnimatePresence>
-              </div>
-            </Reveal>
-          </section>
-        )}
         <AccusationsLine />
       </section>
     </>
@@ -165,6 +189,10 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
   const drafts = useWb("/api/drafts", Drafts);
   const name = list[i]?.name ?? drafts.data?.find((d) => d.person_id === personId)?.name ?? "Case";
 
+  useEffect(() => {
+    // The Analyst list tints the rows of cases already opened.
+    if (list[i]) markViewed(list[i].case_id);
+  }, [list, i]);
   useEffect(() => {
     setDocked(true);
     // Leaving the page closes its evidence, so it does not float over the next screen.
@@ -262,7 +290,16 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
 
 function LiveCaseDetail({ caseId }: { caseId: string }) {
   const cards = useWb("/api/wb/cases", Cards);
-  const list = useMemo(() => orderedCases(cards.data ?? []), [cards.data]);
+  const suspicion = useSuspicion(!!cards.data);
+  // Previous and next follow the Analyst list: most suspicious first once the AI rating is in.
+  const list = useMemo(() => {
+    const scores = new Map((suspicion?.scores ?? []).map((s) => [s.person_id, s.score] as const));
+    const ranked = bySuspicion(
+      orderedCases(cards.data ?? []).map((c) => ({ personId: c.person_id, c })),
+      scores,
+    );
+    return ranked.map((r) => r.c);
+  }, [cards.data, suspicion]);
   if (cards.error) return <ErrorLine error={cards.error} />;
   if (!cards.data) return <PageWorking>Weighing the test results into cases…</PageWorking>;
   return <CaseDetail key={caseId} caseId={caseId} list={list} />;

@@ -3,7 +3,8 @@ import { Link } from "react-router";
 import type { PersonFlag } from "@audit-clue/contracts";
 import type { AnalystPerson, ConfirmedPerson } from "./analyst-people.ts";
 import { CriterionTag, ExplanationTag } from "./tags.tsx";
-import { decidedTitle, Dots, STRENGTH_LABEL } from "./ui.tsx";
+import { decidedTitle } from "./ui.tsx";
+import { dotsOf, type SuspicionScore } from "./suspicion.ts";
 import { openCase, rowShown } from "./morph.ts";
 
 /** An accusation's state on a row: the proof verdict, or "drafted" before the proof is checked. */
@@ -14,6 +15,44 @@ const ACCUSATION: Record<RowAccusation, { word: string; tone: string }> = {
   insufficient: { word: "Accusation · not enough yet", tone: "bg-fraud-soft text-fraud" },
   drafted: { word: "Accusation drafted", tone: "bg-bg text-ink-2" },
 };
+
+/** The AI's rating for this person, or why there is none yet. */
+export type RowSuspicion = SuspicionScore | "working" | "off" | "failed";
+
+/** ●●●○○ 62: Gemini's 1–100 rating as five dots and the number; the reason on hover. */
+function Suspicion({ value }: { value: RowSuspicion }) {
+  if (typeof value === "string")
+    return value === "working" ? (
+      <span className="inline-flex items-center gap-2" aria-label="AI rating on its way" title="The AI is rating…">
+        <span className="inline-flex animate-pulse gap-[3px] motion-reduce:animate-none">
+          {[1, 2, 3, 4, 5].map((i) => (
+            <span key={i} className="h-[7px] w-[7px] rounded-full bg-line-2" />
+          ))}
+        </span>
+      </span>
+    ) : (
+      <span className="text-[13px] text-faint" title={value === "off" ? "No AI configured" : "AI rating unavailable"}>
+        —
+      </span>
+    );
+  const k = dotsOf(value.score);
+  return (
+    <span
+      className="inline-flex items-center gap-2"
+      aria-label={`Suspicion ${value.score} of 100, rated by the AI: ${value.reason}`}
+      title={`AI rating ${value.score}/100 · ${value.reason}`}
+    >
+      <span className="inline-flex gap-[3px]" aria-hidden>
+        {[1, 2, 3, 4, 5].map((i) => (
+          <span key={i} className={`h-[7px] w-[7px] rounded-full ${i <= k ? "bg-ink-2" : "border border-faint"}`} />
+        ))}
+      </span>
+      <span aria-hidden className="num w-7 text-right text-[13px] font-medium tabular-nums text-ink-2">
+        {value.score}
+      </span>
+    </span>
+  );
+}
 
 export const ROW_GRID =
   "grid grid-cols-[minmax(0,1fr)_auto_12px] gap-x-3 gap-y-2 px-3 md:grid-cols-[minmax(155px,1fr)_minmax(0,2fr)_110px_12px] md:gap-x-5 md:px-4";
@@ -26,7 +65,7 @@ export function AnalystColumnLabels() {
     >
       <span>Person</span>
       <span>Warning signs and explanations</span>
-      <span>Evidence</span>
+      <span>Suspicion</span>
     </div>
   );
 }
@@ -72,12 +111,17 @@ export function AnalystPersonRow({
   flags,
   selected,
   accusation = null,
+  viewed = false,
+  suspicion,
 }: {
   person: AnalystPerson;
   flags: readonly PersonFlag[];
   selected: boolean;
   /** This person's accusation, if one is drafted. */
   accusation?: RowAccusation | null;
+  /** This browser already opened the person's case: the row gets a faint tint. */
+  viewed?: boolean;
+  suspicion: RowSuspicion;
 }) {
   const { card, confirmed } = person;
   const name = card?.name ?? confirmed?.name ?? person.personId;
@@ -100,13 +144,17 @@ export function AnalystPersonRow({
   }, [caseId]);
 
   return (
-    <div data-analyst-person={person.personId} className={`border-b border-line ${selected ? "bg-panel" : ""}`}>
+    <div
+      data-analyst-person={person.personId}
+      data-viewed={viewed || undefined}
+      className={`border-b border-line ${selected ? "bg-panel" : viewed ? "bg-ink/[0.035]" : ""}`}
+    >
       <Link
         ref={ref}
         to={person.href}
         data-case-card
         aria-label={name}
-        title={card ? decidedTitle(card.decided) : undefined}
+        title={viewed ? "Opened before" : card ? decidedTitle(card.decided) : undefined}
         onClick={(e) => {
           // A plain click grows the row into the case card; new-tab clicks and Enter stay instant.
           if (caseId && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey)
@@ -152,8 +200,7 @@ export function AnalystPersonRow({
         </span>
         {card && (
           <span className="col-start-2 row-start-1 flex items-center gap-2 md:col-start-3">
-            <Dots strength={card.strength} />
-            <span className="text-[13px] text-ink-2">{STRENGTH_LABEL[card.strength]}</span>
+            <Suspicion value={suspicion} />
           </span>
         )}
         <span aria-hidden className="col-start-3 row-start-1 text-faint md:col-start-4">

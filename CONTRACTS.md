@@ -179,3 +179,7 @@ Schemas: `packages/contracts/src/workbench.ts` (`Wb*`). All behind the session g
 ## Team API (server-local, not in packages/contracts)
 
 `GET/POST /api/team`, `POST /api/team/join`, `POST /api/team/leave`, `GET/POST /api/team/datasets`, `DELETE /api/team/datasets/:dataset_id`: teams with a 6-letter join code (one team per email, kept in ClickHouse Cloud so every local server shares them; members are identified by email, the owner is the earliest-joined member) and datasets the browser processed, stored in ClickHouse Cloud for the whole team. Every route needs a session. Shapes, limits and storage are in `apps/server/src/teams/README.md`.
+
+## Suspicion API (server-local, not in packages/contracts)
+
+`GET /api/wb/suspicion` → `{ status: "ready"|"working"|"off"|"failed", model, generated_at, error?, total, scores: { person_id, score (1..100), reason }[] }`: Gemini's suspicion rating of every suspect, arriving progressively while `working`. See `apps/server/src/llm/README.md` (Suspicion rating).
