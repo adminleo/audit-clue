@@ -206,6 +206,8 @@ export const AccusationDraft = z.object({
   neighbours_cleared: z.array(NeighbourCleared).default([]),
   reasoning: z.string().min(50).max(4000),
   status: DraftStatus.default("draft"),
+  /** Who withdrew it, when and why (status "withdrawn"); shared with the team through ClickHouse Cloud. */
+  withdrawal: z.object({ by: z.string(), at: z.string(), reason: z.string() }).nullable().optional(),
   approval: Approval.nullable().default(null),
   response: AccusationResponse.nullable().default(null),
   created_at: timestamp().default(now),
