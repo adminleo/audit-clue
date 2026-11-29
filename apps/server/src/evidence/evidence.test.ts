@@ -6,7 +6,14 @@ import { EvidenceItem, GraphEdge } from "@audit-clue/contracts";
 import { loadConfig } from "../config.ts";
 import type { Db } from "../db.ts";
 import { PbcClient } from "../pbc/client.ts";
-import { buildEvidence, type InvariantSwitches, type InvoicePayment, normAddr, normName } from "./build.ts";
+import {
+  buildEvidence,
+  type EntryOwner,
+  type InvariantSwitches,
+  type InvoicePayment,
+  normAddr,
+  normName,
+} from "./build.ts";
 import { readBundle, readReceived } from "./index.ts";
 import { readFacts } from "./facts.ts";
 import { parseFile } from "./parse/index.ts";
@@ -229,6 +236,7 @@ async function runSyntheticBundle(
     suppliers: [] as Array<{ supplier_id: string; name: string }>,
   },
   invariants?: InvariantSwitches,
+  entryOwners?: Map<string, EntryOwner>,
 ) {
   const dir = mkdtempSync(join(tmpdir(), "inv-test-"));
   const refs: DocRef[] = files.map((f) => {
@@ -247,7 +255,7 @@ async function runSyntheticBundle(
   });
   const { docs, skipped } = await readBundle(refs, { doclingUrl: null, roots: [dir] });
   expect(skipped).toHaveLength(0);
-  const res = buildEvidence(docs, { dataset: "practice", directory, invariants });
+  const res = buildEvidence(docs, { dataset: "practice", directory, invariants, entryOwners });
   for (const item of res.evidence) {
     EvidenceItem.parse(item);
     const doc = docs.find((d) => d.ref.document_id === item.document_id)!;
@@ -1115,4 +1123,196 @@ test("P7/P9/P10/P11 evidence invariants: control overrides, unverified stock cou
   });
   // Clean obsolescence write-off produces zero supporting findings.
   expect(evidence.filter((e) => e.document_id === "D-SC-CLEAN" && e.stance === "supports")).toEqual([]);
+});
+
+test("invariant 3 cross-claim duplicate receipt detection flags reused receipts while keeping monthly subscriptions refuted", async () => {
+  const { evidence } = await runSyntheticBundle(
+    [
+      // Duplicate pair: two distinct claim forms reusing identical receipt RCPT-44019
+      {
+        id: "D-CLM-A",
+        filename: "expense_claim-9801.html",
+        tx_ids: ["GJ-2025-0009801"],
+        content: `<!doctype html><html><head><title>Expense claim EC-9801</title></head><body>
+          <table><tr><th>Claim</th><td>EC-9801</td></tr>
+          <tr><th>Claimant</th><td>Nora V. Kent (p-00980)</td></tr>
+          <tr><th>Total claimed</th><td>USD 164.35</td></tr></table>
+          <table><thead><tr><th>Line</th><th>Category</th><th>Merchant</th><th>Expense date</th><th>Claimed</th></tr></thead>
+          <tbody><tr><td>1</td><td>Travel</td><td>Harbor Rail</td><td>2025-03-04</td><td>USD 164.35</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-RCPT-A",
+        filename: "expense_receipt-9801.1.html",
+        tx_ids: ["GJ-2025-0009801"],
+        content: `<!doctype html><html><head><title>Expense receipt</title></head><body>
+          <table><tr><th>Receipt no.</th><td>RCPT-44019</td></tr>
+          <tr><th>Merchant</th><td>Harbor Rail</td></tr>
+          <tr><th>Date</th><td>2025-03-04</td></tr>
+          <tr><th>Total</th><td>USD 164.35</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-CLM-B",
+        filename: "expense_claim-9802.html",
+        tx_ids: ["GJ-2025-0009802"],
+        content: `<!doctype html><html><head><title>Expense claim EC-9802</title></head><body>
+          <table><tr><th>Claim</th><td>EC-9802</td></tr>
+          <tr><th>Claimant</th><td>Nora V. Kent (p-00980)</td></tr>
+          <tr><th>Total claimed</th><td>USD 164.35</td></tr></table>
+          <table><thead><tr><th>Line</th><th>Category</th><th>Merchant</th><th>Expense date</th><th>Claimed</th></tr></thead>
+          <tbody><tr><td>1</td><td>Travel</td><td>Harbor Rail</td><td>2025-03-04</td><td>USD 164.35</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-RCPT-B",
+        filename: "expense_receipt-9802.1.html",
+        tx_ids: ["GJ-2025-0009802"],
+        content: `<!doctype html><html><head><title>Expense receipt</title></head><body>
+          <table><tr><th>Receipt no.</th><td>RCPT-44019</td></tr>
+          <tr><th>Merchant</th><td>Harbor Rail</td></tr>
+          <tr><th>Date</th><td>2025-03-04</td></tr>
+          <tr><th>Total</th><td>USD 164.35</td></tr></table></body></html>`,
+      },
+      // Counter-decoy: monthly subscription with distinct receipt numbers & dates stays strictly refuted.
+      {
+        id: "D-CLM-SUB1",
+        filename: "expense_claim-9811.html",
+        tx_ids: ["GJ-2025-0009811"],
+        content: `<!doctype html><html><head><title>Expense claim EC-9811</title></head><body>
+          <table><tr><th>Claim</th><td>EC-9811</td></tr>
+          <tr><th>Claimant</th><td>Owen R. Hale (p-00981)</td></tr>
+          <tr><th>Total claimed</th><td>USD 89.95</td></tr></table>
+          <table><thead><tr><th>Line</th><th>Category</th><th>Merchant</th><th>Expense date</th><th>Claimed</th></tr></thead>
+          <tbody><tr><td>1</td><td>Telecom</td><td>Metro Wireless</td><td>2025-02-01</td><td>USD 89.95</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-RCPT-SUB1",
+        filename: "expense_receipt-9811.1.html",
+        tx_ids: ["GJ-2025-0009811"],
+        content: `<!doctype html><html><head><title>Expense receipt</title></head><body>
+          <table><tr><th>Receipt no.</th><td>RCPT-90101</td></tr>
+          <tr><th>Merchant</th><td>Metro Wireless</td></tr>
+          <tr><th>Date</th><td>2025-02-01</td></tr>
+          <tr><th>Total</th><td>USD 89.95</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-CLM-SUB2",
+        filename: "expense_claim-9812.html",
+        tx_ids: ["GJ-2025-0009812"],
+        content: `<!doctype html><html><head><title>Expense claim EC-9812</title></head><body>
+          <table><tr><th>Claim</th><td>EC-9812</td></tr>
+          <tr><th>Claimant</th><td>Owen R. Hale (p-00981)</td></tr>
+          <tr><th>Total claimed</th><td>USD 89.95</td></tr></table>
+          <table><thead><tr><th>Line</th><th>Category</th><th>Merchant</th><th>Expense date</th><th>Claimed</th></tr></thead>
+          <tbody><tr><td>1</td><td>Telecom</td><td>Metro Wireless</td><td>2025-03-03</td><td>USD 89.95</td></tr></tbody></table></body></html>`,
+      },
+      {
+        id: "D-RCPT-SUB2",
+        filename: "expense_receipt-9812.1.html",
+        tx_ids: ["GJ-2025-0009812"],
+        content: `<!doctype html><html><head><title>Expense receipt</title></head><body>
+          <table><tr><th>Receipt no.</th><td>RCPT-90202</td></tr>
+          <tr><th>Merchant</th><td>Metro Wireless</td></tr>
+          <tr><th>Date</th><td>2025-03-03</td></tr>
+          <tr><th>Total</th><td>USD 89.95</td></tr></table></body></html>`,
+      },
+    ],
+    {
+      persons: [
+        { person_id: "p-00980", name: "Nora V. Kent" },
+        { person_id: "p-00981", name: "Owen R. Hale" },
+      ],
+      suppliers: [],
+    },
+  );
+
+  const dupSupports = evidence.filter(
+    (e) => e.person_id === "p-00980" && e.field === "claim_form.line" && e.stance === "supports",
+  );
+  expect(dupSupports).toHaveLength(2);
+  expect(new Set(dupSupports.map((e) => e.document_id))).toEqual(new Set(["D-CLM-A", "D-CLM-B"]));
+  expect(dupSupports.every((e) => /duplicate claim/i.test(e.compared_to?.value ?? ""))).toBe(true);
+  // Duplicate claims must NOT emit refutes on total claimed.
+  expect(evidence.filter((e) => e.person_id === "p-00980" && e.stance === "refutes")).toEqual([]);
+
+  // Monthly subscription decoy: 0 supports, both claims explicitly refuted!
+  expect(evidence.filter((e) => e.person_id === "p-00981" && e.stance === "supports")).toEqual([]);
+  expect(
+    evidence.filter((e) => e.person_id === "p-00981" && e.field === "claim_form.claimed" && e.stance === "refutes"),
+  ).toHaveLength(2);
+});
+
+test("invariant 4b post-termination bank redirect links change_history perpetrator and protects terminated victim and approved rehire", async () => {
+  const { evidence } = await runSyntheticBundle(
+    [
+      {
+        id: "D-PF-VIC",
+        filename: "personnel_file-p-00985.html",
+        tx_ids: ["GJ-2025-0009850"],
+        content: `<!doctype html><html><head><title>Personnel file 985001</title></head><body>
+          <table><tr><th>Employee</th><td>Samira L. Ward</td></tr>
+          <tr><th>Person ID</th><td>p-00985</td></tr>
+          <tr><th>Leave date</th><td>2025-05-31</td></tr>
+          <tr><th>Payroll account</th><td>ACCT-555500001111</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-BCH-VIC",
+        filename: "bank_change_history-p-00985.csv",
+        tx_ids: ["GJ-2025-0009850"],
+        content: [
+          "Record,Payroll bank detail change history",
+          'Source,"Example Corp"',
+          "Employee number,985001",
+          "Name,Samira L. Ward",
+          "Person ID,p-00985",
+          "",
+          "Changed on,Old account,New account,Request",
+          "2025-06-03,ACCT-555500001111,ACCT-888877776666,manual edit",
+        ].join("\n"),
+      },
+      {
+        id: "D-CH-PERP",
+        filename: "entry_change_history-9850.csv",
+        tx_ids: ["GJ-2025-0009850"],
+        content: [
+          "Record,Change history about a ledger entry",
+          'Source,"Example Corp"',
+          "Journal entry,GJ-2025-0009850",
+          'Records,"GJ-2025-0009850, p-00985"',
+          "",
+          "Changed at,Changed by,Record,Record type,Field,Old value,New value",
+          "2025-06-03 18:10,Victor T. Moss (p-00986),p-00985,people,bank_account,ACCT-555500001111,ACCT-888877776666",
+        ].join("\n"),
+      },
+      {
+        id: "D-PS-VIC",
+        filename: "payee_setup-ACCT-888877776666.html",
+        tx_ids: ["GJ-2025-0009850"],
+        content: `<!doctype html><html><head><title>Payee setup ACCT-888877776666</title></head><body>
+          <table><tr><th>Payee name as keyed</th><td>Samira L. Ward</td></tr>
+          <tr><th>First payment</th><td>GJ-2025-0009850</td></tr></table></body></html>`,
+      },
+    ],
+    {
+      persons: [
+        { person_id: "p-00985", name: "Samira L. Ward" },
+        { person_id: "p-00986", name: "Victor T. Moss" },
+      ],
+      suppliers: [],
+    },
+    undefined,
+    new Map([
+      ["GJ-2025-0009850", { tx_id: "GJ-2025-0009850", person_id: "p-00985", employee_no: "985001", source: "Payroll" }],
+    ]),
+  );
+
+  // Perpetrator's change_history.bank_change is linked to the post-termination redirect.
+  expect(evidence.find((e) => e.document_id === "D-CH-PERP" && e.field === "change_history.bank_change")).toMatchObject(
+    {
+      stance: "supports",
+      person_id: "p-00986",
+    },
+  );
+  // Victim's payee_setup.first_payment is NOT falsely marked supporting on the redirected account.
+  expect(
+    evidence.find((e) => e.document_id === "D-PS-VIC" && e.field === "payee_setup.first_payment")?.stance,
+  ).not.toBe("supports");
 });

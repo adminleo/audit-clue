@@ -64,7 +64,11 @@ const BENEFIT: { field: RegExp; text?: RegExp; label: string }[] = [
     label: "account or counterparty registered at their home address",
   },
   { field: /\.bank_change$/, label: "bank details redirected" },
-  { field: /\.(line|amount)$/, text: /overclaimed/i, label: "claimed more than the receipts" },
+  {
+    field: /\.(line|amount|claimed)$/,
+    text: /overclaimed|duplicate claim/i,
+    label: "claimed more than the receipts or claimed the same receipt twice",
+  },
   { field: /\.(owner|officer)$/, text: /^employee /i, label: "owns or manages the counterparty (undeclared)" },
   {
     field: /\.(bank_account|account_holder)$/,
@@ -107,7 +111,11 @@ const CONCEALMENT: { field: RegExp; text?: RegExp; label: string }[] = [
     label: "entered payee setup tied to their own account or address",
   },
   { field: /\.first_payment$/, label: "payee account set up under another name" },
-  { field: /\.(line|amount)$/, text: /overclaimed/i, label: "claim above its receipt (false statement)" },
+  {
+    field: /\.(line|amount|claimed)$/,
+    text: /overclaimed|duplicate claim/i,
+    label: "false expense claim (overclaimed or duplicate receipt)",
+  },
   { field: /\.none$/, label: "no interest declared despite ownership" },
   { field: /\.(owner|officer)$/, text: /^employee /i, label: "undeclared interest in the counterparty" },
   { field: /\.accepted_by$/, label: "accepted their own order" },
@@ -150,6 +158,24 @@ export function isProvenByEvidence(personId: string, evidence: readonly Evidence
   ) {
     return false;
   }
+  // A terminated employee whose payroll bank account was redirected by someone else is a victim/instrument, not the culprit.
+  const redirectedByOther = new Set(
+    evidence
+      .filter((e) => e.stance === "supports" && e.field === "change_history.bank_change" && e.person_id !== personId)
+      .flatMap(acctRefs),
+  );
+  if (
+    redirectedByOther.size > 0 &&
+    evidence.some(
+      (e) =>
+        e.stance === "supports" &&
+        e.field === "bank_change_history.payroll_bank_change" &&
+        e.person_id === personId &&
+        acctRefs(e).some((a) => redirectedByOther.has(a)),
+    )
+  ) {
+    return false;
+  }
   const supporting = evidence.filter(
     (e) => e.person_id === personId && e.source === "pbc" && e.stance === "supports" && e.document_id,
   );
@@ -158,13 +184,17 @@ export function isProvenByEvidence(personId: string, evidence: readonly Evidence
   const selfApproval = supporting.filter((i) => i.field.endsWith(".self_approval"));
   if (!benefit.length || (!conceal.length && !selfApproval.length)) return false;
   const accounts = new Set(benefit.flatMap((b) => b.items.flatMap(acctRefs)));
-  // Corroborate only with the person's own documents or counterparty (unattributed) bank records, never another employee's file.
+  const hasBankChange = benefit.some((b) => b.items.some((x) => x.field.endsWith(".bank_change")));
+  // Corroborate with the person's own documents, unattributed counterparty bank records, or the payroll bank change
+  // log for the exact account this person redirected (never an unrelated employee's file).
   const corroborating = evidence.filter(
     (i) =>
       i.source === "pbc" &&
       i.stance === "supports" &&
       i.document_id &&
-      (!i.person_id || i.person_id === personId) &&
+      (!i.person_id ||
+        i.person_id === personId ||
+        (hasBankChange && i.field === "bank_change_history.payroll_bank_change")) &&
       acctRefs(i).some((a) => accounts.has(a)),
   );
   const docs = new Set(
@@ -261,10 +291,14 @@ export function checkProof(draft: Draft, built: BuildResult, ctx: ProofContext):
   );
   if (!conceal.length) missing.push("a bypassed control or false record: change history, journal voucher, disclosures");
 
-  // A second record of the same account (holder, payee setup, statement) corroborates the benefit.
+  // A second record of the same account (holder, payee setup, statement, or payroll bank change log) corroborates the benefit.
   const accounts = new Set(benefit.flatMap((b) => b.items.flatMap(acctRefs)));
+  const hasBankChange = benefit.some((b) => b.items.some((x) => x.field.endsWith(".bank_change")));
   const corroborating = items.filter(
-    (i) => i.stance === "supports" && (!i.person_id || i.person_id === p) && acctRefs(i).some((a) => accounts.has(a)),
+    (i) =>
+      i.stance === "supports" &&
+      (!i.person_id || i.person_id === p || (hasBankChange && i.field === "bank_change_history.payroll_bank_change")) &&
+      acctRefs(i).some((a) => accounts.has(a)),
   );
   const supportingDocs = new Set(
     [...benefit, ...conceal, { why: "", items: corroborating }].flatMap((f) => f.items.map((i) => i.document_id)),

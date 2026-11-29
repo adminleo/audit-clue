@@ -129,13 +129,13 @@ const LABELS: LabelRule[] = [
   { re: /^registry no\.?$|^registration (no\.?|number)$/i, name: "registry_no", read: "id", id: ID.registry },
   { re: /^(order |invoice )?total( due| claimed)?$|^amount due$/i, name: "amount", read: "amount" },
   { re: /^no\.?$|^number$|^(invoice|order|po|receipt) (no\.?|number)$/i, name: "number", read: "id" },
-  { re: /^claim$/i, name: "claim_no", read: "id", id: ID.claim },
+  { re: /^claim(?:\s+(?:no\.?|number|id))?$/i, name: "claim_no", read: "id", id: ID.claim },
   { re: /^purchase order$|^po$/i, name: "po", read: "id", id: ID.po },
   { re: /^supplier id$/i, name: "supplier_id", read: "id", id: ID.supplier },
-  { re: /^(order |invoice )?date$/i, name: "date", read: "date" },
+  { re: /^(?:(?:order|invoice|receipt|transaction|expense)\s+)?date$/i, name: "date", read: "date" },
   { re: /^accepted on$|^received on$/i, name: "accepted_on", read: "date" },
   { re: /^(supplier )?onboarded on$/i, name: "onboarded_on", read: "date" },
-  { re: /^leave date$/i, name: "leave_date", read: "date" },
+  { re: /^(?:leave|termination|separation|end)\s+date$/i, name: "leave_date", read: "date" },
 ];
 
 const DOC_NUMBER = new RegExp(`${ID.po.source}|${ID.invoice.source}|${ID.receipt.source}`);
@@ -330,7 +330,7 @@ function tableFacts(t: Table, prefix: string, subject: Subject): Fact[] {
           relation: "changed_bank",
           party: actor,
           target: { kind: "bank_account", id: acct, label: acct },
-          detail: base.detail,
+          detail: baseDetail,
         });
       } else if (/^dup_check$/i.test(fld) && /overrid/i.test(newVal)) {
         facts.push({
@@ -460,10 +460,11 @@ function tableFacts(t: Table, prefix: string, subject: Subject): Fact[] {
   // Expense claim form line items: Line | Category | Merchant | Expense date | Claimed | Note
   const lineCol = col(/^line$/i);
   const merchantCol = col(/^merchant$/i);
-  const claimedCol = col(/^claimed$/i);
+  const claimedCol = col(/^claimed$|^amount$/i);
   if (lineCol >= 0 && merchantCol >= 0 && claimedCol >= 0) {
     const expDateCol = col(/expense date|^date$/i);
     const noteCol = col(/^note$/i);
+    const rcptCol = col(/receipt/i);
     for (const r of t.rows) {
       const rawClaimed = (r[claimedCol] ?? "").trim();
       const amt = money(rawClaimed);
@@ -471,13 +472,20 @@ function tableFacts(t: Table, prefix: string, subject: Subject): Fact[] {
       const lineNo = (r[lineCol] ?? "").trim();
       const merchant = (r[merchantCol] ?? "").trim();
       const expDate = expDateCol >= 0 ? (r[expDateCol] ?? "").trim() : "";
+      const rcptRef = rcptCol >= 0 ? (r[rcptCol] ?? "").trim() : "";
       const note = noteCol >= 0 ? (r[noteCol] ?? "").trim() : "";
       facts.push({
         field: `${prefix}.line`,
         value: amt,
         quote: rawClaimed,
         page: t.page,
-        detail: [`line ${lineNo}`, merchant, expDate, ...(note && !isEmpty(note) ? [note] : [])]
+        detail: [
+          `line ${lineNo}`,
+          merchant,
+          expDate,
+          ...(rcptRef && !isEmpty(rcptRef) ? [rcptRef] : []),
+          ...(note && !isEmpty(note) ? [note] : []),
+        ]
           .filter(Boolean)
           .join(" | "),
       });
@@ -609,7 +617,11 @@ export function readFacts(doc: ParsedDoc, ref: DocRef): DocFacts {
         break;
       }
       case "id": {
-        const id = f.value.match(rule.id ?? DOC_NUMBER)?.[0];
+        const id =
+          f.value.match(rule.id ?? DOC_NUMBER)?.[0] ??
+          ((kind === "expense_receipt" && rule.name === "number") || (kind === "claim_form" && rule.name === "claim_no")
+            ? (f.value.match(/[A-Za-z0-9][\w/-]*\d[\w/-]*/)?.[0] ?? f.value.trim())
+            : null);
         if (id) facts.push({ ...base, value: id });
         break;
       }

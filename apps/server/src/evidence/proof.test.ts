@@ -5,7 +5,7 @@
 import { expect, test } from "bun:test";
 import { EvidenceItem } from "@audit-clue/contracts";
 import type { BuildResult } from "./build.ts";
-import { checkProof, type ProofContext, quotesIn } from "./proof.ts";
+import { checkProof, isProvenByEvidence, type ProofContext, quotesIn } from "./proof.ts";
 
 const P = "p-00010";
 let n = 0;
@@ -234,4 +234,76 @@ test("control override and journal approval override satisfy concealment; delega
     ctx(["d1"], { "GJ-2025-0000500": "2025-02-03" }, [["2025-02-01", "2025-02-05"]]),
   );
   expect(delegatedSelf.checks.find((c) => c.id === "concealment")!.ok).toBe(false);
+});
+
+test("duplicate expense claim proves across two claim forms; post-termination bank redirect proves perpetrator while protecting victim", () => {
+  // Duplicate expense claim across two distinct claim form documents -> proven!
+  const dupItems = [
+    item(
+      "d-clm1",
+      "claim_form.line",
+      "164.35",
+      "supports",
+      "duplicate claim: same receipt RCPT-44019 also claimed on EC-9802",
+    ),
+    item(
+      "d-clm2",
+      "claim_form.line",
+      "164.35",
+      "supports",
+      "duplicate claim: same receipt RCPT-44019 also claimed on EC-9801",
+    ),
+  ];
+  const dupVerdict = checkProof(
+    draft(["d-clm1", "d-clm2"]),
+    built(...dupItems),
+    ctx(["d-clm1", "d-clm2"], { "GJ-2025-0000500": "2025-03-04" }),
+  );
+  expect(dupVerdict.verdict).toBe("proven");
+  expect(isProvenByEvidence("p-00010", dupItems)).toBe(true);
+
+  // Single claim form alone (only 1 independent doc) cannot be proven.
+  const singleClaim = checkProof(
+    draft(["d-clm1"]),
+    built(dupItems[0]!),
+    ctx(["d-clm1"], { "GJ-2025-0000500": "2025-03-04" }),
+  );
+  expect(singleClaim.verdict).toBe("strong");
+  expect(singleClaim.checks.find((c) => c.id === "independent_documents")!.ok).toBe(false);
+
+  // Post-termination payroll bank redirect: perpetrator (p-00010) proved across change_history + bank_change_history;
+  // terminated victim (p-00088) is strictly NOT proven!
+  const ptItems = [
+    item(
+      "d-ch",
+      "change_history.bank_change",
+      "ACCT-888877776666",
+      "supports",
+      "redirected payroll bank account to ACCT-888877776666 after employee leave date (unverified bank notice)",
+      "p-00010",
+    ),
+    item(
+      "d-bch",
+      "bank_change_history.payroll_bank_change",
+      "ACCT-888877776666",
+      "supports",
+      "payroll bank account changed to ACCT-888877776666 on 2025-06-03 on/after leave date 2025-05-31",
+      "p-00088",
+    ),
+  ];
+  const perpVerdict = checkProof(
+    draft(["d-ch", "d-bch"]),
+    built(...ptItems),
+    ctx(["d-ch", "d-bch"], { "GJ-2025-0000500": "2025-06-30" }),
+  );
+  expect(perpVerdict.verdict).toBe("proven");
+  expect(isProvenByEvidence("p-00010", ptItems)).toBe(true);
+
+  const victimVerdict = checkProof(
+    { ...draft(["d-ch", "d-bch"]), person_id: "p-00088" },
+    built(...ptItems),
+    ctx(["d-ch", "d-bch"], { "GJ-2025-0000500": "2025-06-30" }),
+  );
+  expect(victimVerdict.verdict).not.toBe("proven");
+  expect(isProvenByEvidence("p-00088", ptItems)).toBe(false);
 });

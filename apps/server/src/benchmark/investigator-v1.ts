@@ -621,6 +621,7 @@ export function makeInvestigator(
       const proved = new Set<string>();
       const emptyLeads = new Set<string>();
       const docsSeenForLead = new Map<string, number>();
+      const unavailForLead = new Map<string, number>();
       const who = (l: CandidateLead) => l.personId || l.leadId;
       const dressingWho = new Set(dressing.map(who));
       const askedFor = new Map<string, string[]>();
@@ -656,9 +657,11 @@ export function makeInvestigator(
           graphEdges: single.edges.length,
         });
         if (read.length) docsSeenForLead.set(leadKey, (docsSeenForLead.get(leadKey) ?? 0) + 1);
+        else unavailForLead.set(leadKey, (unavailForLead.get(leadKey) ?? 0) + 1);
         // Only documents that came back and say nothing settle the lead; no documents is no answer.
-        // Two-leg round-trip schemes (P12) may need both outflow and customer legs before cross-party facts link.
-        const minDocsToSettle = lead.patternId === "P12" ? 2 : 1;
+        // Two-leg schemes (P12 round-tripping, duplicate expense claims) need both legs before cross-document facts link.
+        const isPairLead = lead.patternId === "P12" || lead.leadId.includes("duplicate_expense_claim");
+        const minDocsToSettle = isPairLead ? 2 + (unavailForLead.get(leadKey) ?? 0) : 1;
         if (planned && read.length && singleSupports === 0 && (docsSeenForLead.get(leadKey) ?? 0) >= minDocsToSettle) {
           emptyLeads.add(leadKey);
         }
@@ -680,14 +683,24 @@ export function makeInvestigator(
 
       const built = buildEvidence(docs, { dataset: "practice", directory, entryOwners });
       const verdicts = proveEveryone(built.evidence, built, docs, txOfDoc, all, windows);
-      const proven = verdicts.filter((v) => v.verdict.verdict === "proven");
       // Acting together: concealment shown in the same request bundle as a proven case. A person record created
-      // without an HR action by someone accused is the instrument (a ghost), never a partner.
+      // without an HR action by someone accused (a ghost) or a terminated employee whose payroll account was
+      // redirected by someone else is an instrument/victim, never a culprit or partner.
       const instruments = new Set(
         built.evidence
           .filter((e) => e.stance === "supports" && /\.record_created$/.test(e.field) && e.extracted_value)
           .map((e) => e.extracted_value!),
       );
+      const bankRedirects = built.evidence.filter(
+        (e) => e.stance === "supports" && e.field === "change_history.bank_change" && e.extracted_value && e.person_id,
+      );
+      for (const e of built.evidence) {
+        if (e.stance !== "supports" || e.field !== "bank_change_history.payroll_bank_change" || !e.person_id) continue;
+        if (bankRedirects.some((r) => r.extracted_value === e.extracted_value && r.person_id !== e.person_id)) {
+          instruments.add(e.person_id);
+        }
+      }
+      const proven = verdicts.filter((v) => v.verdict.verdict === "proven" && !instruments.has(v.personId));
       // The request bundles in which a proven case's own findings appeared.
       const docOf = new Map(built.evidence.map((e) => [e.evidence_id, e.document_id]));
       const bundlesOf = (v: (typeof verdicts)[number], check: string) =>

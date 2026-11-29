@@ -921,3 +921,214 @@ test("stock_count_outliers (P9/P10), capitalized_opex (P11), and parent_line_spl
     world.oracle.cleanup();
   }
 });
+
+test("duplicate_expense_claim (P3) & post_termination_payroll (P5): catches duplicate receipt reuse and flat post-termination runs while suppressing subscriptions, severance, and rehires", () => {
+  const world = generateSyntheticCompany({
+    ...DEFAULT_PROFILES[0]!,
+    seed: 94501,
+    companyName: "Round Three Forensic Corp",
+  });
+  try {
+    const free = structuredClone(world.freeRecords);
+    const culpritExp = free.staff[5]!;
+    const subDecoy = free.staff[6]!;
+    const termVictimA = free.staff[7]!;
+    const termVictimB = free.staff[8]!;
+    const sevDecoy = free.staff[9]!;
+    const rehireDecoy = free.staff[10]!;
+    const clerk = free.staff[1]!;
+
+    // Clear pre-existing expense & payroll rows for these test staff so signal isolation is exact.
+    const testEmps = new Set([
+      culpritExp.employeeNo,
+      subDecoy.employeeNo,
+      termVictimA.employeeNo,
+      termVictimB.employeeNo,
+      sevDecoy.employeeNo,
+      rehireDecoy.employeeNo,
+    ]);
+    const testPids = new Set([
+      culpritExp.personId,
+      subDecoy.personId,
+      termVictimA.personId,
+      termVictimB.personId,
+      sevDecoy.personId,
+      rehireDecoy.personId,
+    ]);
+    free.ledger = free.ledger.filter((l) => {
+      if (testPids.has(l.preparerId ?? "") || testPids.has(l.approverId ?? "")) return false;
+      for (const emp of testEmps) if (l.memo.includes(emp)) return false;
+      return true;
+    });
+
+    const pushExp = (txId: string, date: string, docNo: string, emp: string, amt: number) => {
+      free.ledger.push(
+        {
+          entryNumber: txId,
+          line: 1,
+          lineId: `${txId}-1`,
+          parentLineId: `${txId}-1`,
+          postingDate: date,
+          source: "Expense Claims",
+          documentNumber: docNo,
+          memo: `Expense reimbursement employee ${emp} claim ${docNo}`,
+          account: "Source account EXP 010 Travel expense",
+          debit: amt,
+          credit: 0,
+          preparer: clerk.name,
+          approver: null,
+          preparerId: clerk.personId,
+          approverId: null,
+        },
+        {
+          entryNumber: txId,
+          line: 2,
+          lineId: `${txId}-2`,
+          parentLineId: `${txId}-1`,
+          postingDate: date,
+          source: "Expense Claims",
+          documentNumber: docNo,
+          memo: `Expense reimbursement employee ${emp} claim ${docNo}`,
+          account: "Source account CASH 001 Cash",
+          debit: 0,
+          credit: amt,
+          preparer: clerk.name,
+          approver: null,
+          preparerId: clerk.personId,
+          approverId: null,
+        },
+      );
+    };
+
+    const pushPay = (txId: string, date: string, emp: string, amt: number, note = "") => {
+      free.ledger.push(
+        {
+          entryNumber: txId,
+          line: 1,
+          lineId: `${txId}-1`,
+          parentLineId: `${txId}-1`,
+          postingDate: date,
+          source: "Payroll",
+          documentNumber: `PAY-${txId}`,
+          memo: `Payroll employee ${emp}${note ? ` ${note}` : ""}`,
+          account: "Source account WAGES 001 Salaries and wages",
+          debit: amt,
+          credit: 0,
+          preparer: clerk.name,
+          approver: null,
+          preparerId: clerk.personId,
+          approverId: null,
+        },
+        {
+          entryNumber: txId,
+          line: 2,
+          lineId: `${txId}-2`,
+          parentLineId: `${txId}-1`,
+          postingDate: date,
+          source: "Payroll",
+          documentNumber: `PAY-${txId}`,
+          memo: `Payroll employee ${emp}${note ? ` ${note}` : ""}`,
+          account: "Source account CASH 001 Cash",
+          debit: 0,
+          credit: amt,
+          preparer: clerk.name,
+          approver: null,
+          preparerId: clerk.personId,
+          approverId: null,
+        },
+      );
+    };
+
+    // Positive P3 duplicate expense claims: 2 exact non-round pairs well below the 500 limit, 6-10d apart.
+    pushExp("GJ-2025-0095001", "2025-02-05", "EC-9501", culpritExp.employeeNo, 184.65);
+    pushExp("GJ-2025-0095002", "2025-02-11", "EC-9502", culpritExp.employeeNo, 184.65);
+    pushExp("GJ-2025-0095003", "2025-04-02", "EC-9503", culpritExp.employeeNo, 239.42);
+    pushExp("GJ-2025-0095004", "2025-04-12", "EC-9504", culpritExp.employeeNo, 239.42);
+
+    // Counter-decoy P3: recurring monthly telecom subscription spaced ~30 days apart (4 months).
+    pushExp("GJ-2025-0095011", "2025-01-15", "EC-9511", subDecoy.employeeNo, 89.95);
+    pushExp("GJ-2025-0095012", "2025-02-14", "EC-9512", subDecoy.employeeNo, 89.95);
+    pushExp("GJ-2025-0095013", "2025-03-16", "EC-9513", subDecoy.employeeNo, 89.95);
+    pushExp("GJ-2025-0095014", "2025-04-15", "EC-9514", subDecoy.employeeNo, 89.95);
+
+    // Positive P5 Path A: "final" pay marker followed by 3 flat payroll runs, zero post-leave activity.
+    pushPay("GJ-2025-0095101", "2025-01-31", termVictimA.employeeNo, 4120.0);
+    pushPay("GJ-2025-0095102", "2025-02-28", termVictimA.employeeNo, 4215.5);
+    pushPay("GJ-2025-0095103", "2025-03-31", termVictimA.employeeNo, 4180.0, "final pay");
+    pushPay("GJ-2025-0095104", "2025-04-30", termVictimA.employeeNo, 4150.0);
+    pushPay("GJ-2025-0095105", "2025-05-31", termVictimA.employeeNo, 4150.0);
+    pushPay("GJ-2025-0095106", "2025-06-30", termVictimA.employeeNo, 4150.0);
+
+    // Positive P5 Path B (memo-free regime shift): fluctuating hourly pay -> 3 flat runs, zero post-cutoff activity.
+    pushPay("GJ-2025-0095201", "2025-01-31", termVictimB.employeeNo, 3540.25);
+    pushPay("GJ-2025-0095202", "2025-02-28", termVictimB.employeeNo, 3812.75);
+    pushPay("GJ-2025-0095203", "2025-03-31", termVictimB.employeeNo, 3625.0);
+    pushPay("GJ-2025-0095204", "2025-04-30", termVictimB.employeeNo, 3700.0);
+    pushPay("GJ-2025-0095205", "2025-05-31", termVictimB.employeeNo, 3700.0);
+    pushPay("GJ-2025-0095206", "2025-06-30", termVictimB.employeeNo, 3700.0);
+
+    // Counter-decoy P5 #1: approved 1-off severance payout (only 1 post-final entry).
+    pushPay("GJ-2025-0095301", "2025-01-31", sevDecoy.employeeNo, 4000.0);
+    pushPay("GJ-2025-0095302", "2025-02-28", sevDecoy.employeeNo, 4000.0, "final pay");
+    pushPay("GJ-2025-0095303", "2025-03-31", sevDecoy.employeeNo, 8000.0);
+
+    // Counter-decoy P5 #2: approved rehire (fluctuating pay + active expense claim after rehire).
+    pushPay("GJ-2025-0095401", "2025-01-31", rehireDecoy.employeeNo, 3910.0);
+    pushPay("GJ-2025-0095402", "2025-02-28", rehireDecoy.employeeNo, 3980.0, "final pay");
+    pushPay("GJ-2025-0095403", "2025-06-30", rehireDecoy.employeeNo, 4105.5);
+    pushPay("GJ-2025-0095404", "2025-07-31", rehireDecoy.employeeNo, 4240.25);
+    pushPay("GJ-2025-0095405", "2025-08-31", rehireDecoy.employeeNo, 4065.0);
+    pushExp("GJ-2025-0095410", "2025-07-10", "EC-9540", rehireDecoy.employeeNo, 112.4);
+
+    const res = runDetectorsV1OnFree(free, {
+      switches: {
+        ghost_payroll: false,
+        duplicate_ap_altered: false,
+        manual_wires: false,
+        goods_3way_bypass_fast_pay: false,
+        revenue_cutoff_cn: false,
+        price_drift: false,
+        split_po: false,
+        capitalized_opex: false,
+        stock_count_outliers: false,
+        parent_line_splits: false,
+        expense_near_limit: false,
+        payroll_peer_outlier: false,
+        year_end_reclass: false,
+        shell_service_supplier: false,
+        roundtrip_sales_funding: false,
+        duplicate_expense_claim: true,
+        post_termination_payroll: true,
+      },
+    });
+    const byId = new Map(res.map((r) => [r.detectorId, r]));
+
+    // P3 duplicate_expense_claim: catches culpritExp with BOTH halves of best pair at slots 0 & 1; suppresses monthly sub decoy.
+    const dupFindings = byId.get("duplicate_expense_claim")!.findings;
+    expect(dupFindings.map((f) => f.personId)).toEqual([culpritExp.personId]);
+    expect([dupFindings[0]!.txId, dupFindings[0]!.additionalTxIds?.[0]]).toEqual([
+      "GJ-2025-0095001",
+      "GJ-2025-0095002",
+    ]);
+    expect(dupFindings.some((f) => f.personId === subDecoy.personId)).toBe(false);
+
+    // P5 post_termination_payroll: catches BOTH Path A & Path B as scheme-first (empty personId -> victim protected),
+    // targets post-termination payroll entries (not month 0!), and suppresses severance & rehire decoys.
+    const ptFindings = byId.get("post_termination_payroll")!.findings as Array<
+      (typeof dupFindings)[number] & { subject?: { kind: string; id: string } }
+    >;
+    expect(ptFindings.map((f) => f.subject?.id ?? "").sort((a, b) => a.localeCompare(b))).toEqual(
+      [termVictimA.personId, termVictimB.personId].sort((a, b) => a.localeCompare(b)),
+    );
+    expect(ptFindings.every((f) => f.personId === "" && f.subject?.kind === "employee_record")).toBe(true);
+    const fA = ptFindings.find((f) => f.subject?.id === termVictimA.personId)!;
+    expect(fA.txId).toBe("GJ-2025-0095104");
+    const fB = ptFindings.find((f) => f.subject?.id === termVictimB.personId)!;
+    expect(fB.txId).toBe("GJ-2025-0095204");
+    expect(ptFindings.some((f) => f.subject?.id === sevDecoy.personId || f.subject?.id === rehireDecoy.personId)).toBe(
+      false,
+    );
+  } finally {
+    world.oracle.cleanup();
+  }
+});
