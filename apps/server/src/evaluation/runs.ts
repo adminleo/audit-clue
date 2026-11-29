@@ -50,15 +50,22 @@ function ensureTable(cloud: Cloud): Promise<void> {
   return p;
 }
 
-/** The code the evaluation ran on: commit, branch and whether tracked files had uncommitted edits. */
+/**
+ * The code the evaluation ran on: commit, branch and whether tracked files had uncommitted edits. The server image has
+ * no git: there the commit and release tag come from the build (AUDIT_CLUE_COMMIT, AUDIT_CLUE_RELEASE).
+ */
 export function gitState(cwd = ROOT): { commit: string; branch: string; dirty: boolean } {
   const git = (...args: string[]) => {
-    const r = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "ignore" });
-    return r.success ? r.stdout.toString().trim() : null;
+    try {
+      const r = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "ignore" });
+      return r.success ? r.stdout.toString().trim() : null;
+    } catch {
+      return null;
+    }
   };
   return {
-    commit: git("rev-parse", "HEAD") ?? "unknown",
-    branch: git("rev-parse", "--abbrev-ref", "HEAD") ?? "unknown",
+    commit: git("rev-parse", "HEAD") ?? Bun.env.AUDIT_CLUE_COMMIT ?? "unknown",
+    branch: git("rev-parse", "--abbrev-ref", "HEAD") ?? Bun.env.AUDIT_CLUE_RELEASE ?? "unknown",
     dirty: Boolean(git("status", "--porcelain", "--untracked-files=no")),
   };
 }
