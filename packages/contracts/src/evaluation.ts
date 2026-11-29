@@ -4,7 +4,7 @@
  * right). The server is the ground truth; nothing here is guessed.
  */
 import { z } from "zod";
-import { SyntheticEvaluationSummary } from "./synthetic-evaluation.ts";
+import { Rehearsal, SyntheticEvaluationSummary } from "./synthetic-evaluation.ts";
 import { WbCaseState, WbStrength } from "./workbench.ts";
 
 /**
@@ -158,6 +158,8 @@ export const EvalFreeData = z.object({
 export const Evaluation = z.object({
   /** Latest completed synthetic runs on this server. Older reports did not include this field. */
   synthetic: z.array(SyntheticEvaluationSummary).optional(),
+  /** Latest Final rehearsal (state/eval/rehearsal.json); null before the first run. */
+  rehearsal: Rehearsal.nullable().optional(),
   dataset: z.string(),
   team: z.string().nullable(),
   /** The server has released results for this dataset. */
