@@ -8,6 +8,7 @@ import { parse as parseHtml } from "node-html-parser";
 import type { Dataset } from "@audit-clue/contracts";
 import type { Config } from "../config.ts";
 import type { Db } from "../db.ts";
+import { delegationCovers } from "../evidence/proof.ts";
 import { splitCsvLine } from "../ingest/index.ts";
 
 export type Person = {
@@ -189,9 +190,21 @@ export async function loadFacts(cfg: Config, db: Db): Promise<Facts> {
   };
 }
 
-/** A delegation to `personId` covering `day` (YYYY-MM-DD), if any. */
-export function delegationOn(f: Facts, personId: string, day: string): Delegation | null {
-  return f.delegations.find((d) => d.to === personId && d.valid_from <= day && day <= d.valid_to) ?? null;
+/** A delegation to `personId` covering `day` (YYYY-MM-DD), `source`, and `amount` (respecting scope & ceiling), if any. */
+export function delegationOn(
+  f: Facts,
+  personId: string,
+  day: string,
+  source?: string,
+  amount?: number,
+): Delegation | null {
+  return (
+    f.delegations.find(
+      (d) =>
+        d.to === personId &&
+        delegationCovers({ validFrom: d.valid_from, validTo: d.valid_to, scope: d.scope }, day, source, amount),
+    ) ?? null
+  );
 }
 
 export function policy(f: Facts, doc: string, label: RegExp): PolicyRule | null {

@@ -543,12 +543,16 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
   }
   for (const dr of byField(".stores_log")) {
     const acc = byField(".accepted_by").find((a) => a.doc === dr.doc);
+    if (acc?.party?.person_id) dr.item.person_id ??= acc.party.person_id;
     set(
       dr,
       "supports",
       acc ? `${docLabel(dr.doc)} accepted by` : "stores log",
       acc?.party ? who(acc.party) : "no independent receipt",
     );
+    if (acc && acc.item.stance === "neutral") {
+      set(acc, "supports", "stores log", "accepted goods receipt with no stores log entry");
+    }
   }
   for (const dr of byField(".onboarded_by").filter((d) => d.party?.person_id)) {
     const own = owners.find(

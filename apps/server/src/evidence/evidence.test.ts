@@ -2114,3 +2114,253 @@ test("Round 9 evidence: OCR-spaced accounts/IDs, postal abbreviations, and comma
   expect(noisyDisclosed.evidence.filter((e) => e.stance === "supports")).toEqual([]);
   expect(noisyDisclosed.evidence.find((e) => e.field === "disclosure.interest")?.stance).toBe("refutes");
 });
+
+test("Round 11 phantom warehouse receiving collusion: unlogged goods receipt implicates accepting clerk while logged receipt stays neutral", async () => {
+  const dir = {
+    persons: [
+      { person_id: "p-00940", name: "Nora K. Vance" },
+      { person_id: "p-00941", name: "Devon M. Brooks" },
+      { person_id: "p-00942", name: "Samira H. Patel" },
+    ],
+    suppliers: [{ supplier_id: "supplier-00940", name: "Vance Industrial Parts LLC" }],
+  };
+
+  // Positive: Actor A (p-00940) requests PO; Actor B (p-00941) accepts goods receipt with Stores log entry: None recorded.
+  const phantom = await runSyntheticBundle(
+    [
+      {
+        id: "D-PO-PHAN",
+        filename: "purchase_order-940.html",
+        tx_ids: ["GJ-2025-0009401"],
+        content: `<!doctype html><html><head><title>Purchase order PO-94001</title></head><body>
+          <table><tr><th>No.</th><td>PO-94001</td></tr>
+          <tr><th>Supplier</th><td>Vance Industrial Parts LLC</td></tr>
+          <tr><th>Supplier ID</th><td>supplier-00940</td></tr>
+          <tr><th>Requested by</th><td>Nora K. Vance (p-00940)</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-GR-PHAN",
+        filename: "goods_receipt-940.html",
+        tx_ids: ["GJ-2025-0009401"],
+        content: `<!doctype html><html><head><title>Goods receipt GR-94001</title></head><body>
+          <table><tr><th>Purchase order</th><td>PO-94001</td></tr>
+          <tr><th>Supplier</th><td>Vance Industrial Parts LLC</td></tr>
+          <tr><th>Accepted by</th><td>Devon M. Brooks (p-00941)</td></tr>
+          <tr><th>Stores log entry</th><td>None recorded</td></tr></table></body></html>`,
+      },
+    ],
+    dir,
+  );
+  expect(phantom.evidence.find((e) => e.document_id === "D-GR-PHAN" && e.field === "receipt.stores_log")).toMatchObject(
+    { stance: "supports", person_id: "p-00941" },
+  );
+  expect(
+    phantom.evidence.find((e) => e.document_id === "D-GR-PHAN" && e.field === "receipt.accepted_by"),
+  ).toMatchObject({
+    stance: "supports",
+    person_id: "p-00941",
+    compared_to: { source: "stores log", value: "accepted goods receipt with no stores log entry" },
+  });
+  // Innocent AP Clerk C (p-00942) has zero supporting evidence.
+  expect(phantom.evidence.some((e) => e.person_id === "p-00942" && e.stance === "supports")).toBe(false);
+
+  // Counter-decoy (decoy_logged_warehouse_receipt): genuine stores log entry -> 0 supports!
+  const logged = await runSyntheticBundle(
+    [
+      {
+        id: "D-GR-LOGGED",
+        filename: "goods_receipt-941.html",
+        tx_ids: ["GJ-2025-0009402"],
+        content: `<!doctype html><html><head><title>Goods receipt GR-94002</title></head><body>
+          <table><tr><th>Purchase order</th><td>PO-94002</td></tr>
+          <tr><th>Supplier</th><td>Vance Industrial Parts LLC</td></tr>
+          <tr><th>Accepted by</th><td>Devon M. Brooks (p-00941)</td></tr>
+          <tr><th>Stores log entry</th><td>SL-2025-8812 logged by Samira H. Patel (p-00942)</td></tr></table></body></html>`,
+      },
+    ],
+    dir,
+  );
+  expect(logged.evidence.filter((e) => e.stance === "supports")).toEqual([]);
+});
+
+test("Round 11 ERP export normalization: uppercase snake_case ERP headers prove undisclosed vendor shell while neutralizing disclosed ERP vendor", async () => {
+  const dir = {
+    persons: [
+      { person_id: "p-00950", name: "Hector D. Shaw" },
+      { person_id: "p-00951", name: "Lina M. Frost" },
+      { person_id: "p-00952", name: "Gavin P. Holt" },
+    ],
+    suppliers: [
+      { supplier_id: "supplier-00950", name: "Shaw Precision Systems LLC" },
+      { supplier_id: "supplier-00951", name: "Frost Advisory Group LLC" },
+    ],
+  };
+
+  // Positive: ERP-exported vendor master, registry, bank account, personnel file, PO with APPR_OVERRIDE_BY, and empty disclosure.
+  const erpFraud = await runSyntheticBundle(
+    [
+      {
+        id: "D-ERP-VM",
+        filename: "erp_vendor_export-950.csv",
+        tx_ids: ["GJ-2025-0009501"],
+        content: [
+          "Record,ERP_VENDOR_MASTER_EXPORT",
+          "Source,NetSuite",
+          "",
+          "VENDOR_ID,VENDOR_NAME,VEND_REG_NO,VEND_REG_ADDR,VEND_IBAN,VEND_CREATED_BY",
+          'supplier-00950,"Shaw Precision Systems LLC",REG-9501122,"44 Birch Ct, Apt 2; Cedarville",DE89370400440532019500,"Hector D. Shaw (p-00950)"',
+        ].join("\n"),
+      },
+      {
+        id: "D-ERP-REG",
+        filename: "erp_registry_export-950.html",
+        tx_ids: ["GJ-2025-0009501"],
+        content: `<!doctype html><html><head><title>CORP_REGISTRY_EXPORT</title></head><body>
+          <table>
+            <tr><th>VENDOR_ID</th><td>supplier-00950</td></tr>
+            <tr><th>VENDOR_NAME</th><td>Shaw Precision Systems LLC</td></tr>
+            <tr><th>VEND_REG_NO</th><td>REG-9501122</td></tr>
+            <tr><th>REG_OWNER</th><td>Hector D. Shaw (p-00950)</td></tr>
+            <tr><th>VEND_REG_ADDR</th><td>44 Birch Court, Apt 2; Cedarville</td></tr>
+          </table></body></html>`,
+      },
+      {
+        id: "D-ERP-BANK",
+        filename: "erp_bank_export-950.html",
+        tx_ids: ["GJ-2025-0009501"],
+        content: `<!doctype html><html><head><title>BANK_ACCOUNT_EXPORT</title></head><body>
+          <table>
+            <tr><th>BANK_ACCT_NO</th><td>DE89370400440532019500</td></tr>
+            <tr><th>ACCT_HOLDER_NAME</th><td>Shaw Precision Systems LLC</td></tr>
+            <tr><th>BANK_HOLDER_ADDR</th><td>44 Birch Court, Apt 2; Cedarville</td></tr>
+          </table></body></html>`,
+      },
+      {
+        id: "D-ERP-EMP",
+        filename: "erp_emp_export-950.csv",
+        tx_ids: ["GJ-2025-0009501"],
+        content: [
+          "Record,HR_MASTER_EXPORT",
+          "Source,Workday",
+          "",
+          "FIELD,VALUE",
+          "EMP_PERSON_ID,p-00950",
+          "EMP_NAME,Hector D. Shaw",
+          'EMP_HOME_ADDR,"44 Birch Court, Apt 2; Cedarville"',
+          "EMP_BANK_ACCT,DE89370400440532019500",
+        ].join("\n"),
+      },
+      {
+        id: "D-ERP-PO",
+        filename: "erp_po_export-950.html",
+        tx_ids: ["GJ-2025-0009501"],
+        content: `<!doctype html><html><head><title>PO_EXPORT</title></head><body>
+          <table>
+            <tr><th>PO_NUMBER</th><td>PO-95001</td></tr>
+            <tr><th>VENDOR_ID</th><td>supplier-00950</td></tr>
+            <tr><th>VENDOR_NAME</th><td>Shaw Precision Systems LLC</td></tr>
+            <tr><th>REQUESTED_BY_USER</th><td>Hector D. Shaw (p-00950)</td></tr>
+            <tr><th>APPROVED_BY_USER</th><td>Gavin P. Holt (p-00952)</td></tr>
+            <tr><th>APPR_OVERRIDE_BY</th><td>Hector D. Shaw (p-00950)</td></tr>
+          </table></body></html>`,
+      },
+    ],
+    dir,
+  );
+  expect(
+    erpFraud.evidence.some(
+      (e) =>
+        e.document_id === "D-ERP-REG" &&
+        e.field === "registry.owner" &&
+        e.stance === "supports" &&
+        e.person_id === "p-00950",
+    ),
+  ).toBe(true);
+  expect(
+    erpFraud.evidence.some(
+      (e) =>
+        e.document_id === "D-ERP-EMP" &&
+        e.field === "personnel.bank_account" &&
+        e.stance === "supports" &&
+        e.person_id === "p-00950",
+    ),
+  ).toBe(true);
+  expect(
+    erpFraud.evidence.some(
+      (e) =>
+        e.document_id === "D-ERP-PO" &&
+        e.field === "po.approval_override" &&
+        e.stance === "supports" &&
+        e.person_id === "p-00950",
+    ),
+  ).toBe(true);
+  expect(
+    erpFraud.evidence.some(
+      (e) =>
+        e.document_id === "D-ERP-VM" &&
+        e.field === "supplier.onboarded_by" &&
+        e.stance === "supports" &&
+        e.person_id === "p-00950",
+    ),
+  ).toBe(true);
+  expect(erpFraud.evidence.filter((e) => e.confidence <= 0.3)).toEqual([]);
+
+  // Counter-decoy (decoy_erp_export_disclosed_vendor): ERP-exported disclosed supplier stays neutralized (0 supports).
+  const erpDisclosed = await runSyntheticBundle(
+    [
+      {
+        id: "D-ERP-VM-DEC",
+        filename: "erp_vendor_export-951.csv",
+        tx_ids: ["GJ-2025-0009511"],
+        content: [
+          "Record,ERP_VENDOR_MASTER_EXPORT",
+          "Source,NetSuite",
+          "",
+          "VENDOR_ID,VENDOR_NAME,VEND_REG_NO,VEND_REG_ADDR,VEND_IBAN,VEND_CREATED_BY",
+          'supplier-00951,"Frost Advisory Group LLC",REG-9511122,"88 Pine St; Oakridge",DE89370400440532019511,"Lina M. Frost (p-00951)"',
+        ].join("\n"),
+      },
+      {
+        id: "D-ERP-REG-DEC",
+        filename: "erp_registry_export-951.html",
+        tx_ids: ["GJ-2025-0009511"],
+        content: `<!doctype html><html><head><title>CORP_REGISTRY_EXPORT</title></head><body>
+          <table>
+            <tr><th>VENDOR_ID</th><td>supplier-00951</td></tr>
+            <tr><th>VENDOR_NAME</th><td>Frost Advisory Group LLC</td></tr>
+            <tr><th>REG_OWNER</th><td>Lina M. Frost (p-00951)</td></tr>
+          </table></body></html>`,
+      },
+      {
+        id: "D-ERP-EMP-DEC",
+        filename: "erp_emp_export-951.csv",
+        tx_ids: ["GJ-2025-0009511"],
+        content: [
+          "Record,HR_MASTER_EXPORT",
+          "Source,Workday",
+          "",
+          "FIELD,VALUE",
+          "EMP_PERSON_ID,p-00951",
+          "EMP_NAME,Lina M. Frost",
+          'EMP_HOME_ADDR,"88 Pine St; Oakridge"',
+          "EMP_BANK_ACCT,DE89370400440532019511",
+        ].join("\n"),
+      },
+      {
+        id: "D-ERP-DISC-DEC",
+        filename: "erp_disclosures_export-951.csv",
+        tx_ids: ["GJ-2025-0009511"],
+        content: [
+          "Record,DISCLOSURE_EXPORT",
+          "Source,Workday",
+          "",
+          "FILED_DT,EMP_NAME,VENDOR_NAME,VENDOR_ID,INTEREST_NATURE",
+          '2024-05-01,"Lina M. Frost (p-00951)","Frost Advisory Group LLC",supplier-00951,Owner',
+        ].join("\n"),
+      },
+    ],
+    dir,
+  );
+  expect(erpDisclosed.evidence.filter((e) => e.stance === "supports")).toEqual([]);
+  expect(erpDisclosed.evidence.find((e) => e.field === "disclosure.interest")?.stance).toBe("refutes");
+});

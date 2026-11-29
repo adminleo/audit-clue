@@ -37,6 +37,7 @@ import { join } from "node:path";
 import { type Dataset, Lead, type PatternId } from "@audit-clue/contracts";
 import type { FreeRecords, LedgerLine } from "../benchmark/types.ts";
 import type { Db } from "../db.ts";
+import { delegationCovers, type DelegationWindow } from "../evidence/proof.ts";
 import { inside } from "../safe-path.ts";
 import { canonicalLedger } from "./memo.ts";
 import { type SchemeFinding, schemeFirst } from "./scheme-first.ts";
@@ -499,14 +500,14 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
   const extractCustName = (memo: string): string | null => matchCustName(memo);
   const extractInvTokens = (memo: string): string[] => memo.match(/[A-Za-z0-9][\w/-]*\d[\w/-]*/g) ?? [];
 
-  // Delegations map
-  const delegs = new Map<string, Array<[string, string]>>();
+  // Delegations map (date window + scope/amount ceiling)
+  const delegs = new Map<string, DelegationWindow[]>();
   for (const d of free.delegations) {
     const to = d.to.match(PERSON_ID_RE)?.[1];
-    if (to) pushMap(delegs, to, [d.validFrom, d.validTo]);
+    if (to) pushMap(delegs, to, { validFrom: d.validFrom, validTo: d.validTo, scope: d.scope });
   }
-  const isDelegated = (pid: string, day: string) =>
-    (delegs.get(pid) ?? []).some(([from, to]) => from <= day && day <= to);
+  const isDelegated = (pid: string, day: string, source?: string, amount?: number) =>
+    (delegs.get(pid) ?? []).some((d) => delegationCovers(d, day, source, amount));
 
   const rawMemoByTx = new Map<string, string>();
   for (const l of records.ledger) {
@@ -868,7 +869,10 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       for (const [payee, rawRows] of propByPayee) {
         const rows = [...rawRows].sort((a, b) => a.date.localeCompare(b.date) || a.txId.localeCompare(b.txId));
         const anySelfOpen = rows.some(
-          (r) => r.preparerId && r.approverId === r.preparerId && !isDelegated(r.preparerId, r.date),
+          (r) =>
+            r.preparerId &&
+            r.approverId === r.preparerId &&
+            !isDelegated(r.preparerId, r.date, r.source, r.totalDebit || r.totalCredit),
         );
         if (anySelfOpen) continue;
         const allRent = rows.every(
@@ -902,7 +906,9 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       for (const [k, rawRows] of byPrepPayee) {
         const [pid, srcLower, payee] = k.split("|") as [string, string, string];
         const rows = [...rawRows].sort((a, b) => a.date.localeCompare(b.date) || a.txId.localeCompare(b.txId));
-        const selfOpen = rows.filter((r) => r.approverId === r.preparerId && !isDelegated(pid, r.date));
+        const selfOpen = rows.filter(
+          (r) => r.approverId === r.preparerId && !isDelegated(pid, r.date, r.source, r.totalDebit || r.totalCredit),
+        );
         const isTreasOrProp = srcLower === "treasury" || srcLower === "property";
         const unusualAcc = rows.filter((r) => r.lines.some((l) => /FREIGHT|GENERAL/i.test(l.account)));
         const triggersGeneral =
@@ -1632,15 +1638,15 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
           nearFy &&
           Boolean(e.preparerId) &&
           e.preparerId === e.approverId &&
-          !isDelegated(e.preparerId!, e.date);
+          !isDelegated(e.preparerId!, e.date, e.source, e.totalDebit || e.totalCredit);
         const apOpex = e.source !== "General" && OPEX_MEMO.test(memoText) && !CAPEX_PROJECT_MEMO.test(memoText);
         if (genOpexReclass || apOpex) {
-          // Respect valid delegation for self-approved General journals only when NOT clearly routine opex.
+          // Respect valid delegation (date + scope + ceiling) for self-approved General journals only when NOT clearly routine opex.
           if (
             genOpexReclass &&
             e.preparerId &&
             e.preparerId === e.approverId &&
-            isDelegated(e.preparerId, e.date) &&
+            isDelegated(e.preparerId, e.date, e.source, e.totalDebit || e.totalCredit) &&
             !OPEX_MEMO.test(memoText)
           ) {
             continue;
@@ -2075,7 +2081,7 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
           !e.lines.some(
             (l) => l.credit > 0 && (isCashAcct(l.account) || isApAcct(l.account) || /payable/i.test(l.account)),
           ) &&
-          !isDelegated(e.preparerId, e.date),
+          !isDelegated(e.preparerId, e.date, e.source, e.totalDebit || e.totalCredit),
       );
 
       // Path B: year-end cluster (>= 2 General journals within 0..30d before FYE by same preparer) debiting an
@@ -2084,6 +2090,12 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
       for (const e of allEntries) {
         if (!e.preparerId || !isGeneralJournal(e.source) || reversedEntries.has(e.txId)) continue;
         if (isReversalOrClosing(`${e.rawMemo} ${e.memo}`)) continue;
+        if (
+          e.approverId === e.preparerId &&
+          isDelegated(e.preparerId, e.date, e.source, e.totalDebit || e.totalCredit)
+        ) {
+          continue;
+        }
         const daysToFye = daysBetween(e.date, fyEnd);
         if (!Number.isFinite(daysToFye) || daysToFye < 0 || daysToFye > 30) continue;
         const hasTargetDr = e.lines.some((l) => l.debit > 0 && isReclassTargetAcct(l.account));
@@ -2848,7 +2860,9 @@ export function runDetectorsV1OnFree(records: FreeRecords, opts: DetectorV1Optio
         const isSingleSelfOrUnapproved =
           sorted.length === 1 &&
           top.amt >= minSingleHuge &&
-          (!top.e.approverId || (top.e.approverId === pid && !isDelegated(pid, top.e.date)));
+          (!top.e.approverId ||
+            (top.e.approverId === pid &&
+              !isDelegated(pid, top.e.date, top.e.source, top.e.totalDebit || top.e.totalCredit)));
         if (isCluster || isSingleSelfOrUnapproved) {
           flaggedPrep.push({ pid, recs: sorted });
         }

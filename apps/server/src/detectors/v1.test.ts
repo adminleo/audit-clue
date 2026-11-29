@@ -2981,3 +2981,127 @@ test("Round 10 post_termination_payroll (P5) catches final_marker with trailing 
     world.oracle.cleanup();
   }
 });
+
+test("Round 11 out-of-scope delegation abuse: catches narrow Expense delegation abused on USD 46,800 General reclass while suppressing in-scope boundary delegation", () => {
+  const world = generateSyntheticCompany({
+    ...DEFAULT_PROFILES[0]!,
+    seed: 95301,
+    companyName: "Round Eleven Delegation Scope Corp",
+  });
+  try {
+    const free = structuredClone(world.freeRecords);
+    const abuser = free.staff[4]!;
+    const legitMgr = free.staff[5]!;
+    const cfo = free.staff[0]!;
+    const testPids = new Set([abuser.personId, legitMgr.personId]);
+    free.ledger = free.ledger.filter(
+      (l) =>
+        !(
+          l.source === "General" &&
+          ((l.preparerId && testPids.has(l.preparerId)) || (l.approverId && testPids.has(l.approverId)))
+        ),
+    );
+    free.delegations = free.delegations.filter(
+      (d) => !d.to.includes(abuser.personId) && !d.to.includes(legitMgr.personId),
+    );
+
+    // Abuser holds a narrow Expense Claims delegation up to USD 1,500 — abuses it on a USD 46,800 General Fixed Asset reclass.
+    free.delegations.push(
+      {
+        from: `${cfo.name} (${cfo.personId})`,
+        to: `${abuser.name} (${abuser.personId})`,
+        validFrom: "2025-12-01",
+        validTo: "2025-12-31",
+        scope: "Expense Claims up to USD 1,500",
+      },
+      // Counter-decoy: legitMgr holds an in-scope General journals delegation up to USD 50,000, acting on exact boundary dates.
+      {
+        from: `${cfo.name} (${cfo.personId})`,
+        to: `${legitMgr.name} (${legitMgr.personId})`,
+        validFrom: "2025-12-20",
+        validTo: "2025-12-31",
+        scope: "General journals up to USD 50,000",
+      },
+    );
+
+    const pushReclass = (txId: string, date: string, actor: (typeof free.staff)[number], amt: number, memo: string) => {
+      free.ledger.push(
+        {
+          entryNumber: txId,
+          line: 1,
+          lineId: `${txId}-1`,
+          parentLineId: `${txId}-1`,
+          postingDate: date,
+          source: "General",
+          documentNumber: `JV-${txId.slice(-4)}`,
+          memo,
+          account: "1600 Fixed assets - equipment",
+          debit: amt,
+          credit: 0,
+          preparer: actor.name,
+          approver: actor.name,
+          preparerId: actor.personId,
+          approverId: actor.personId,
+        },
+        {
+          entryNumber: txId,
+          line: 2,
+          lineId: `${txId}-2`,
+          parentLineId: `${txId}-1`,
+          postingDate: date,
+          source: "General",
+          documentNumber: `JV-${txId.slice(-4)}`,
+          memo,
+          account: "6400 Operating expense",
+          debit: 0,
+          credit: amt,
+          preparer: actor.name,
+          approver: actor.name,
+          preparerId: actor.personId,
+          approverId: actor.personId,
+        },
+      );
+    };
+
+    pushReclass("GJ-2025-0095301", "2025-12-27", abuser, 46_800, "Year-end capitalization reclass");
+    // Boundary dates validFrom (2025-12-20) and validTo (2025-12-31) within USD 50,000 General delegation.
+    pushReclass("GJ-2025-0095302", "2025-12-20", legitMgr, 18_500, "Approved capital project allocation");
+    pushReclass("GJ-2025-0095303", "2025-12-31", legitMgr, 22_000, "Approved capital project allocation");
+
+    const res = runDetectorsV1OnFree(free, {
+      switches: {
+        ghost_payroll: false,
+        duplicate_ap_altered: false,
+        manual_wires: false,
+        goods_3way_bypass_fast_pay: false,
+        revenue_cutoff_cn: false,
+        price_drift: false,
+        split_po: false,
+        capitalized_opex: true,
+        stock_count_outliers: false,
+        parent_line_splits: false,
+        expense_near_limit: false,
+        payroll_peer_outlier: false,
+        year_end_reclass: true,
+        shell_service_supplier: false,
+        roundtrip_sales_funding: false,
+        duplicate_expense_claim: false,
+        post_termination_payroll: false,
+        year_end_reserve_release: false,
+        split_expense_claim: false,
+        supplier_velocity_shift: false,
+        offcycle_payroll: false,
+        invoice_overpayment: false,
+        deferred_revenue_release: false,
+      },
+    });
+    const yr = res.find((r) => r.detectorId === "year_end_reclass")!.findings;
+    const cap = res.find((r) => r.detectorId === "capitalized_opex")!.findings;
+    expect(yr.some((f) => f.personId === abuser.personId && f.txId === "GJ-2025-0095301")).toBe(true);
+    expect(cap.some((f) => f.personId === abuser.personId && f.txId === "GJ-2025-0095301")).toBe(true);
+    expect(yr.some((f) => f.personId === legitMgr.personId)).toBe(false);
+    expect(cap.some((f) => f.personId === legitMgr.personId)).toBe(false);
+  } finally {
+    world.oracle.cleanup();
+  }
+});

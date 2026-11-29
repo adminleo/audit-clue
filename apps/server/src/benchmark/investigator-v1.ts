@@ -9,7 +9,7 @@
 import type { EvidenceItem, Lead } from "@audit-clue/contracts";
 import { buildEvidence, type Directory, type EntryOwner } from "../evidence/build.ts";
 import { readBundle } from "../evidence/index.ts";
-import { checkProof, type ProofVerdict } from "../evidence/proof.ts";
+import { checkProof, delegationCovers, type DelegationWindow, type ProofVerdict } from "../evidence/proof.ts";
 import type { DocFacts } from "../evidence/types.ts";
 import { runPeerAnomalyDetection } from "../detectors/anomaly.ts";
 import { buildLongestMatcher } from "../detectors/memo.ts";
@@ -99,17 +99,22 @@ const zScore = (k: number, n: number, p: number) =>
 const PERSON_IN_LABEL = /\((p-\d+)\)/;
 const DAY = 86_400_000;
 
-/** Windows [from, to] in which each person approves on someone's behalf (delegations register). */
-function delegationWindows(free: FreeRecords) {
-  const out = new Map<string, [string, string][]>();
+/** Windows (dates + scope/limit) in which each person approves on someone's behalf (delegations register). */
+function delegationWindows(free: FreeRecords): Map<string, DelegationWindow[]> {
+  const out = new Map<string, DelegationWindow[]>();
   for (const d of free.delegations) {
     const p = d.to.match(PERSON_IN_LABEL)?.[1];
-    if (p) pushMap(out, p, [d.validFrom, d.validTo]);
+    if (p) pushMap(out, p, { validFrom: d.validFrom, validTo: d.validTo, scope: d.scope });
   }
   return out;
 }
-const outsideWindows = (windows: Map<string, [string, string][]>, p: string, day: string) =>
-  !(windows.get(p) ?? []).some(([f, t]) => f <= day && day <= t);
+const outsideWindows = (
+  windows: Map<string, DelegationWindow[]>,
+  p: string,
+  day: string,
+  source?: string,
+  amount?: number,
+) => !(windows.get(p) ?? []).some((w) => delegationCovers(w, day, source, amount));
 
 /** Approval limit per person from the authority matrix (by title); unlimited / unknown = none. */
 function approvalLimits(free: FreeRecords): Map<string, number> {
@@ -154,7 +159,7 @@ function expenseNearLimit(free: FreeRecords, all: Entry[], personByEmp: Map<stri
  * Manual cash payments (not AP, payroll or claims) whose memo names no supplier in the master, prepared outside the
  * preparer's delegation windows.
  */
-function offBookPayments(all: Entry[], windows: Map<string, [string, string][]>): CandidateLead[] {
+function offBookPayments(all: Entry[], windows: Map<string, DelegationWindow[]>): CandidateLead[] {
   const manual = all.filter(
     (e) =>
       e.prepId &&
@@ -170,7 +175,7 @@ function offBookPayments(all: Entry[], windows: Map<string, [string, string][]>)
   for (const e of manual) pushMap(byPrep, e.prepId!, e);
   return [...byPrep].flatMap(([p, ws]) => {
     const hits = ws
-      .filter((e) => outsideWindows(windows, p, e.day))
+      .filter((e) => outsideWindows(windows, p, e.day, e.source, Math.max(e.debit, e.credit)))
       .sort((a, b) => Number(b.apprId === p) - Number(a.apprId === p) || b.credit - a.credit);
     if (!hits.length) return [];
     const self = hits.filter((e) => e.apprId === p).length;
@@ -347,7 +352,7 @@ function splitUnderLimit(free: FreeRecords, all: Entry[]): CandidateLead[] {
  * Window dressing: manual journals near year-end moving amounts out of expenses into assets, approved by their own
  * preparer outside every delegation window. No money leaves: the misstatement itself is the gain.
  */
-function windowDressing(free: FreeRecords, all: Entry[], windows: Map<string, [string, string][]>): CandidateLead[] {
+function windowDressing(free: FreeRecords, all: Entry[], windows: Map<string, DelegationWindow[]>): CandidateLead[] {
   const fye = Date.parse(free.fiscalYearEnd);
   const hits = all.filter(
     (e) =>
@@ -356,7 +361,7 @@ function windowDressing(free: FreeRecords, all: Entry[], windows: Map<string, [s
       Math.abs(fye - Date.parse(e.day)) <= 30 * DAY &&
       e.drAccts.some((a) => /asset/i.test(a)) &&
       !e.crAccts.some((a) => /cash|payable/i.test(a)) &&
-      outsideWindows(windows, e.prepId, e.day),
+      outsideWindows(windows, e.prepId, e.day, e.source, Math.max(e.debit, e.credit)),
   );
   const byPrep = new Map<string, Entry[]>();
   for (const e of hits) pushMap(byPrep, e.prepId!, e);
@@ -592,6 +597,7 @@ export function makeInvestigator(
     async run(free: FreeRecords, oracle: BenchmarkOracle, budget: number): Promise<InvestigatorResult> {
       const all = entries(free, source === "families");
       const entryDate = new Map(all.map((e) => [e.id, e.day]));
+      const entryMeta = new Map(all.map((e) => [e.id, { source: e.source, amount: Math.max(e.debit, e.credit) }]));
       const personByEmp = new Map(free.staff.map((p) => [p.employeeNo, p.personId]));
       const windows = delegationWindows(free);
       const { families, dressing } =
@@ -692,7 +698,7 @@ export function makeInvestigator(
         if (planned && read.length) {
           const sofar = buildEvidence(docs, { dataset: "practice", directory, entryOwners });
           const cited = new Set<string>();
-          for (const v of proveEveryone(sofar.evidence, sofar, docs, txOfDoc, entryDate, windows)) {
+          for (const v of proveEveryone(sofar.evidence, sofar, docs, txOfDoc, entryDate, entryMeta, windows)) {
             const hasConcealment = v.verdict.checks.find((c) => c.id === "concealment")?.ok === true;
             const settledMisstatement =
               v.verdict.verdict === "strong" && hasConcealment && dressingWho.has(v.personId) && v.txIds.includes(txId);
@@ -706,7 +712,7 @@ export function makeInvestigator(
       }
 
       const built = buildEvidence(docs, { dataset: "practice", directory, entryOwners });
-      const verdicts = proveEveryone(built.evidence, built, docs, txOfDoc, entryDate, windows);
+      const verdicts = proveEveryone(built.evidence, built, docs, txOfDoc, entryDate, entryMeta, windows);
       // Acting together: concealment shown in the same request bundle as a proven case. A person record created
       // without an HR action by someone accused (a ghost) or a terminated employee whose payroll account was
       // redirected by someone else is an instrument/victim, never a culprit or partner.
@@ -769,6 +775,7 @@ export function makeInvestigator(
               received: new Set(documentIds),
               docText: new Map(docs.map((d) => [d.ref.document_id ?? "", d.text])),
               entryDate,
+              entryMeta,
               delegations: windows,
             },
           );
@@ -821,7 +828,8 @@ function proveEveryone(
   docs: DocFacts[],
   txOfDoc: Map<string, Set<string>>,
   entryDate: Map<string, string>,
-  windows: Map<string, [string, string][]>,
+  entryMeta: Map<string, { source?: string; amount?: number }>,
+  windows: Map<string, DelegationWindow[]>,
 ): { personId: string; txIds: string[]; documentIds: string[]; verdict: ProofVerdict }[] {
   const people = [...new Set(evidence.filter((e) => e.stance === "supports" && e.person_id).map((e) => e.person_id!))];
   return people.map((personId) => {
@@ -854,6 +862,7 @@ function proveEveryone(
         received: new Set(docs.flatMap((d) => (d.ref.document_id ? [d.ref.document_id] : []))),
         docText: new Map(docs.map((d) => [d.ref.document_id ?? "", d.text])),
         entryDate,
+        entryMeta,
         delegations: windows,
       },
     );
