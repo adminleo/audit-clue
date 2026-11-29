@@ -54,13 +54,28 @@ export function parseCsv(text: string): ParsedDoc {
     textParts.push(block[headerIdx] ?? "", ...rows.map((r) => r.join(" | ")));
   }
 
-  // A single one-row table is a record (supplier master, onboarding form): read it as label → value too.
-  if (tables.length === 1 && tables[0]!.rows.length === 1) {
-    const t = tables[0]!;
-    t.columns.forEach((label, i) => {
-      const value = t.rows[0]![i] ?? "";
-      if (label && value) fields.push({ label, value, page: null });
-    });
+  // One-row record tables (supplier master, personnel export) and 2-column FIELD/VALUE exports read as label → value too.
+  for (const t of tables) {
+    if (
+      t.columns.length === 2 &&
+      /^(?:field|key|attribute|label|property|column|parameter)$/i.test(t.columns[0] ?? "") &&
+      /^(?:value|val|data|entry|content)$/i.test(t.columns[1] ?? "")
+    ) {
+      for (const r of t.rows) {
+        const label = r[0] ?? "";
+        const value = r[1] ?? "";
+        if (label && value) fields.push({ label, value, page: null });
+      }
+    } else if (
+      t.rows.length === 1 &&
+      (tables.length === 1 ||
+        !t.columns.some((c) => /^(?:changed[\s_]by|hr[\s_]action|stores[\s_]log|contract[\s_]type)$/i.test(c)))
+    ) {
+      t.columns.forEach((label, i) => {
+        const value = t.rows[0]![i] ?? "";
+        if (label && value) fields.push({ label, value, page: null });
+      });
+    }
   }
 
   return {

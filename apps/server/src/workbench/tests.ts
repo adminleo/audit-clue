@@ -57,7 +57,14 @@ const NEAR_Z = 3;
 const MIN_REPEATS = 3;
 const REPEAT_FACTOR = 3;
 const MIN_OWN_PAYEES = 3;
-const TAX_PAYEE = /\b(revenue|tax|treasury|customs|irs)\b/i;
+const TAX_PAYEE = /\b(revenue|tax|treasury|customs|irs|comptroller|hmrc|finanzamt|municipality|county\s+assessor)\b/i;
+const TREASURY_DEBT_ACCT =
+  /\b(interest|debt|loan|credit\s+facility|notes?\s+payable|bonds?\s+payable|bank\s+charges?|financing|dividend|revolver|term\s+loan|mortgage)\b/i;
+const TREASURY_DEBT_MEMO =
+  /\b(interest|principal|repayment|loan|credit\s+facility|revolver|syndicated|bond\s+coupon|dividend|debt\s+service|bank\s+fee|commitment\s+fee|lender)\b/i;
+const RENT_ACCT = /\b(rent|lease|occupancy)\b/i;
+const RENT_MEMO = /\b(rent|lease|landlord|lessor)\b/i;
+const CAPEX_REAL_ESTATE_ACCT = /\b(land|buildings?)\b/i;
 const SERVICE_ACCOUNT = /service|installation|maintenance|support/i;
 
 /** "Source account SERVICE REVENUE 001 Product sales" → "Product sales". */
@@ -147,7 +154,7 @@ const paySpike: TestDef = {
 
 // ---- approvals: own entries, and above the role's limit ---------------------------------------
 
-const SELF_SQL = `SELECT tx_id AS tx, toString(min(posting_date)) AS day, any(preparer_id) AS p, toUInt32(count()) AS lines,
+const SELF_SQL = `SELECT tx_id AS tx, toString(min(posting_date)) AS day, toString(any(source)) AS src, any(preparer_id) AS p, toUInt32(count()) AS lines,
   sum(toFloat64(ifNull(debit, 0))) AS amt, any(memo) AS memo
 FROM ledger WHERE preparer_id IS NOT NULL AND preparer_id = approver_id GROUP BY tx_id`;
 
@@ -156,9 +163,15 @@ const selfApproval: TestDef = {
   rule_id: "doa-journals",
   title: "Entries approved by the person who prepared them",
   async run(f) {
-    const rows = await f.db.rows<{ tx: string; day: string; p: string; lines: number; amt: number; memo: string }>(
-      SELF_SQL,
-    );
+    const rows = await f.db.rows<{
+      tx: string;
+      day: string;
+      src: string;
+      p: string;
+      lines: number;
+      amt: number;
+      memo: string;
+    }>(SELF_SQL);
     return run(
       {
         test_id: this.test_id,
@@ -166,11 +179,11 @@ const selfApproval: TestDef = {
         title: this.title,
         population: await count(f, "approver_id IS NOT NULL"),
         unit: "approved lines",
-        rule: "Preparer and approver are the same person; a written delegation covering that day explains it.",
+        rule: "Preparer and approver are the same person; a written delegation covering that day, scope, and amount explains it.",
         query: SELF_SQL,
       },
       rows.map((r) => {
-        const d = delegationOn(f, r.p, r.day);
+        const d = delegationOn(f, r.p, r.day, r.src, r.amt);
         return {
           key: r.tx,
           tx_ids: [r.tx],
@@ -211,7 +224,7 @@ const overLimit: TestDef = {
       const title = f.people.get(r.a)?.title;
       const limit = title === undefined ? undefined : f.limits.get(title);
       if (limit === undefined || r.amt <= limit) continue;
-      const d = delegationOn(f, r.a, r.day);
+      const d = delegationOn(f, r.a, r.day, r.source, r.amt);
       hits.push({
         key: r.tx,
         tx_ids: [r.tx],
@@ -319,18 +332,30 @@ const expenseNearLimit: TestDef = {
 
 // ---- payments by journal to payees missing from the supplier list -------------------------------
 
-const JOURNAL_PAY_SQL = `SELECT tx_id AS tx, toString(min(posting_date)) AS day, any(memo) AS memo, any(preparer_id) AS p,
-  any(approver_id) AS a, toUInt32(count()) AS lines, sumIf(toFloat64(ifNull(credit, 0)), account ILIKE '%cash%') AS amt
-FROM ledger WHERE source = 'General' GROUP BY tx_id HAVING amt > 0`;
+const JOURNAL_PAY_SQL = `SELECT tx_id AS tx, toString(min(posting_date)) AS day, toString(any(source)) AS src, any(memo) AS memo,
+  any(preparer_id) AS p, any(approver_id) AS a, toUInt32(count()) AS lines,
+  groupArrayIf(toString(account), ifNull(debit, 0) > 0) AS dr_accts,
+  sumIf(toFloat64(ifNull(credit, 0)),
+    (account ILIKE '%cash%' OR account ILIKE '%bank%' OR account ILIKE '%checking%')
+    AND NOT (account ILIKE '%fee%' OR account ILIKE '%charge%' OR account ILIKE '%interest%'
+      OR account ILIKE '%loan%' OR account ILIKE '%payable%' OR account ILIKE '%receivable%')) AS amt
+FROM ledger WHERE source IN ('General', 'Treasury', 'Property') GROUP BY tx_id HAVING amt > 0`;
 
 const CONNECTORS = new Set(["of", "and", "the", "for", "de", "du", "&"]);
 
 /** "Wire payment - State Department of Revenue sales tax" → "State Department of Revenue": up to the first
- * lower-case word that is not a connector. */
+ * lower-case word that is not a connector, dash separator, or period marker. */
 export function payeeOf(memo: string): string {
-  const rest = memo.replace(/^.*?(wire payment|payment|transfer)\s*-\s*/i, "");
+  const rest = memo.replace(
+    /^.*?(?:wire\s+payment|wire\s+transfer|manual\s+wire|treasury\s+wire|property\s+wire|bank\s+transfer|wire|payment|transfer|ach|disbursement)\s*[-:]\s*/i,
+    "",
+  );
   const words = rest.split(/\s+/);
-  const cut = words.findIndex((w, i) => i > 0 && /^[a-z]/.test(w) && !CONNECTORS.has(w));
+  const cut = words.findIndex(
+    (w, i) =>
+      i > 0 &&
+      ((/^[a-z]/.test(w) && !CONNECTORS.has(w)) || /^[-–—]$/.test(w) || /^(?:Q[1-4]|#\d|\d{4}-\d{2})$/i.test(w)),
+  );
   return (cut === -1 ? words : words.slice(0, cut)).join(" ").trim();
 }
 
@@ -342,24 +367,76 @@ const journalPayments: TestDef = {
     const rows = await f.db.rows<{
       tx: string;
       day: string;
+      src: string;
       memo: string;
       p: string | null;
       a: string | null;
       lines: number;
+      dr_accts: string[];
       amt: number;
     }>(JOURNAL_PAY_SQL);
     const suppliers = f.suppliers.map((s) => s.toLowerCase());
+    const disclosed = new Set(f.disclosures.map((d) => d.supplier.toLowerCase()));
+    const median = (values: number[]) => {
+      const s = [...values].sort((a, b) => a - b);
+      const mid = s.length >> 1;
+      return !s.length ? 0 : s.length % 2 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2;
+    };
     const pays = rows.flatMap((r) => {
       const payee = payeeOf(r.memo);
       if (!payee || suppliers.some((s) => r.memo.toLowerCase().includes(s))) return [];
-      const known = TAX_PAYEE.test(payee)
+      const alone = !!r.p && r.p === r.a && !delegationOn(f, r.p, r.day, r.src, r.amt);
+      const isTax = TAX_PAYEE.test(payee) || r.dr_accts.some((a) => /\bproperty\s+tax\b/i.test(a));
+      const isTreasuryDebt =
+        r.src === "Treasury" &&
+        !alone &&
+        r.dr_accts.some((a) => TREASURY_DEBT_ACCT.test(a)) &&
+        TREASURY_DEBT_MEMO.test(r.memo);
+      const known = isTax
         ? "tax authority"
         : f.lessors.has(payee.toLowerCase())
           ? "lessor in the rent records"
-          : null;
+          : !alone && disclosed.has(payee.toLowerCase())
+            ? "disclosed related party in the disclosures register"
+            : isTreasuryDebt
+              ? "treasury financing or debt-service obligation"
+              : null;
       // The preparer starts the payment; an approver who only signed it off is shown, not suspected.
-      return [{ r, payee, actor: r.p ?? r.a, known }];
+      return [{ r, payee, actor: r.p ?? r.a, alone, known }];
     });
+    // Evaluate Property recurring rent/lease schedules across ALL preparers (alternating clerks must not break
+    // a landlord's monthly/quarterly cadence) and single real-estate capital acquisitions.
+    const propByPayee = new Map<string, typeof pays>();
+    for (const item of pays) {
+      if (item.known || item.r.src !== "Property") continue;
+      const list = propByPayee.get(item.payee);
+      if (list) list.push(item);
+      else propByPayee.set(item.payee, [item]);
+    }
+    for (const group of propByPayee.values()) {
+      if (group.some((item) => item.alone)) continue;
+      const sorted = [...group].sort((a, b) => a.r.day.localeCompare(b.r.day) || a.r.tx.localeCompare(b.r.tx));
+      const allRent = sorted.every(
+        (item) => item.r.dr_accts.some((a) => RENT_ACCT.test(a)) && RENT_MEMO.test(item.r.memo),
+      );
+      const gaps: number[] = [];
+      for (let i = 0; i < sorted.length - 1; i++) {
+        const g = Math.round((Date.parse(sorted[i + 1]!.r.day) - Date.parse(sorted[i]!.r.day)) / 86_400_000);
+        if (Number.isFinite(g) && g > 0) gaps.push(g);
+      }
+      const medGap = median(gaps);
+      const isRegularMonthlyRent =
+        allRent && sorted.length >= 4 && medGap >= 25 && medGap <= 35 && gaps.every((g) => Math.abs(g - medGap) <= 7);
+      const isRegularQuarterlyRent =
+        allRent && sorted.length >= 3 && medGap >= 80 && medGap <= 100 && gaps.every((g) => Math.abs(g - medGap) <= 10);
+      const isSingleRealEstateCapex =
+        sorted.length === 1 && sorted[0]!.r.dr_accts.some((a) => CAPEX_REAL_ESTATE_ACCT.test(a));
+      if (isRegularMonthlyRent || isRegularQuarterlyRent) {
+        for (const item of group) item.known = "recurring lease or rent schedule";
+      } else if (isSingleRealEstateCapex) {
+        for (const item of group) item.known = "single real-estate capital acquisition";
+      }
+    }
     // How often each preparer paid each unlisted payee, against what is usual for them: their median over three or
     // more such payees, else the company's. A payee several preparers pay is the company's, not tied to one person.
     const paid = new Map<string, Map<string, number>>();
@@ -371,20 +448,16 @@ const journalPayments: TestDef = {
       paid.set(actor, byPayee);
       preparersOf.set(payee, (preparersOf.get(payee) ?? new Set()).add(actor));
     }
-    const median = (values: number[]) => {
-      const s = [...values].sort((a, b) => a - b);
-      const mid = s.length >> 1;
-      return !s.length ? 0 : s.length % 2 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2;
-    };
     const company = median([...paid.values()].flatMap((m) => [...m.values()]));
     const usualFor = new Map(
       [...paid].map(([p, m]) => [p, m.size >= MIN_OWN_PAYEES ? median([...m.values()]) : company] as const),
     );
-    const hits: Hit[] = pays.map(({ r, payee, actor, known }) => {
+    const hits: Hit[] = pays.map(({ r, payee, actor, alone, known }) => {
       const times = actor ? (paid.get(actor)?.get(payee) ?? 0) : 0;
       const usual = (actor && usualFor.get(actor)) || company;
+      const isTreasOrProp = r.src === "Treasury" || r.src === "Property";
       const unusual = times >= MIN_REPEATS && times >= REPEAT_FACTOR * usual;
-      const alone = !!r.p && r.p === r.a && !delegationOn(f, r.p, r.day);
+      const repeatedTreasOrProp = isTreasOrProp && times >= 2;
       const preparers = preparersOf.get(payee)?.size ?? 0;
       return {
         key: r.tx,
@@ -400,11 +473,11 @@ const journalPayments: TestDef = {
             ? null
             : preparers > 1
               ? `paid by ${preparers} different preparers: not tied to one person`
-              : unusual
+              : repeatedTreasOrProp || unusual
                 ? null
                 : `paid about as often as the preparer's other unlisted payees (${times}×, usually ${usual}×)`),
         detail: `${payee} · ${r.memo}`,
-        meta: { payee, times, usual },
+        meta: { payee, source: r.src, times, usual },
       };
     });
     return run(
@@ -412,9 +485,9 @@ const journalPayments: TestDef = {
         test_id: this.test_id,
         rule_id: this.rule_id,
         title: this.title,
-        population: await count(f, "source = 'General'"),
+        population: await count(f, "source IN ('General', 'Treasury', 'Property')"),
         unit: "journal lines",
-        rule: `A general journal that pays cash out to a payee not on the supplier list. Explained: tax authorities, lessors in the rent records, a payee several preparers pay, and a payee its preparer pays about as often as their other unlisted payees. Open: a payment its preparer approved alone outside any delegation, or a payee only one preparer pays, at least ${MIN_REPEATS} times and ${REPEAT_FACTOR}× more often than usual for them (their median over ${MIN_OWN_PAYEES} or more unlisted payees, else the company's). The case is about the preparer; an approver who only signed it off is shown.`,
+        rule: `A General, Treasury, or Property journal that pays cash out to a payee not on the supplier list. Explained: tax authorities, lessors in the rent records, disclosed related parties, Treasury financing/debt-service obligations, recurring Property lease/rent schedules or single real-estate capex, a payee several preparers pay, and a General payee its preparer pays about as often as their other unlisted payees. Open: a payment its preparer approved alone outside any delegation, repeated Treasury/Property wires (≥ 2) by one preparer, or a General payee only one preparer pays at least ${MIN_REPEATS} times and ${REPEAT_FACTOR}× more often than usual for them. The case is about the preparer; an approver who only signed it off is shown.`,
         query: JOURNAL_PAY_SQL,
       },
       hits,
@@ -509,7 +582,11 @@ const duplicateInvoice: TestDef = {
     for (const r of rows) {
       const key = `${supplierOf(r.memo)}|${(r.billed || r.credited).toFixed(2)}`;
       if (r.credited > 0) credits.add(key);
-      if (r.billed > 0) bills.set(key, [...(bills.get(key) ?? []), r]);
+      if (r.billed > 0) {
+        const list = bills.get(key);
+        if (list) list.push(r);
+        else bills.set(key, [r]);
+      }
     }
     const hits: Hit[] = [];
     for (const [key, group] of bills) {

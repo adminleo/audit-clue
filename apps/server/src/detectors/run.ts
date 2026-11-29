@@ -37,7 +37,7 @@ const round3 = (v: number) => Math.round(v * 1000) / 1000;
 export function anomalyLeads(ds: Dataset, free: FreeRecords, limit = 8): Lead[] {
   const report = runPeerAnomalyDetection(free, { seed: 42, entityTypes: ["person"] });
   return report.flaggedRows
-    .filter((r) => r.sampleTxIds.length)
+    .filter((r) => r.sampleTxIds.length && r.ensembleBhQ <= 0.15)
     .slice(0, limit)
     .map((r) => {
       const drivers = r.topDrivers
@@ -116,7 +116,9 @@ export function mergeLeads(leads: Lead[]): Lead[] {
   const groups = new Map<string, Lead[]>();
   for (const l of leads) {
     const key = `${aboutOf(l)}|${l.pattern_id === "PX" ? (patternOf.get(aboutOf(l)) ?? "PX") : l.pattern_id}`;
-    groups.set(key, [...(groups.get(key) ?? []), l]);
+    const arr = groups.get(key);
+    if (arr) arr.push(l);
+    else groups.set(key, [l]);
   }
   return [...groups.values()]
     .map((group) => {
@@ -343,8 +345,14 @@ export function receivedDocs(cfg: Config): ReceivedDoc[] {
         documents?: { document_id: string }[];
         _requested_ids?: string[];
       };
-      for (const d of res.documents ?? [])
-        txOf.set(d.document_id, new Set([...(txOf.get(d.document_id) ?? []), ...(res._requested_ids ?? [])]));
+      for (const d of res.documents ?? []) {
+        let set = txOf.get(d.document_id);
+        if (!set) {
+          set = new Set<string>();
+          txOf.set(d.document_id, set);
+        }
+        for (const tx of res._requested_ids ?? []) set.add(tx);
+      }
     } catch {
       continue;
     }

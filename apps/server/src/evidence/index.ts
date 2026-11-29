@@ -60,22 +60,33 @@ export async function receivedRefs(client: PbcClient, { download = false } = {})
   const leadOf = new Map<string, string>();
   for (const e of client.log()) for (const id of e.document_ids) if (e.lead_id) leadOf.set(id, e.lead_id);
   const refs = new Map<string, DocRef>();
+  const txSets = new Map<string, Set<string>>();
   for (const res of client.cachedResponses()) {
     for (const doc of res.documents ?? []) {
       const path = client.localPath(doc);
       if (!existsSync(path) && !(download && (await client.download(doc)))) continue;
-      const prev = refs.get(doc.document_id);
-      refs.set(doc.document_id, {
-        source: "pbc",
-        document_id: doc.document_id,
-        zip_path: null,
-        filename: doc.filename,
-        content_type: doc.content_type,
-        local_path: path,
-        tx_ids: [...new Set([...(prev?.tx_ids ?? []), ...(res._requested_ids ?? [])])],
-        lead_id: leadOf.get(doc.document_id) ?? null,
-      });
+      let txSet = txSets.get(doc.document_id);
+      if (!txSet) {
+        txSet = new Set<string>();
+        txSets.set(doc.document_id, txSet);
+      }
+      for (const id of res._requested_ids ?? []) txSet.add(id);
+      if (!refs.has(doc.document_id)) {
+        refs.set(doc.document_id, {
+          source: "pbc",
+          document_id: doc.document_id,
+          zip_path: null,
+          filename: doc.filename,
+          content_type: doc.content_type,
+          local_path: path,
+          tx_ids: [],
+          lead_id: leadOf.get(doc.document_id) ?? null,
+        });
+      }
     }
+  }
+  for (const [docId, ref] of refs) {
+    ref.tx_ids = [...(txSets.get(docId) ?? [])];
   }
   return [...refs.values()];
 }

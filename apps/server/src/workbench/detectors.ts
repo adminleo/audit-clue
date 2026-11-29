@@ -34,10 +34,21 @@ const TITLES: Record<string, string> = {
   price_drift: "Supplier unit prices drifting above standard cost",
   split_po: "Split supplier invoices clustered just below approval limit",
   capitalized_opex: "Operating spend or year-end journals capitalized to assets",
-  stock_count_outliers: "Stock-count write-off outliers far above peer median",
+  stock_count_outliers: "Stock-count and asset-disposal write-off outliers far above peers",
   parent_line_splits: "Non-reversal journal entries split across parent lines",
+  expense_near_limit: "Expense claims clustered just below the second-approval limit",
   payroll_peer_outlier: "Pay far above title peers or mid-year hire with no other footprint",
-  year_end_reclass: "Self-approved year-end journals reclassifying expenses to assets",
+  year_end_reclass: "Year-end journals moving operating expenses into assets or prepaids",
+  shell_service_supplier: "Service supplier paid round amounts fast below authority limit",
+  roundtrip_sales_funding: "Recurring cash outflows matched days later by customer receipts",
+  duplicate_expense_claim: "Same non-round expense claim submitted more than once",
+  post_termination_payroll: "Payroll continuing after final pay with no further activity",
+  year_end_reserve_release: "Material period-end reserve or accrual releases into operating expenses",
+  split_expense_claim: "Consecutive-day expense claims split below the second-approval limit",
+  supplier_velocity_shift: "Established supplier suddenly switched to urgent fast payment",
+  offcycle_payroll: "Repeated off-cycle payroll runs outside company bonus months",
+  invoice_overpayment: "Supplier invoices paid multiple times above the billed amount",
+  deferred_revenue_release: "Material year-end manual releases from deferred or unearned revenue",
   peer_anomaly: "Peer-conditioned statistical outliers (Isolation Forest + Mahalanobis)",
   graph_pmi: "High-risk preparer–approver pairs far above routine workflow (PMI)",
   policy_sql: "Policy-to-SQL rule exceptions",
@@ -61,10 +72,10 @@ export async function detectorRuns(f: Facts, leads: Lead[]): Promise<TestRun[]> 
   for (const lead of leads)
     for (const s of lead.signals) {
       if (COVERED[s.detector_id]) continue;
-      byDetector.set(s.detector_id, [
-        ...(byDetector.get(s.detector_id) ?? []),
-        { lead, summary: s.summary, tx_ids: s.tx_ids },
-      ]);
+      const list = byDetector.get(s.detector_id);
+      const item = { lead, summary: s.summary, tx_ids: s.tx_ids };
+      if (list) list.push(item);
+      else byDetector.set(s.detector_id, [item]);
     }
   const allTx = [...new Set([...byDetector.values()].flat().flatMap((x) => x.tx_ids))];
   const tx = new Map(

@@ -12,7 +12,7 @@ import { openDb } from "../db.ts";
 import { ingestLocalFiles } from "../ingest/index.ts";
 import { writeSampleCase } from "../preview/sample.ts";
 import { canonicalMemo } from "./memo.ts";
-import { mergeLeads, PMI_MAX_WEIGHT, runAllDetectors } from "./run.ts";
+import { anomalyLeads, mergeLeads, PMI_MAX_WEIGHT, runAllDetectors } from "./run.ts";
 import type { SchemeFinding } from "./scheme-first.ts";
 import { runDetectorsV1OnFree } from "./v1.ts";
 
@@ -23,6 +23,9 @@ test("memos in another wording read like the v1 wording; v1-worded memos stay as
   expect(m("Salary 2024-10 · emp #140401", "Payroll")).toBe("Salary 2024-10 · emp #140401 employee 140401");
   expect(m("Invoice INV-100000 – Apex Fasteners Ltd", "Accounts Payable", "INV-100000")).toBe(
     "Apex Fasteners Ltd inv INV-100000",
+  );
+  expect(m("Invoice INV-4001 – Apex Fasteners Ltd · 50x SKU-04 @ 180.00", "Accounts Payable", "INV-4001")).toBe(
+    "Apex Fasteners Ltd inv INV-4001 — Invoice INV-4001 – Apex Fasteners Ltd · 50x SKU-04 @ 180.00",
   );
   expect(m("Reversal of duplicate - Apex Fasteners Ltd / INV-100007", "Accounts Payable")).toBe(
     "Void duplicate entry - Apex Fasteners Ltd inv INV-100007",
@@ -203,5 +206,24 @@ test("policySql fixture mode executes gated read-only ClickHouse queries and ski
     }
   } finally {
     db.close();
+  }
+});
+
+test("peer_anomaly leads enforce BH-FDR q <= 0.15 so high-q statistical noise never wastes PBC units", () => {
+  const world = generateSyntheticCompany(HARDENED_PROFILES[0]!);
+  try {
+    for (const l of anomalyLeads("practice", world.freeRecords)) {
+      const q = Number(l.hypothesis.match(/q=([0-9.]+)/)?.[1] ?? "1");
+      expect(q).toBeLessThanOrEqual(0.15);
+    }
+    const pipeAnom = pipelineFamilies(world.freeRecords)
+      .families.flat()
+      .filter((l) => l.leadId.startsWith("anom-"));
+    for (const l of pipeAnom) {
+      const q = Number(l.reason.match(/q=([0-9.]+)/)?.[1] ?? "1");
+      expect(q).toBeLessThanOrEqual(0.15);
+    }
+  } finally {
+    world.oracle.cleanup();
   }
 });

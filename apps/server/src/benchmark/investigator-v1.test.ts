@@ -1,8 +1,13 @@
 /** Regression guard for answer-key-v1 on the seeded synthetic companies (no network, no live units). */
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Lead } from "@audit-clue/contracts";
 import { altMemo, DEFAULT_PROFILES, generateSyntheticCompany, HARDENED_PROFILES } from "./generator.ts";
-import { answerKeyV1Proven, planRequests } from "./investigator-v1.ts";
+import { answerKeyV1Proven, makeInvestigator, planRequests } from "./investigator-v1.ts";
 import { evaluateSynthetic } from "./oracle.ts";
+import type { BenchmarkOracle } from "./types.ts";
 
 test("answer-key-v1 with the proof gate: most culprits, no innocent and no look-alike accused", async () => {
   for (const profile of DEFAULT_PROFILES) {
@@ -70,4 +75,192 @@ test("alt memo wording changes every Practice-shaped memo but keeps the numbers"
   expect(altMemo("Wire payment - Quiet Counsel per agreement", "General")).toBe(
     "Transfer: Quiet Counsel per agreement",
   );
+});
+
+test("refuting one lead for (personId, patternId) settles only that lead_id and still probes separate leads for the same person/pattern", async () => {
+  const world = generateSyntheticCompany(DEFAULT_PROFILES[0]!);
+  const root = mkdtempSync(join(tmpdir(), "inv-lead-settle-"));
+  try {
+    const culprit = world.freeRecords.staff[4]!;
+    const execAppr = world.freeRecords.staff[0]!;
+    const txClean1 = "GJ-2025-0099901";
+    const txClean2 = "GJ-2025-0099902";
+    const txFraud1 = "GJ-2025-0099903";
+    const free = structuredClone(world.freeRecords);
+    for (const tx of [txClean1, txClean2, txFraud1]) {
+      free.ledger.push(
+        {
+          entryNumber: tx,
+          line: 1,
+          lineId: `${tx}-1`,
+          parentLineId: `${tx}-1`,
+          postingDate: "2025-12-28",
+          source: "General",
+          documentNumber: `JV-${tx.slice(-4)}`,
+          memo: "Year-end entry",
+          account: "2400 Deferred revenue",
+          debit: 30_000,
+          credit: 0,
+          preparer: culprit.name,
+          approver: execAppr.name,
+          preparerId: culprit.personId,
+          approverId: execAppr.personId,
+        },
+        {
+          entryNumber: tx,
+          line: 2,
+          lineId: `${tx}-2`,
+          parentLineId: `${tx}-1`,
+          postingDate: "2025-12-28",
+          source: "General",
+          documentNumber: `JV-${tx.slice(-4)}`,
+          memo: "Year-end entry",
+          account: "4000 Subscription revenue",
+          debit: 0,
+          credit: 30_000,
+          preparer: culprit.name,
+          approver: execAppr.name,
+          preparerId: culprit.personId,
+          approverId: execAppr.personId,
+        },
+      );
+    }
+
+    // Clean/refuted bundle on txClean1 (active advance_billing contract covering release_hold -> 0 supports, 1 refutes).
+    const cleanChPath = join(root, "entry_change_history-clean.csv");
+    writeFileSync(
+      cleanChPath,
+      [
+        "Record,Change history about a ledger entry",
+        'Source,"Example Corp"',
+        `Journal entry,${txClean1}`,
+        `Records,"${txClean1}, customer-000101"`,
+        "",
+        "Changed at,Changed by,Record,Record type,Field,Old value,New value",
+        `2025-12-28 11:00,${culprit.name} (${culprit.personId}),${txClean1},sales,release_hold,held,released`,
+      ].join("\n"),
+    );
+    const cleanContractPath = join(root, "contract_file-customer-000101.html");
+    writeFileSync(
+      cleanContractPath,
+      `<!doctype html><html><head><title>Customer contract file customer-000101</title></head><body>
+        <table><tr><th>Party ID</th><td>customer-000101</td></tr></table>
+        <table><thead><tr><th>Reference</th><th>Contract type</th><th>Signed on</th><th>Term start</th><th>Term end</th><th>Contract value</th></tr></thead>
+        <tbody><tr><td>CT-101</td><td>advance_billing</td><td>2025-01-01</td><td>2025-01-01</td><td>2026-12-31</td><td>200,000.00</td></tr></tbody></table>
+      </body></html>`,
+    );
+
+    // Fraud concealment bundle on txFraud1 (forged executive approval recorded by culprit).
+    const fraudJvPath = join(root, "journal_voucher-fraud.html");
+    writeFileSync(
+      fraudJvPath,
+      `<!doctype html><html><head><title>Journal voucher JV-9903</title></head><body>
+        <table>
+          <tr><th>Prepared by</th><td>${culprit.name} (${culprit.personId})</td></tr>
+          <tr><th>Approved by</th><td>${execAppr.name} (${execAppr.personId})</td></tr>
+          <tr><th>Approval recorded by</th><td>${culprit.name} (${culprit.personId})</td></tr>
+        </table></body></html>`,
+    );
+
+    let units = 0;
+    const requested = new Set<string>();
+    const fakeOracle: BenchmarkOracle = {
+      documentRoot: root,
+      request(txId) {
+        const cached = requested.has(txId);
+        requested.add(txId);
+        const unitCharged = !cached;
+        if (unitCharged) units += 1;
+        if (txId === txClean1) {
+          return {
+            txId,
+            cached,
+            unitCharged,
+            docs: [
+              {
+                source: "pbc",
+                document_id: "D-CLEAN-CH",
+                zip_path: null,
+                filename: "entry_change_history-clean.csv",
+                content_type: "text/csv",
+                local_path: cleanChPath,
+                tx_ids: [txClean1],
+                lead_id: "lead-p8-clean",
+              },
+              {
+                source: "pbc",
+                document_id: "D-CLEAN-CT",
+                zip_path: null,
+                filename: "contract_file-customer-000101.html",
+                content_type: "text/html",
+                local_path: cleanContractPath,
+                tx_ids: [txClean1],
+                lead_id: "lead-p8-clean",
+              },
+            ],
+          };
+        }
+        if (txId === txFraud1) {
+          return {
+            txId,
+            cached,
+            unitCharged,
+            docs: [
+              {
+                source: "pbc",
+                document_id: "D-FRAUD-JV",
+                zip_path: null,
+                filename: "journal_voucher-fraud.html",
+                content_type: "text/html",
+                local_path: fraudJvPath,
+                tx_ids: [txFraud1],
+                lead_id: "lead-p8-fraud",
+              },
+            ],
+          };
+        }
+        return { txId, cached, unitCharged, docs: [] };
+      },
+      unitsUsed: () => units,
+      requestedTxIds: () => [...requested],
+      history: () => [],
+    };
+
+    const mkLead = (leadId: string, detectorId: string, score: number, txs: string[]) =>
+      Lead.parse({
+        lead_id: leadId,
+        dataset: "practice",
+        person_id: culprit.personId,
+        pattern_id: "P8",
+        hypothesis: `${detectorId} on ${culprit.personId}`,
+        signals: [
+          {
+            detector_id: detectorId,
+            pattern_id: "P8",
+            summary: detectorId,
+            tx_ids: txs,
+            zip_paths: [],
+            weight: score,
+            base_rate: 0.05,
+          },
+        ],
+        suspicion_score: score,
+        candidate_tx: txs.map((tx_id) => ({ tx_id, reason: detectorId, expected_value: score })),
+      });
+
+    // Higher-scored Lead A (revenue_cutoff_cn, P8) is refuted on txClean1; lower-scored Lead B (deferred_revenue_release, SAME person + SAME P8!) MUST still be probed!
+    const leads = [
+      mkLead("lead-p8-clean", "revenue_cutoff_cn", 0.95, [txClean1, txClean2]),
+      mkLead("lead-p8-fraud", "deferred_revenue_release", 0.85, [txFraud1]),
+    ];
+    const inv = makeInvestigator("proven", { leads });
+    const res = await inv.run(free, fakeOracle, 10);
+
+    // Lead A's 2nd candidate (txClean2) was skipped once Lead A was refuted, while Lead B (txFraud1) WAS probed and accused culprit!
+    expect(res.proposedTxIds).toEqual([txClean1, txFraud1]);
+    expect(res.accusations.map((a) => a.personId)).toEqual([culprit.personId]);
+  } finally {
+    world.oracle.cleanup();
+    rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -497,7 +497,11 @@ function models(ctx: CaseContext): CaseModel[] {
     const found = all.filter((f) => testCalls.get(f.run.test_id)?.action !== "dismiss");
     if (!found.length || !a.facts.people.has(personId)) return [];
     const byTest = new Map<string, Hit[]>();
-    for (const f of found) byTest.set(f.run.test_id, [...(byTest.get(f.run.test_id) ?? []), f.hit]);
+    for (const f of found) {
+      const list = byTest.get(f.run.test_id);
+      if (list) list.push(f.hit);
+      else byTest.set(f.run.test_id, [f.hit]);
+    }
     // The main finding: a workbench test (its case file answers the three questions) before a detector's generic
     // finding, then the money behind it.
     const generic = (testId: string) => Number(testId.startsWith("det_"));

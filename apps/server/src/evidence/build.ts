@@ -4,6 +4,7 @@
  * ledger facts come in as plain values (see master.ts for the Db side).
  */
 import type { Dataset, EvidenceItem, GraphEdge, GraphNode } from "@audit-clue/contracts";
+import { normDate, normPersonId } from "./facts.ts";
 import type { Bbox, DocFacts, Fact, PartyRef, TextBox } from "./types.ts";
 import { verifyQuote } from "./quote.ts";
 
@@ -63,21 +64,80 @@ export function locateQuote(quote: string, page: number | null, boxes: TextBox[]
 /** Fast payment threshold: paid in less than this share of the agreed terms. */
 const FAST_PAYMENT_SHARE = 0.5;
 
-/** "Zara K. Pemwood" → "zara pemwood": case and middle initials dropped, first name + surname kept exact. */
-export const normName = (s: string) =>
-  s
+const NON_INVERT_RIGHT =
+  /^(?:inc|llc|l\.?l\.?c|ltd|limited|corp|corporation|co|company|gmbh|ag|sa|s\.?a|bv|nv|plc|lp|l\.?p|llp|l\.?l\.?p|pllc|pc|p\.?c|na|n\.?a|jr|sr|ii|iii|iv|phd|md|esq|cpa)\.?$/i;
+const ENTITY_NAME_TOKEN =
+  /\b(?:inc|llc|ltd|corp|co|company|group|holdings?|partners?|services?|supply|supplies|industries|manufacturing|logistics|solutions|consulting|enterprises?|systems?|technologies)\b/i;
+
+/**
+ * "Zara K. Pemwood" or "Pemwood, Zara K." → "zara pemwood": case and middle initials dropped,
+ * comma-inverted register names flipped (while keeping corporate/generational suffixes like "Acme, Inc." intact).
+ */
+export const normName = (s: string) => {
+  let raw = s.trim();
+  const commaParts = raw.split(",");
+  if (commaParts.length === 2) {
+    const left = commaParts[0]!.trim();
+    const right = commaParts[1]!.trim();
+    const leftWords = left.split(/\s+/).filter(Boolean);
+    const rightWords = right.split(/\s+/).filter(Boolean);
+    if (
+      leftWords.length >= 1 &&
+      leftWords.length <= 2 &&
+      rightWords.length >= 1 &&
+      rightWords.length <= 3 &&
+      !NON_INVERT_RIGHT.test(right) &&
+      !ENTITY_NAME_TOKEN.test(left) &&
+      !ENTITY_NAME_TOKEN.test(right)
+    ) {
+      raw = `${right} ${left}`;
+    }
+  }
+  return raw
     .toLowerCase()
-    .replace(/\b[a-z]\.\s*/g, "")
+    .replace(/\b[a-z]\s*\.\s*/g, "")
     .replace(/[^a-z' -]/g, "")
     .replace(/\s+/g, " ")
+    .replace(/(?<=\b[a-z]{2,})\s+[a-z](?=\s+[a-z]{2,}\b)/g, "")
     .trim();
+};
 
-/** "100 Sample Street; Testville" → "100 sample street testville" for exact street-address comparison. */
+const ADDR_ABBREV: Record<string, string> = {
+  st: "street",
+  str: "street",
+  rd: "road",
+  ave: "avenue",
+  av: "avenue",
+  blvd: "boulevard",
+  ln: "lane",
+  dr: "drive",
+  ct: "court",
+  pl: "place",
+  pkwy: "parkway",
+  ter: "terrace",
+  terr: "terrace",
+  cir: "circle",
+  trl: "trail",
+  hwy: "highway",
+  sq: "square",
+  apt: "apartment",
+  ste: "suite",
+  fl: "floor",
+  bldg: "building",
+  rm: "room",
+};
+
+/** "100 Sample St., Apt. 4B; Testville" → "100 sample street apartment 4b testville" for exact comparison. */
 export const normAddr = (s: string) =>
   s
     .toLowerCase()
+    .replace(/\bp\.?\s*o\.?\s+box\b/g, "pobox")
     .replace(/[^a-z0-9]+/g, " ")
-    .trim();
+    .trim()
+    .split(" ")
+    .filter(Boolean)
+    .map((tok) => ADDR_ABBREV[tok] ?? tok)
+    .join(" ");
 
 const hash = (s: string) => new Bun.CryptoHasher("sha256").update(s).digest("hex").slice(0, 16);
 
@@ -196,12 +256,136 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
   const owners = byField(".owner").filter((d) => d.party);
   const officers = byField(".officer").filter((d) => d.party);
   const interests = byField(".interest").filter((d) => d.party);
-  const declared = (pid: string, sid: string | null) =>
+  const accounts = drafts.filter((d) => d.fact.target?.kind === "bank_account");
+  const acctId = (d: Draft) => d.fact.target?.id ?? d.fact.value;
+  const isUnresolvedPlaceholder = (id: string) => /^supplier:(?:name\s+as\s+keyed|none\b|n\/a\b)/i.test(id);
+  const acctToSubjects = new Map<string, Set<string>>();
+  const subjectToAccts = new Map<string, Set<string>>();
+  for (const a of accounts) {
+    const id = acctId(a);
+    if (id && a.subject && !isUnresolvedPlaceholder(a.subject)) {
+      const setS = acctToSubjects.get(id) ?? new Set<string>();
+      setS.add(a.subject);
+      acctToSubjects.set(id, setS);
+      const setA = subjectToAccts.get(a.subject) ?? new Set<string>();
+      setA.add(id);
+      subjectToAccts.set(a.subject, setA);
+    }
+  }
+
+  // 2-hop corporate ownership map: non-staff holding/parent entity name -> owned trade supplier subjects.
+  const holdingChildren = new Map<string, Set<string>>();
+  const holdingOwnerDrafts = new Map<string, Draft[]>();
+  const holdingNormOfSubject = (sid: string | null): string | null => {
+    if (!sid || !sid.startsWith("supplier:")) return null;
+    return normName(sid.slice("supplier:".length)) || null;
+  };
+  for (const dr of [...owners, ...officers]) {
+    if (dr.party?.person_id || !dr.subject) continue;
+    const rawName = (dr.party?.label ?? dr.fact.value).trim();
+    if (!rawName || isUnresolvedPlaceholder(`supplier:${rawName}`)) continue;
+    const hn = normName(rawName);
+    if (!hn) continue;
+    const kids = holdingChildren.get(hn) ?? new Set<string>();
+    kids.add(dr.subject);
+    holdingChildren.set(hn, kids);
+    const list = holdingOwnerDrafts.get(hn);
+    if (list) list.push(dr);
+    else holdingOwnerDrafts.set(hn, [dr]);
+  }
+  const childSubjectsOf = (sid: string | null): string[] => {
+    const hn = holdingNormOfSubject(sid);
+    if (!hn) return [];
+    const out = new Set<string>();
+    const queue = [...(holdingChildren.get(hn) ?? [])];
+    const seen = new Set<string>([hn]);
+    while (queue.length) {
+      const cur = queue.shift()!;
+      out.add(cur);
+      const nextHn = holdingNormOfSubject(cur);
+      if (nextHn && !seen.has(nextHn)) {
+        seen.add(nextHn);
+        for (const k of holdingChildren.get(nextHn) ?? []) queue.push(k);
+      }
+    }
+    return [...out];
+  };
+  const acctLinkedCanonicals = (sid: string | null): string[] => {
+    if (!sid || !sid.startsWith("supplier:")) return [];
+    const out = new Set<string>();
+    for (const acct of subjectToAccts.get(sid) ?? []) {
+      for (const peer of acctToSubjects.get(acct) ?? []) {
+        if (/^(?:supplier|customer)-\d+$/i.test(peer)) out.add(peer);
+      }
+    }
+    return [...out];
+  };
+  const resolvedChildrenOf = (sid: string | null): string[] => {
+    const owned = childSubjectsOf(sid);
+    const canonicalOwned = owned.filter((c) => /^(?:supplier|customer)-\d+$/i.test(c));
+    if (canonicalOwned.length) return canonicalOwned;
+    const viaAcct = acctLinkedCanonicals(sid);
+    return viaAcct.length ? viaAcct : owned;
+  };
+
+  const declaredDirect = (pid: string, sid: string | null) =>
     interests.find(
       (i) =>
         i.party!.person_id === pid &&
         (!sid || supplierNode(i.fact.target?.id ?? null, i.fact.target?.label ?? null)?.id === sid),
     );
+  const declared = (pid: string, sid: string | null, acct?: string | null) => {
+    const direct = declaredDirect(pid, sid);
+    if (direct) return direct;
+    // 2-hop disclosure propagation: if sid is an unlisted holding entity owning (or sharing an account with) a
+    // disclosed trade supplier, treat the holding entity as disclosed so disclosed multi-entity groups stay 0 FP.
+    if (sid?.startsWith("supplier:")) {
+      for (const childSid of childSubjectsOf(sid)) {
+        const hit = declaredDirect(pid, childSid);
+        if (hit) return hit;
+      }
+      for (const peerSid of acctLinkedCanonicals(sid)) {
+        const hit = declaredDirect(pid, peerSid);
+        if (hit) return hit;
+      }
+    } else if (sid) {
+      // Reverse 2-hop: if pid disclosed the corporate parent holding entity directly, cover its owned subsidiary.
+      for (const [hn, kids] of holdingChildren) {
+        if (!kids.has(sid)) continue;
+        const parentHit = interests.find(
+          (i) => i.party!.person_id === pid && normName(i.fact.target?.label ?? i.fact.value) === hn,
+        );
+        if (parentHit) return parentHit;
+      }
+    }
+    if (acct) {
+      const linked = acctToSubjects.get(acct);
+      if (linked) {
+        for (const s of linked) {
+          const hit = declaredDirect(pid, s);
+          if (hit) return hit;
+          for (const childSid of childSubjectsOf(s)) {
+            const childHit = declaredDirect(pid, childSid);
+            if (childHit) return childHit;
+          }
+        }
+      }
+    }
+    return undefined;
+  };
+
+  const linkHoldingChildrenToPerson = (holdingSid: string | null, pid: string, sourceDoc: DocFacts, detail: string) => {
+    const hn = holdingNormOfSubject(holdingSid);
+    if (!hn) return;
+    for (const ownerDr of holdingOwnerDrafts.get(hn) ?? []) {
+      if (!ownerDr.subject || declared(pid, ownerDr.subject)) continue;
+      if (ownerDr.item.stance === "neutral") {
+        ownerDr.item.person_id = pid;
+        set(ownerDr, "supports", docLabel(sourceDoc), detail);
+      }
+    }
+  };
+
   for (const dr of [...owners, ...officers]) {
     const p = dr.party!;
     if (!p.person_id) continue; // not on the staff list: an outsider owning a supplier is no lead by itself
@@ -213,19 +397,138 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
         docLabel(disclosure.doc),
         `interest declared: ${disclosure.fact.detail ?? disclosure.fact.value}`,
       );
-    else set(dr, "supports", p.source ?? "company/staff-directory.csv", `employee ${who(p)}`);
+    else {
+      set(dr, "supports", p.source ?? "company/staff-directory.csv", `employee ${who(p)}`);
+      if (dr.subject?.startsWith("supplier:")) {
+        const hName = nodes.get(dr.subject)?.label ?? dr.subject.slice("supplier:".length);
+        linkHoldingChildrenToPerson(
+          dr.subject,
+          p.person_id,
+          dr.doc,
+          `employee ${who(p)} controls parent holding entity ${hName}`,
+        );
+      }
+    }
   }
+
+  // Co-resident / household members (e.g. spouse with different surname) listed in personnel_file.
+  type HouseholdEntry = { pid: string; name: string; rel: string; addr: string; doc: DocFacts; dr: Draft };
+  const householdByNormName = new Map<string, HouseholdEntry[]>();
+  const householdAddrs: Array<{ pid: string; addr: string; doc: DocFacts }> = [];
+  for (const dr of byField(".household_member")) {
+    const pid = dr.item.person_id ?? dr.doc.subject.person_id;
+    if (!pid) continue;
+    const cleanName = dr.fact.value.replace(/\s*\([^)]*\)\s*$/, "").trim();
+    const nName = normName(cleanName);
+    const parts = (dr.fact.detail ?? "").split(" | ");
+    const rel = (parts[0] ?? "").trim();
+    const addr = (parts[1] ?? "").trim();
+    if (nName) {
+      const list = householdByNormName.get(nName);
+      const rec: HouseholdEntry = { pid, name: cleanName, rel, addr, doc: dr.doc, dr };
+      if (list) list.push(rec);
+      else householdByNormName.set(nName, [rec]);
+    }
+    if (addr) householdAddrs.push({ pid, addr, doc: dr.doc });
+  }
+
+  // Track household-owned subjects so account_holder / payee_setup records for a disclosed spouse vendor also stay clear.
+  const subjectsByMemberNorm = new Map<string, Set<string>>();
+  for (const dr of [...owners, ...officers]) {
+    if (dr.party?.person_id || !dr.party?.label || !dr.subject) continue;
+    const nn = normName(dr.party.label);
+    if (!nn) continue;
+    const s = subjectsByMemberNorm.get(nn) ?? new Set<string>();
+    s.add(dr.subject);
+    subjectsByMemberNorm.set(nn, s);
+  }
+  const declaredForMember = (pid: string, memberNorm: string, sid: string | null, acct?: string | null) => {
+    const d0 = declared(pid, sid, acct);
+    if (d0) return d0;
+    for (const s of subjectsByMemberNorm.get(memberNorm) ?? []) {
+      const d1 = declared(pid, s);
+      if (d1) return d1;
+    }
+    return undefined;
+  };
+
+  const householdLinks: Array<{ pid: string; subject: string | null; doc: DocFacts; memberName: string; rel: string }> =
+    [];
+  const externalControlDrafts = [
+    ...owners,
+    ...officers,
+    ...byField(".account_holder").filter((d) => d.party),
+    ...byField(".payee_name").filter((d) => d.party),
+  ];
+  for (const dr of externalControlDrafts) {
+    if (!dr.party || dr.party.person_id) continue;
+    const nn = normName(dr.party.label);
+    const matches = nn ? householdByNormName.get(nn) : undefined;
+    if (!matches?.length) continue;
+    const acct = dr.doc.subject.account;
+    for (const m of matches) {
+      const disclosure = declaredForMember(m.pid, nn, dr.subject, acct);
+      if (disclosure) {
+        set(
+          dr,
+          "neutral",
+          docLabel(disclosure.doc),
+          `interest declared: ${disclosure.fact.detail ?? disclosure.fact.value}`,
+        );
+        continue;
+      }
+      const empLabel = `${m.pid} ${personName.get(m.pid) ?? m.pid}`;
+      const subjLabel = (dr.subject && nodes.get(dr.subject)?.label) ?? dr.subject ?? acct ?? dr.fact.value;
+      dr.item.person_id = m.pid;
+      set(dr, "supports", docLabel(m.doc), `household member (${m.rel || "co-resident"}) of employee ${empLabel}`);
+      if (m.dr.item.stance === "neutral") {
+        set(
+          m.dr,
+          "supports",
+          docLabel(dr.doc),
+          `owns or controls undisclosed counterparty ${subjLabel} (${dr.fact.value})`,
+        );
+      }
+      householdLinks.push({ pid: m.pid, subject: dr.subject, doc: dr.doc, memberName: m.name, rel: m.rel });
+      if (dr.subject?.startsWith("supplier:")) {
+        const hName = nodes.get(dr.subject)?.label ?? dr.subject.slice("supplier:".length);
+        linkHoldingChildrenToPerson(
+          dr.subject,
+          m.pid,
+          dr.doc,
+          `household member (${m.rel || "co-resident"}) of employee ${empLabel} controls parent holding entity ${hName}`,
+        );
+        for (const childSid of resolvedChildrenOf(dr.subject)) {
+          if (!declared(m.pid, childSid)) {
+            householdLinks.push({ pid: m.pid, subject: childSid, doc: dr.doc, memberName: m.name, rel: m.rel });
+          }
+        }
+      }
+    }
+  }
+
   for (const dr of interests) set(dr, "refutes", "declared interest", dr.fact.detail ?? dr.fact.value);
 
   for (const dr of byField(".none")) {
     const pid = dr.party?.person_id;
-    const link = [...owners, ...officers].find((o) => o.party?.person_id === pid);
-    if (pid && link)
+    const link = [...owners, ...officers].find(
+      (o) => (o.party?.person_id === pid || o.item.person_id === pid) && o.item.stance === "supports",
+    );
+    const hhLink = householdLinks.find((l) => l.pid === pid);
+    if (pid && link) {
+      const empName = `${pid} ${personName.get(pid) ?? pid}`;
       set(
         dr,
         "supports",
         docLabel(link.doc),
-        `${who(link.party!)} is ${link.fact.field.endsWith("owner") ? "a member" : "an officer"} of ${nodes.get(link.subject ?? "")?.label ?? link.subject}`,
+        `${link.party?.person_id ? who(link.party) : empName} is ${link.fact.field.endsWith("owner") ? "a member" : "an officer"} of ${nodes.get(link.subject ?? "")?.label ?? link.subject}`,
+      );
+    } else if (pid && hhLink)
+      set(
+        dr,
+        "supports",
+        docLabel(hhLink.doc),
+        `no interest declared despite household member ${hhLink.memberName} controlling ${(hhLink.subject && nodes.get(hhLink.subject)?.label) ?? hhLink.subject ?? "counterparty"}`,
       );
   }
 
@@ -240,27 +543,43 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
   }
   for (const dr of byField(".stores_log")) {
     const acc = byField(".accepted_by").find((a) => a.doc === dr.doc);
+    if (acc?.party?.person_id) dr.item.person_id ??= acc.party.person_id;
     set(
       dr,
       "supports",
       acc ? `${docLabel(dr.doc)} accepted by` : "stores log",
       acc?.party ? who(acc.party) : "no independent receipt",
     );
+    if (acc && acc.item.stance === "neutral") {
+      set(acc, "supports", "stores log", "accepted goods receipt with no stores log entry");
+    }
   }
   for (const dr of byField(".onboarded_by").filter((d) => d.party?.person_id)) {
-    const own = owners.find((o) => o.party?.person_id === dr.party!.person_id && o.subject === dr.subject);
+    const own = owners.find(
+      (o) => o.party?.person_id === dr.party!.person_id && o.subject === dr.subject && o.item.stance === "supports",
+    );
     if (own) set(dr, "supports", `${docLabel(own.doc)} member`, who(own.party!));
   }
 
   // Shared bank account: the same ACCT linked to two distinct, resolved parties (two suppliers, supplier + employee).
-  const accounts = drafts.filter((d) => d.fact.target?.kind === "bank_account");
-  const isUnresolvedPlaceholder = (id: string) => /^supplier:(?:name\s+as\s+keyed|none\b|n\/a\b)/i.test(id);
+  const sharedAcctLinks: Array<{ pid: string; subject: string; doc: DocFacts; acct: string }> = [];
+  const sharesDeclaredCorporateGroup = (a: string, b: string, acct: string): boolean => {
+    const related =
+      childSubjectsOf(a).includes(b) ||
+      childSubjectsOf(b).includes(a) ||
+      [...holdingChildren.values()].some((kids) => kids.has(a) && kids.has(b));
+    if (!related) return false;
+    return interests.some(
+      (i) => i.party?.person_id && (declared(i.party.person_id, a, acct) || declared(i.party.person_id, b, acct)),
+    );
+  };
   for (const dr of accounts) {
     const holder = dr.subject ?? dr.item.person_id;
-    if (!holder || isUnresolvedPlaceholder(holder)) continue;
+    const acct = acctId(dr);
+    if (!holder || !acct || isUnresolvedPlaceholder(holder)) continue;
     const holderNorm = dr.item.person_id ? normName(personName.get(dr.item.person_id) ?? "") : "";
-    const other = accounts.find((o) => {
-      if (o.fact.value !== dr.fact.value) return false;
+    const isPeerMatch = (o: Draft) => {
+      if (acctId(o) !== acct) return false;
       const otherHolder = o.subject ?? o.item.person_id;
       if (!otherHolder || otherHolder === holder || isUnresolvedPlaceholder(otherHolder)) return false;
       if (
@@ -270,15 +589,63 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
       ) {
         return false;
       }
+      const otherNorm = o.item.person_id ? normName(personName.get(o.item.person_id) ?? "") : "";
+      if (otherNorm && holder.startsWith("supplier:") && normName(holder.slice("supplier:".length)) === otherNorm) {
+        return false;
+      }
+      // Respect declared outside interests between an employee and a supplier (including 2-hop parent/subsidiary groups).
+      if (!dr.subject && dr.item.person_id && o.subject && declared(dr.item.person_id, o.subject, acct)) return false;
+      if (dr.subject && !o.subject && o.item.person_id && declared(o.item.person_id, dr.subject, acct)) return false;
+      if (dr.subject && o.subject && sharesDeclaredCorporateGroup(dr.subject, o.subject, acct)) return false;
       return true;
-    });
-    if (other)
-      set(
-        dr,
-        "supports",
-        docLabel(other.doc),
-        `${dr.fact.value} also used by ${other.subject ?? other.item.person_id}`,
-      );
+    };
+    const matchingPeers = accounts.filter(isPeerMatch);
+    // Prefer a canonical supplier/customer ID match first, else any matched holding/employee account.
+    const other = matchingPeers.find((o) => /^(?:supplier|customer)-\d+$/i.test(o.subject ?? "")) ?? matchingPeers[0];
+    if (other) {
+      const otherKids = other.subject?.startsWith("supplier:") ? resolvedChildrenOf(other.subject) : [];
+      const hName = other.subject?.startsWith("supplier:")
+        ? (nodes.get(other.subject)?.label ?? other.subject.slice("supplier:".length))
+        : null;
+      const otherDisplay =
+        otherKids.length && hName ? `${otherKids.join(", ")} (via ${hName})` : (other.subject ?? other.item.person_id);
+      set(dr, "supports", docLabel(other.doc), `${acct} also used by ${otherDisplay}`);
+      if (!dr.subject && dr.item.person_id && other.subject) {
+        const pid = dr.item.person_id;
+        const empLabel = `${pid} ${personName.get(pid) ?? pid}`;
+        sharedAcctLinks.push({ pid, subject: other.subject, doc: dr.doc, acct });
+        for (const childSid of otherKids) {
+          if (!declared(pid, childSid, acct)) {
+            sharedAcctLinks.push({ pid, subject: childSid, doc: dr.doc, acct });
+          }
+        }
+        if (other.subject.startsWith("supplier:") && hName) {
+          linkHoldingChildrenToPerson(
+            other.subject,
+            pid,
+            dr.doc,
+            `employee ${empLabel} shares ${acct} with parent holding entity ${hName}`,
+          );
+        }
+        // Also propagate if other matching peers on the same account are undisclosed holding entities owning subsidiaries.
+        for (const extra of matchingPeers) {
+          if (extra === other || !extra.subject?.startsWith("supplier:")) continue;
+          if (declared(pid, extra.subject, acct)) continue;
+          const extraName = nodes.get(extra.subject)?.label ?? extra.subject.slice("supplier:".length);
+          for (const childSid of resolvedChildrenOf(extra.subject)) {
+            if (!declared(pid, childSid, acct)) {
+              sharedAcctLinks.push({ pid, subject: childSid, doc: dr.doc, acct });
+            }
+          }
+          linkHoldingChildrenToPerson(
+            extra.subject,
+            pid,
+            dr.doc,
+            `employee ${empLabel} shares ${acct} with parent holding entity ${extraName}`,
+          );
+        }
+      }
+    }
   }
 
   // Terms vs. ledger payment timing (e.g. 30-day terms paid in 5 days).
@@ -300,6 +667,7 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
   const invSw = ctx.invariants ?? {};
 
   // ---- Invariant 1: Address consistency (payee/bank setup vs. employee home & corporate registry) ----
+  const sharedAddrLinks: Array<{ pid: string; subject: string; doc: DocFacts }> = [];
   if (invSw.addressConflicts !== false) {
     const personHomeAddrs = drafts.filter(
       (d) =>
@@ -326,11 +694,31 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
       const keyed = normAddr(dr.fact.value);
       if (!keyed) continue;
       const empMatch = personHomeAddrs.find((p) => normAddr(p.fact.value) === keyed);
-      if (empMatch && empMatch.item.person_id) {
-        const pid = empMatch.item.person_id;
-        const empLabel = `${pid} ${personName.get(pid) ?? pid}`;
-        dr.item.person_id = pid;
-        set(dr, "supports", docLabel(empMatch.doc), `matches home address of employee ${empLabel}`);
+      const hhAddrMatch = !empMatch ? householdAddrs.find((h) => normAddr(h.addr) === keyed) : undefined;
+      const matchedPid = empMatch?.item.person_id ?? hhAddrMatch?.pid ?? null;
+      const matchedDoc = empMatch?.doc ?? hhAddrMatch?.doc ?? null;
+      if (matchedPid && matchedDoc) {
+        if (declared(matchedPid, dr.subject, dr.doc.subject.account)) continue;
+        const empLabel = `${matchedPid} ${personName.get(matchedPid) ?? matchedPid}`;
+        dr.item.person_id = matchedPid;
+        set(dr, "supports", docLabel(matchedDoc), `matches home address of employee ${empLabel}`);
+        if (dr.subject) {
+          sharedAddrLinks.push({ pid: matchedPid, subject: dr.subject, doc: dr.doc });
+          if (dr.subject.startsWith("supplier:")) {
+            const hName = nodes.get(dr.subject)?.label ?? dr.subject.slice("supplier:".length);
+            for (const childSid of resolvedChildrenOf(dr.subject)) {
+              if (!declared(matchedPid, childSid, dr.doc.subject.account)) {
+                sharedAddrLinks.push({ pid: matchedPid, subject: childSid, doc: dr.doc });
+              }
+            }
+            linkHoldingChildrenToPerson(
+              dr.subject,
+              matchedPid,
+              matchedDoc,
+              `employee ${empLabel} shares home address with parent holding entity ${hName}`,
+            );
+          }
+        }
         continue;
       }
       const regMatch = regAddrs.find((r) => r.subject === dr.subject);
@@ -346,12 +734,220 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
         }
       }
     }
+    // Registered/supplier address matching an employee's or household member's undeclared home address.
+    for (const dr of regAddrs) {
+      const addr = normAddr(dr.fact.value);
+      if (!addr || !dr.subject) continue;
+      const empMatch = personHomeAddrs.find((p) => normAddr(p.fact.value) === addr);
+      const hhAddrMatch = !empMatch ? householdAddrs.find((h) => normAddr(h.addr) === addr) : undefined;
+      const matchedPid = empMatch?.item.person_id ?? hhAddrMatch?.pid ?? null;
+      const matchedDoc = empMatch?.doc ?? hhAddrMatch?.doc ?? null;
+      if (matchedPid && matchedDoc && !declared(matchedPid, dr.subject)) {
+        const empLabel = `${matchedPid} ${personName.get(matchedPid) ?? matchedPid}`;
+        dr.item.person_id = matchedPid;
+        set(dr, "supports", docLabel(matchedDoc), `matches home address of employee ${empLabel}`);
+        sharedAddrLinks.push({ pid: matchedPid, subject: dr.subject, doc: dr.doc });
+        if (dr.subject.startsWith("supplier:")) {
+          const hName = nodes.get(dr.subject)?.label ?? dr.subject.slice("supplier:".length);
+          for (const childSid of resolvedChildrenOf(dr.subject)) {
+            if (!declared(matchedPid, childSid)) {
+              sharedAddrLinks.push({ pid: matchedPid, subject: childSid, doc: dr.doc });
+            }
+          }
+          linkHoldingChildrenToPerson(
+            dr.subject,
+            matchedPid,
+            matchedDoc,
+            `employee ${empLabel} shares home address with parent holding entity ${hName}`,
+          );
+        }
+      }
+    }
+  }
+
+  // Personal contact consistency: supplier/registry/payee phone or email matching a unique employee's personal contact.
+  const sharedContactLinks: Array<{ pid: string; subject: string; doc: DocFacts; kind: "phone" | "email" }> = [];
+  if (invSw.addressConflicts !== false) {
+    const normPhone = (v: string): string | null => {
+      // Strip trailing phone extensions (e.g. "ext. 402", "x101") so switchboard extensions collapse to one main number.
+      const base = v.replace(/(?:\s*(?:ext\.?|extension|x|#)\s*\d+)\s*$/i, "");
+      const d = base.replace(/\D+/g, "");
+      return d.length >= 7 ? d : null;
+    };
+    const phoneKey = (d: string) => (d.length > 10 ? d.slice(-10) : d);
+    const normEmail = (v: string): string | null => {
+      const s = v.trim().toLowerCase();
+      return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s) ? s : null;
+    };
+    const GENERIC_ROLE_EMAIL =
+      /^(?:info|contact|support|sales|admin|accounts|ap|ar|billing|finance|procurement|purchasing|hr|payroll|office|helpdesk|noreply|no-reply|desk|team|general|reception|enquiries|inquiries)@/i;
+
+    const empPhones = new Map<string, { pids: Set<string>; drafts: Draft[] }>();
+    const empEmails = new Map<string, { pids: Set<string>; drafts: Draft[] }>();
+    for (const d of drafts) {
+      if (d.subject || !d.item.person_id) continue;
+      if (d.item.field === "personnel.phone" || d.item.field === "account_holder.phone") {
+        const digits = normPhone(d.fact.value);
+        if (!digits) continue;
+        const k = phoneKey(digits);
+        const rec = empPhones.get(k) ?? { pids: new Set<string>(), drafts: [] };
+        rec.pids.add(d.item.person_id);
+        rec.drafts.push(d);
+        empPhones.set(k, rec);
+      } else if (d.item.field === "personnel.email" || d.item.field === "account_holder.email") {
+        const em = normEmail(d.fact.value);
+        if (!em || GENERIC_ROLE_EMAIL.test(em)) continue;
+        const rec = empEmails.get(em) ?? { pids: new Set<string>(), drafts: [] };
+        rec.pids.add(d.item.person_id);
+        rec.drafts.push(d);
+        empEmails.set(em, rec);
+      }
+    }
+
+    for (const dr of drafts) {
+      const subjKey = dr.subject ?? (!dr.item.person_id ? dr.doc.subject.account : undefined);
+      if (!subjKey) continue;
+      const isPhone = dr.item.field.endsWith(".phone");
+      const isEmail = dr.item.field.endsWith(".email");
+      if (!isPhone && !isEmail) continue;
+      let hit: { pids: Set<string>; drafts: Draft[] } | undefined;
+      if (isPhone) {
+        const digits = normPhone(dr.fact.value);
+        if (!digits) continue;
+        hit = empPhones.get(phoneKey(digits));
+      } else {
+        const em = normEmail(dr.fact.value);
+        if (!em || GENERIC_ROLE_EMAIL.test(em)) continue;
+        hit = empEmails.get(em);
+      }
+      // Require unique employee mapping so shared company switchboards or department desks never false-fire.
+      if (!hit || hit.pids.size !== 1) continue;
+      const pid = [...hit.pids][0]!;
+      const empMatch = hit.drafts.find((m) => m.item.document_id !== dr.item.document_id);
+      if (!empMatch) continue;
+      if (declared(pid, dr.subject, dr.doc.subject.account)) continue;
+      const kind: "phone" | "email" = isPhone ? "phone" : "email";
+      const empLabel = `${pid} ${personName.get(pid) ?? pid}`;
+      const subjLabel = nodes.get(subjKey)?.label ?? subjKey;
+      dr.item.person_id = pid;
+      set(dr, "supports", docLabel(empMatch.doc), `matches personal ${kind} of employee ${empLabel}`);
+      if (empMatch.item.stance === "neutral") {
+        set(
+          empMatch,
+          "supports",
+          docLabel(dr.doc),
+          `shares personal ${kind} with undisclosed counterparty ${subjLabel}`,
+        );
+      }
+      if (dr.subject) {
+        sharedContactLinks.push({ pid, subject: dr.subject, doc: dr.doc, kind });
+        if (dr.subject.startsWith("supplier:")) {
+          const hName = nodes.get(dr.subject)?.label ?? dr.subject.slice("supplier:".length);
+          for (const childSid of resolvedChildrenOf(dr.subject)) {
+            if (!declared(pid, childSid, dr.doc.subject.account)) {
+              sharedContactLinks.push({ pid, subject: childSid, doc: dr.doc, kind });
+            }
+          }
+          linkHoldingChildrenToPerson(
+            dr.subject,
+            pid,
+            empMatch.doc,
+            `employee ${empLabel} shares personal ${kind} with parent holding entity ${hName}`,
+          );
+        }
+      }
+    }
+  }
+
+  // Secondary cross-links: self-onboarding, missing disclosure, or self-entered payee setup on hidden employee↔counterparty links.
+  for (const dr of byField(".onboarded_by").filter((d) => d.party?.person_id && d.item.stance === "neutral")) {
+    const pid = dr.party!.person_id!;
+    const subj = dr.fact.target?.id ?? dr.subject;
+    if (!subj || declared(pid, subj)) continue;
+    const own = owners.find(
+      (o) =>
+        (o.party?.person_id === pid || o.item.person_id === pid) && o.subject === subj && o.item.stance === "supports",
+    );
+    const hhLink = householdLinks.find((l) => l.pid === pid && (!l.subject || l.subject === subj));
+    const bankLink = sharedAcctLinks.find((l) => l.pid === pid && l.subject === subj);
+    const addrLink = sharedAddrLinks.find((l) => l.pid === pid && l.subject === subj);
+    const contactLink = sharedContactLinks.find((l) => l.pid === pid && l.subject === subj);
+    if (own)
+      set(
+        dr,
+        "supports",
+        `${docLabel(own.doc)} member`,
+        own.party?.person_id ? who(own.party) : `${pid} ${personName.get(pid) ?? pid}`,
+      );
+    else if (hhLink)
+      set(
+        dr,
+        "supports",
+        docLabel(hhLink.doc),
+        `onboarded counterparty controlled by household member ${hhLink.memberName}`,
+      );
+    else if (bankLink) set(dr, "supports", docLabel(bankLink.doc), `onboarded counterparty sharing ${bankLink.acct}`);
+    else if (addrLink) set(dr, "supports", docLabel(addrLink.doc), `onboarded counterparty at employee home address`);
+    else if (contactLink)
+      set(
+        dr,
+        "supports",
+        docLabel(contactLink.doc),
+        `onboarded counterparty sharing employee personal ${contactLink.kind}`,
+      );
+  }
+  for (const dr of byField(".none").filter((d) => d.party?.person_id && d.item.stance === "neutral")) {
+    const pid = dr.party!.person_id!;
+    const ownLink = [...owners, ...officers].find(
+      (o) => (o.party?.person_id === pid || o.item.person_id === pid) && o.item.stance === "supports",
+    );
+    const bankLink = sharedAcctLinks.find((l) => l.pid === pid);
+    const addrLink = sharedAddrLinks.find((l) => l.pid === pid);
+    const contactLink = sharedContactLinks.find((l) => l.pid === pid);
+    if (ownLink)
+      set(
+        dr,
+        "supports",
+        docLabel(ownLink.doc),
+        `no interest declared despite controlling ${nodes.get(ownLink.subject ?? "")?.label ?? ownLink.subject}`,
+      );
+    else if (bankLink)
+      set(
+        dr,
+        "supports",
+        docLabel(bankLink.doc),
+        `no interest declared despite sharing ${bankLink.acct} with ${nodes.get(bankLink.subject)?.label ?? bankLink.subject}`,
+      );
+    else if (addrLink)
+      set(
+        dr,
+        "supports",
+        docLabel(addrLink.doc),
+        `no interest declared despite home address match with ${nodes.get(addrLink.subject)?.label ?? addrLink.subject}`,
+      );
+    else if (contactLink)
+      set(
+        dr,
+        "supports",
+        docLabel(contactLink.doc),
+        `no interest declared despite personal ${contactLink.kind} match with ${nodes.get(contactLink.subject)?.label ?? contactLink.subject}`,
+      );
+  }
+  for (const dr of byField("payee_setup.entered_by").filter((d) => d.party?.person_id && d.item.stance === "neutral")) {
+    const pid = dr.party!.person_id!;
+    const selfConflict = drafts.find(
+      (o) => o !== dr && o.doc === dr.doc && o.item.stance === "supports" && o.item.person_id === pid,
+    );
+    if (selfConflict) {
+      set(dr, "supports", docLabel(dr.doc), `entered payee setup tied to own account or address (${who(dr.party!)})`);
+    }
   }
 
   // ---- Invariant 2: Workflow & control override integrity (forged approvals, bank changes, expired release_hold) ----
   if (invSw.approvalAndContractOverrides !== false) {
     for (const dr of byField(".forged_approval")) {
-      const asPid = dr.fact.value.match(/approved as (p-\d{5})/i)?.[1] ?? null;
+      const asPidRaw = dr.fact.value.match(/approved as (p\s*-\s*\d{5})/i)?.[1] ?? null;
+      const asPid = asPidRaw ? normPersonId(asPidRaw) : null;
       const actor = dr.party;
       if (actor && asPid && actor.person_id !== asPid) {
         set(
@@ -360,6 +956,26 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
           "workflow approval invariant",
           `${who(actor)} entered approval under ${asPid} without authorization`,
         );
+      }
+    }
+
+    for (const dr of byField(".approval_override")) {
+      const asPidRaw = dr.fact.value.match(/recorded approval as (p\s*-\s*\d{5})/i)?.[1] ?? null;
+      const asPid = asPidRaw ? normPersonId(asPidRaw) : null;
+      const actor = dr.party;
+      if (actor && asPid && actor.person_id !== asPid && dr.item.stance === "neutral") {
+        set(
+          dr,
+          "supports",
+          "workflow approval invariant",
+          `${who(actor)} recorded approval under ${asPid} without authorization`,
+        );
+      }
+    }
+
+    for (const dr of byField(".control_override")) {
+      if (dr.party && dr.item.stance === "neutral") {
+        set(dr, "supports", "workflow control invariant", `${who(dr.party)} overrode control (${dr.fact.value})`);
       }
     }
 
@@ -394,18 +1010,22 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
         (a) =>
           a !== dr &&
           !/\.bank_change$/.test(a.item.field) &&
-          a.fact.value === acct &&
+          acctId(a) === acct &&
           !a.subject &&
           a.item.person_id &&
           a.item.person_id === dr.party?.person_id,
       );
-      if (sharedHolder) {
-        set(
-          dr,
-          "supports",
-          docLabel(sharedHolder.doc),
-          `redirected supplier bank account to ${acct} tied to ${who(dr.party!)}`,
-        );
+      const sharedAddrOnAcct = drafts.find(
+        (a) =>
+          a.doc.subject.account === acct &&
+          a.item.stance === "supports" &&
+          a.item.person_id &&
+          a.item.person_id === dr.party?.person_id &&
+          /\.(keyed_address|holder_address)$/.test(a.item.field),
+      );
+      const tiedDoc = sharedHolder?.doc ?? sharedAddrOnAcct?.doc;
+      if (tiedDoc) {
+        set(dr, "supports", docLabel(tiedDoc), `redirected bank account to ${acct} tied to ${who(dr.party!)}`);
       } else if (notice || sameDocDup) {
         const refDoc = notice ? docLabel(notice.doc) : docLabel(sameDocDup!.doc);
         set(
@@ -492,9 +1112,81 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
         set(msg, "supports", docLabel(dr.doc), `directed uncovered billing hold release executed by ${who(dr.party!)}`);
       }
     }
+
+    // Stock-count self-verification & unverified write-off corroboration (exact analogue of stores_log / accepted_by).
+    const noIndepCounts = byField(".no_independent_count");
+    for (const dr of noIndepCounts) {
+      set(dr, "supports", "independent count invariant", `no independent stock-count verification (${dr.fact.value})`);
+    }
+    for (const dr of byField(".counted_by").filter((d) => d.party)) {
+      const sameDocCheck = drafts.find(
+        (o) =>
+          o.doc === dr.doc &&
+          (o.item.field.endsWith(".verified_by") || o.item.field.endsWith(".approved_by")) &&
+          o.party &&
+          o.party.id === dr.party!.id,
+      );
+      if (sameDocCheck) {
+        set(
+          dr,
+          "supports",
+          docLabel(dr.doc),
+          `${who(dr.party!)} both counted and ${sameDocCheck.item.field.endsWith(".verified_by") ? "verified" : "approved"} own stock write-off`,
+        );
+        continue;
+      }
+      const missingWitness = noIndepCounts.find((n) => n.doc === dr.doc || sameTxOrSingleBundle(dr, n));
+      const bundleBypass = drafts.find(
+        (b) =>
+          b !== dr &&
+          b.item.stance === "supports" &&
+          sameTxOrSingleBundle(dr, b) &&
+          /\.(forged_approval|approval_override|self_approval|control_override|self_handling)$/.test(b.item.field),
+      );
+      if (missingWitness && bundleBypass) {
+        set(
+          dr,
+          "supports",
+          docLabel(bundleBypass.doc),
+          `signed unverified stock count without independent verification alongside control bypass`,
+        );
+      }
+    }
+
+    // Collusive control-bypass directive in correspondence (strictly attributes to sender, never recipient,
+    // and only when the same bundle already carries a confirmed control bypass or unverified count).
+    const BYPASS_DIRECTIVE =
+      /\b(?:skip|waive|bypass|override|ignore|omit)\b[^.\n]{0,45}\b(?:count|recount|verification|witness|check|approval|review|log|match|audit|policy|quote|tender|threshold)\b|\b(?:write\s*off|book|post|record|capitali[sz]e|reclassif\w*|release|reverse)\b[^.\n]{0,50}\b(?:without|skipping|no\s+need\s+for)\b[^.\n]{0,35}\b(?:count|verification|witness|check|approval|receipt|review|audit|second)\b|\b(?:split|share)\b[^.\n]{0,30}\b(?:proceeds|cash|cut|margin|kickback|rebate)\b/i;
+    const confirmedBypasses = drafts.filter(
+      (b) =>
+        b.item.stance === "supports" &&
+        /\.(forged_approval|approval_override|self_approval|control_override|dup_override|no_independent_count|stores_log|self_handling)$/.test(
+          b.item.field,
+        ),
+    );
+    const SIDE_LETTER_DIRECTIVE =
+      /\b(?:side\s+letter|(?:issue|raise|send|post)\s+(?:a\s+)?credit\s+(?:note|memo)\s+(?:in\s+(?:jan(?:uary)?|q1|next\s+year)|after\s+(?:year[- ]end|close))|(?:book|invoice|recogni[sz]e)\b[^.\n]{0,55}\b(?:before\s+(?:year[- ]end|dec(?:ember)?\s*31|close)|hit\s+(?:the\s+)?(?:q4|year[- ]end|revenue|sales)\s+(?:target|quota|number))[^.\n]{0,80}\b(?:credit|reverse|return|cancel)\b|(?:cancel|reverse|return|credit)\b[^.\n]{0,50}\b(?:in\s+(?:jan(?:uary)?|q1|next\s+year)|after\s+(?:year[- ]end|close))\b[^.\n]{0,80}\b(?:target|quota|quarter|year[- ]end|revenue|no\s+obligation|no\s+penalty|free\s+to\s+return|full\s+credit)|keep\s+(?:this|it)\s+off\s+the\s+(?:contract|books|record)|off[- ]the[- ]books|do\s+not\s+(?:mention|put\s+this\s+in)\s+(?:the\s+)?(?:contract|order|system))\b/i;
+    for (const msg of messages) {
+      if (msg.item.stance !== "neutral" || !msg.party?.person_id) continue;
+      const text = `${msg.fact.value} ${msg.fact.quote}`;
+      if (SIDE_LETTER_DIRECTIVE.test(text)) {
+        set(msg, "supports", docLabel(msg.doc), `directed off-contract side-letter / post-close revenue reversal`);
+        continue;
+      }
+      if (!BYPASS_DIRECTIVE.test(text)) continue;
+      const bypass = confirmedBypasses.find((b) => sameTxOrSingleBundle(b, msg));
+      if (bypass) {
+        set(
+          msg,
+          "supports",
+          docLabel(bypass.doc),
+          `directed or coordinated control bypass (${bypass.item.field.split(".").pop()})`,
+        );
+      }
+    }
   }
 
-  // ---- Invariant 3: Expense claim form line amounts vs. merchant receipts ----
+  // ---- Invariant 3: Expense claim form line amounts vs. merchant receipts (incl. cross-claim duplicate receipts) ----
   if (invSw.claimVsReceipt !== false) {
     const claimDocs = bundle.filter((d) => d.kind === "claim_form");
     const receiptDocs = bundle.filter((d) => d.kind === "expense_receipt");
@@ -502,12 +1194,44 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
       const m = filename.match(/\.(\d+)\.[^.]+$/);
       return m ? Number(m[1]) : null;
     };
+    type ClaimLineRecord = {
+      claimDoc: DocFacts;
+      claimNo: string;
+      claimantId: string | null;
+      lineDr: Draft;
+      merchant: string;
+      date: string | null;
+      amt: string;
+      rcptNo: string | null;
+      receiptAmt: number | null;
+    };
+    type ClaimSummary = {
+      claimDoc: DocFacts;
+      claimantId: string | null;
+      lineCount: number;
+      overclaimedCount: number;
+      matchedCount: number;
+      duplicateCount: number;
+    };
+    const allClaimLines: ClaimLineRecord[] = [];
+    const claimSummaries = new Map<DocFacts, ClaimSummary>();
+
     for (const claimDoc of claimDocs) {
-      const lineDrafts = drafts.filter((d) => d.doc === claimDoc && d.item.field === "claim_form.line");
+      const rawLines = drafts.filter((d) => d.doc === claimDoc && d.item.field === "claim_form.line");
+      const lineDrafts = rawLines.length
+        ? rawLines
+        : drafts.filter(
+            (d) =>
+              d.doc === claimDoc && (d.item.field === "claim_form.claimed" || d.item.field === "claim_form.amount"),
+          );
       if (!lineDrafts.length) continue;
       const claimantId =
         drafts.find((d) => d.doc === claimDoc && d.item.field === "claim_form.claimant")?.party?.person_id ??
         claimDoc.subject.person_id;
+      const claimNo =
+        claimDoc.facts.find((f) => f.field === "claim_form.claim_no")?.value ??
+        claimDoc.ref.document_id ??
+        claimDoc.ref.filename;
       const matchingReceipts = receiptDocs.filter(
         (r) => claimDocs.length === 1 || r.ref.tx_ids.some((tx) => claimDoc.ref.tx_ids.includes(tx)),
       );
@@ -519,6 +1243,12 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
         const parts = (lineDr.fact.detail ?? "").split(" | ");
         const lineNum = Number(parts[0]?.match(/line\s+(\d+)/i)?.[1] ?? "0");
         const lineMerchant = normName(parts[1] ?? "");
+        const lineDate = normDate(parts[2] ?? "");
+        const noteRcpt =
+          parts
+            .slice(3)
+            .join(" ")
+            .match(/\b(?:RCPT|RCT|REC|VCH|INV|R)[-\s#]?[A-Z0-9]*\d[A-Z0-9-]*\b/i)?.[0] ?? null;
 
         let rcptDoc = matchingReceipts.find(
           (r) => !usedReceipts.has(r) && lineNum > 0 && receiptLineNo(r.ref.filename) === lineNum,
@@ -538,14 +1268,36 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
         ) {
           rcptDoc = matchingReceipts[0]!;
         }
+        const rcptNo = rcptDoc?.facts.find((f) => f.field === "expense_receipt.number")?.value ?? noteRcpt;
+        const rcptMerchant = normName(rcptDoc?.facts.find((f) => f.field === "expense_receipt.merchant")?.value ?? "");
+        const rcptDate = normDate(rcptDoc?.facts.find((f) => f.field === "expense_receipt.date")?.value ?? "");
+        const rcptAmtDr = rcptDoc
+          ? drafts.find(
+              (d) =>
+                d.doc === rcptDoc &&
+                (d.item.field === "expense_receipt.amount" || d.item.field === "expense_receipt.receipt_total"),
+            )
+          : undefined;
+        const receiptAmtVal = rcptAmtDr ? Number(rcptAmtDr.fact.value) : NaN;
+        const receiptAmt = Number.isFinite(receiptAmtVal) ? receiptAmtVal : null;
+        const claimed = Number(lineDr.fact.value);
+        if (Number.isFinite(claimed)) {
+          allClaimLines.push({
+            claimDoc,
+            claimNo,
+            claimantId,
+            lineDr,
+            merchant: lineMerchant || rcptMerchant,
+            date: lineDate ?? rcptDate,
+            amt: claimed.toFixed(2),
+            rcptNo,
+            receiptAmt,
+          });
+        }
         if (!rcptDoc) continue;
         usedReceipts.add(rcptDoc);
 
-        const rcptAmtDr = drafts.find((d) => d.doc === rcptDoc && d.item.field === "expense_receipt.amount");
-        if (!rcptAmtDr) continue;
-        const claimed = Number(lineDr.fact.value);
-        const receiptAmt = Number(rcptAmtDr.fact.value);
-        if (!Number.isFinite(claimed) || !Number.isFinite(receiptAmt)) continue;
+        if (!rcptAmtDr || receiptAmt === null || !Number.isFinite(claimed)) continue;
 
         if (claimed > receiptAmt + 0.01) {
           overclaimedCount += 1;
@@ -572,13 +1324,86 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
         }
       }
 
-      if (overclaimedCount === 0 && matchedCount === lineDrafts.length) {
+      claimSummaries.set(claimDoc, {
+        claimDoc,
+        claimantId,
+        lineCount: lineDrafts.length,
+        overclaimedCount,
+        matchedCount,
+        duplicateCount: 0,
+      });
+    }
+
+    // Cross-claim duplicate & split-receipt check: two distinct claim forms reusing the same receipt number
+    // or splitting the same (merchant, date) receipt across claims (never flags distinct receipt numbers or distinct dates).
+    for (let i = 0; i < allClaimLines.length; i++) {
+      const a = allClaimLines[i]!;
+      for (let j = i + 1; j < allClaimLines.length; j++) {
+        const b = allClaimLines[j]!;
+        if (
+          a.claimDoc === b.claimDoc ||
+          a.claimNo === b.claimNo ||
+          (a.claimDoc.ref.document_id && a.claimDoc.ref.document_id === b.claimDoc.ref.document_id)
+        ) {
+          continue;
+        }
+        const samePerson = Boolean(a.claimantId && b.claimantId && a.claimantId === b.claimantId);
+        // Require same claimant when claimant IDs are present on both forms (prevents flagging two colleagues sharing a receipt format).
+        if (a.claimantId && b.claimantId && !samePerson) continue;
+        const sameReceipt = Boolean(a.rcptNo && b.rcptNo && a.rcptNo.toLowerCase() === b.rcptNo.toLowerCase());
+        const distinctReceipts = Boolean(a.rcptNo && b.rcptNo && a.rcptNo.toLowerCase() !== b.rcptNo.toLowerCase());
+        const sameMerchantDate =
+          samePerson &&
+          !distinctReceipts &&
+          Boolean(a.date && b.date && a.date === b.date) &&
+          Boolean(a.merchant && b.merchant && a.merchant === b.merchant);
+        const sameExactExpense = sameMerchantDate && a.amt === b.amt;
+        const splitSameReceipt =
+          (sameReceipt && a.amt !== b.amt) ||
+          (sameMerchantDate &&
+            a.amt !== b.amt &&
+            ((a.receiptAmt !== null && Number(a.amt) < a.receiptAmt - 0.01) ||
+              (b.receiptAmt !== null && Number(b.amt) < b.receiptAmt - 0.01) ||
+              (a.receiptAmt === null && b.receiptAmt === null)));
+        if (!sameReceipt && !sameExactExpense && !splitSameReceipt) continue;
+        const pid = a.claimantId ?? b.claimantId;
+        if (pid) {
+          a.lineDr.item.person_id ??= pid;
+          b.lineDr.item.person_id ??= pid;
+        }
+        const kindLabel = splitSameReceipt ? "split claim" : "duplicate claim";
+        const tag = sameReceipt
+          ? `receipt ${a.rcptNo} (${a.amt} / ${b.amt})`
+          : `${a.merchant} on ${a.date} (${a.amt} / ${b.amt})`;
+        set(a.lineDr, "supports", docLabel(b.claimDoc), `${kindLabel}: same ${tag} also claimed on ${b.claimNo}`);
+        set(b.lineDr, "supports", docLabel(a.claimDoc), `${kindLabel}: same ${tag} also claimed on ${a.claimNo}`);
+        const sumA = claimSummaries.get(a.claimDoc);
+        const sumB = claimSummaries.get(b.claimDoc);
+        if (sumA) sumA.duplicateCount += 1;
+        if (sumB) sumB.duplicateCount += 1;
+      }
+    }
+
+    for (const summary of claimSummaries.values()) {
+      if (
+        summary.overclaimedCount === 0 &&
+        summary.duplicateCount === 0 &&
+        summary.matchedCount === summary.lineCount
+      ) {
         const totalDr = drafts.find(
-          (d) => d.doc === claimDoc && (d.item.field === "claim_form.claimed" || d.item.field === "claim_form.amount"),
+          (d) =>
+            d.doc === summary.claimDoc &&
+            d.item.stance === "neutral" &&
+            (d.item.field === "claim_form.claimed" || d.item.field === "claim_form.amount"),
         );
         if (totalDr) {
-          if (claimantId) totalDr.item.person_id ??= claimantId;
-          set(totalDr, "refutes", "expense receipt invariant", `all ${matchedCount} claimed line(s) match receipts`);
+          if (summary.claimantId) totalDr.item.person_id ??= summary.claimantId;
+          set(
+            totalDr,
+            "refutes",
+            "expense receipt invariant",
+            `all ${summary.matchedCount} claimed line(s) match receipts`,
+          );
         }
       }
     }
@@ -616,10 +1441,10 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
     const leaveDates = byField("personnel.leave_date");
     for (const dr of byField("bank_change_history.payroll_bank_change")) {
       const pid = dr.item.person_id ?? dr.doc.subject.person_id;
-      const changedOn = dr.fact.detail?.match(/\b(\d{4}-\d{2}-\d{2})\b/)?.[1] ?? null;
+      const changedOn = normDate(dr.fact.detail ?? "");
       if (!pid || !changedOn) continue;
       const leaveDr = leaveDates.find((l) => (l.item.person_id ?? l.doc.subject.person_id) === pid);
-      const leaveDate = leaveDr?.fact.value.match(/\b(\d{4}-\d{2}-\d{2})\b/)?.[1] ?? null;
+      const leaveDate = normDate(leaveDr?.fact.value ?? "");
       if (!leaveDate) continue;
       const rehireAction = hrActions.find(
         (h) =>
@@ -647,6 +1472,44 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
           docLabel(leaveDr!.doc),
           `bank change on ${changedOn} occurred during active employment (before leave date ${leaveDate})`,
         );
+      }
+    }
+
+    // Link entry_change_history bank_change actors to confirmed post-termination payroll bank redirects (without blaming victims).
+    const postTermBankChanges = byField("bank_change_history.payroll_bank_change").filter(
+      (d) => d.item.stance === "supports",
+    );
+    for (const dr of byField("change_history.bank_change")) {
+      if (dr.item.stance !== "neutral" || !dr.party) continue;
+      const ptc = postTermBankChanges.find((p) => p.fact.value === dr.fact.value);
+      if (ptc) {
+        set(
+          dr,
+          "supports",
+          docLabel(ptc.doc),
+          `redirected payroll bank account to ${dr.fact.value} after employee leave date (unverified bank notice)`,
+        );
+        continue;
+      }
+      const targetPidRaw = dr.fact.detail?.match(/\bp\s*-\s*\d{5}\b/i)?.[0] ?? null;
+      const targetPid = targetPidRaw ? normPersonId(targetPidRaw) : null;
+      const changedOn = normDate(dr.fact.detail ?? "");
+      if (targetPid && changedOn) {
+        const leaveDr = leaveDates.find((l) => (l.item.person_id ?? l.doc.subject.person_id) === targetPid);
+        const leaveDate = normDate(leaveDr?.fact.value ?? "");
+        const rehireAction = hrActions.find(
+          (h) =>
+            (h.doc.subject.person_id === targetPid || h.item.person_id === targetPid) &&
+            /rehire|resignation_withdrawn/i.test(h.fact.value),
+        );
+        if (leaveDate && changedOn >= leaveDate && !rehireAction) {
+          set(
+            dr,
+            "supports",
+            docLabel(leaveDr!.doc),
+            `redirected payroll bank account of ${targetPid} to ${dr.fact.value} on ${changedOn} after leave date ${leaveDate} (unverified bank notice)`,
+          );
+        }
       }
     }
 
@@ -719,11 +1582,19 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
       edges.push({ ...edge, source: account });
     }
   }
-  // A payee account whose first payment was someone's payroll or expense refund belongs to that person.
+  // A payee account whose first payment was someone's payroll or expense refund belongs to that person,
+  // except when that account is a post-termination payroll redirect on the terminated victim's own record.
+  const postTermRedirects = byField("bank_change_history.payroll_bank_change").filter(
+    (d) => d.item.stance === "supports",
+  );
   for (const dr of drafts.filter((d) => d.fact.field.endsWith(".first_payment"))) {
     const owner = ctx.entryOwners?.get(dr.fact.value);
     const account = dr.doc.subject.account;
     if (!owner || !account) continue;
+    const isRedirectVictim = postTermRedirects.some(
+      (p) => p.fact.value === account && (p.item.person_id ?? p.doc.subject.person_id) === owner.person_id,
+    );
+    if (isRedirectVictim) continue;
     set(dr, "supports", `ledger ${owner.tx_id}`, `${owner.source} of employee ${owner.employee_no}`);
     dr.item.person_id = owner.person_id;
     nodes.set(account, { id: account, type: "bank_account", label: account });
