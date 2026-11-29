@@ -243,14 +243,18 @@ export type NarrativeRunner = (
   meta: { db: Db; dataset: Dataset },
 ) => Promise<WbNarrative>;
 
-/** The runner the workbench routes call; null without GEMINI_API_KEY. Every call lands in llm_calls. */
+/**
+ * The runner the workbench routes call; null without GEMINI_API_KEY. Every call lands in llm_calls. It words facts
+ * like the trail does, so it uses the trail's model (GEMINI_MODEL_TRAIL): the best-grounded one, and the one that
+ * answers inside the request timeout.
+ */
 export function narrativeRunner(llm: LlmConfig, injected?: Model): NarrativeRunner | null {
   if (!injected && !llm.apiKey) return null;
   const base = injected ?? geminiModel(llm);
   return (caseId, facts, { db, dataset }) =>
     wordNarrative(
       loggedModel(base, chdbLog(db), { dataset, purpose: "reasoning", lead_id: caseId }, llm.apiKey),
-      llm.modelReason,
+      llm.modelTrail,
       caseId,
       facts,
     );
