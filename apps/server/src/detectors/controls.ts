@@ -56,6 +56,19 @@ export async function readControls(recordsDir: string) {
       }
     }
   }
+  if (!expensePolicies.length) {
+    // Team-shared datasets materialize uploaded PDFs/HTMLs as `<path>.md` (teams/open.ts).
+    const markdowns = [
+      ...files(recordsDir, "policy").filter((p) => /\.md$/i.test(p)),
+      ...files(recordsDir, "company").filter((p) => /policy.*(?:exp|travel).*\.md$/i.test(p)),
+    ];
+    for (const path of markdowns) {
+      const text = readFileSync(join(recordsDir, path), "utf8");
+      if (!/expense|travel/i.test(text)) continue;
+      const amount = expenseThreshold(text);
+      if (amount !== null) expensePolicies.push({ amount, path });
+    }
+  }
   // A financial-year trial balance supplies the reporting year. A dated period end takes precedence.
   const closes: Close[] = [];
   for (const path of files(recordsDir, "trial_balance").filter((p) => /\/\d{4}\.csv$/.test(p))) {

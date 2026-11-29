@@ -1,7 +1,8 @@
 /**
- * The one irreversible action: releasing an accusation. Shows what is being released, then "Freigeben" starts a
- * Vonage step-up bound to exactly this draft (fresh for 10 minutes). "Send accusation" unlocks only when the server's
- * gates all pass (pbc/accuse.ts); on a laptop it shows the exact JSON instead and never sends.
+ * The one irreversible action, at the bottom of the case: sending in the verdict. It says in plain words what is
+ * sent, then "Confirm and send in" starts a Vonage step-up bound to exactly this draft (fresh for 10 minutes).
+ * "Send accusation" unlocks only when the server's gates all pass (pbc/accuse.ts); on a laptop it shows the exact
+ * JSON instead and never sends.
  */
 import { useCallback, useState } from "react";
 import {
@@ -15,6 +16,7 @@ import {
 import { api, useApi } from "../api.ts";
 import { useSession } from "../session.tsx";
 import { SecondFactor } from "./SecondFactor.tsx";
+import { Btn } from "../wb/ui.tsx";
 
 const post = (body: unknown): RequestInit => ({
   method: "POST",
@@ -68,35 +70,29 @@ export function ReleaseGate({
   const accuseUrl = `/api/wb/drafts/${encodeURIComponent(draft.draft_id)}/accuse`;
 
   return (
-    <div className="my-6 max-w-2xl rounded-xl border border-line bg-panel p-6">
-      <h3 className="mt-0 text-[17px] font-semibold">Release the saved draft</h3>
-      <dl className="mt-4 grid grid-cols-[9rem_1fr] gap-y-2 text-[14px]">
-        <dt className="text-muted">Person</dt>
-        <dd className="m-0 font-medium">
-          {draft.name} <span className="num text-[12px] font-normal text-muted">{draft.employee_id}</span>
-        </dd>
-        <dt className="text-muted">Ledger entries</dt>
-        <dd className="num m-0">{draft.transaction_ids.length}</dd>
-        <dt className="text-muted">Documents</dt>
-        <dd className="num m-0">{documents}</dd>
-        <dt className="text-muted">Neighbours cleared</dt>
-        <dd className="num m-0">{draft.neighbours_cleared.length}</dd>
-        <dt className="text-muted">Dataset</dt>
-        <dd className="m-0">{draft.dataset}</dd>
-      </dl>
-      <p className="mt-4 text-[13px] text-muted">
-        The phone confirmation applies to the saved draft and expires after 10 minutes. Changes in the local validator
-        apply to the copied payload.
+    <section id="send-verdict" aria-label="Send in the verdict" className="rounded-xl border border-line bg-panel p-5">
+      <h2 className="text-[17px] font-semibold">Send in the verdict</h2>
+      <p className="mt-1.5 text-[14px] leading-relaxed text-ink-2">
+        Accuse <span className="font-medium text-ink">{draft.name}</span>, based on{" "}
+        <span className="num">{draft.transaction_ids.length}</span> ledger{" "}
+        {draft.transaction_ids.length === 1 ? "entry" : "entries"} and <span className="num">{documents}</span>{" "}
+        {documents === 1 ? "document" : "documents"}
+        {draft.neighbours_cleared.length > 0 && (
+          <>
+            , with <span className="num">{draft.neighbours_cleared.length}</span> colleagues cleared
+          </>
+        )}
+        . You confirm it on your phone; the confirmation holds for 10 minutes and only for this accusation.
       </p>
 
       {error && (
-        <p role="alert" className="mt-4 text-[14px] text-refutes">
+        <p role="alert" className="mt-3 text-[14px] text-refutes">
           {error}
         </p>
       )}
 
       {draft.needs.length > 0 && draft.document_ids.length === 0 && (
-        <p className="mt-4 text-[14px]">
+        <p className="mt-3 text-[14px]">
           <b>Needs documents.</b> Request first:{" "}
           {draft.needs.map((n) => (
             <span key={n.tx_id} className="num">
@@ -107,53 +103,51 @@ export function ReleaseGate({
         </p>
       )}
 
-      {!canRelease ? (
-        <p className="mt-5 text-[14px] text-muted">Only admins and auditors release accusations.</p>
-      ) : fresh ? (
-        <div className="mt-5 rounded-lg border border-supports/40 bg-supports/5 p-4 text-[14px]">
-          <p className="m-0 font-medium text-supports">
-            Freigegeben by {user.name} at {clock(fresh.approved_at!)} · valid until {clock(fresh.expires_at!)}
+      <div className="mt-4">
+        {!canRelease ? (
+          <p className="text-[14px] text-muted">Only admins and auditors send in a verdict.</p>
+        ) : fresh ? (
+          <div className="rounded-lg border border-checked/40 bg-checked-soft p-4 text-[14px]">
+            <p className="font-medium text-checked">
+              Confirmed by {user.name} at {clock(fresh.approved_at!)} · valid until {clock(fresh.expires_at!)}
+            </p>
+            <SendAccusation url={accuseUrl} onSent={reload} />
+          </div>
+        ) : challenge ? (
+          <div>
+            <SecondFactor
+              challenge={challenge}
+              verifyResponse={StepUpStatus}
+              onApproved={approved}
+              onRestart={restart}
+              submitLabel="Confirm the verdict"
+            />
+            <Btn kind="ghost" size="sm" className="mt-3" onClick={() => setChallenge(null)}>
+              Cancel
+            </Btn>
+          </div>
+        ) : verdict !== "proven" ? (
+          <div>
+            <Btn kind="primary" disabled title="Only a proven verdict can be sent">
+              Confirm and send in
+            </Btn>
+            <p className="mt-2 text-[13px] text-muted">
+              {verdict
+                ? `The proof check says “${verdict}”. Only a proven verdict can be sent: a wrong accusation costs points.`
+                : "The proof check has not run yet. Only a proven verdict can be sent."}
+            </p>
+          </div>
+        ) : draft.document_ids.length === 0 ? (
+          <p className="text-[14px] text-muted">
+            Sending needs at least one received document cited in the accusation; the send checks the rest.
           </p>
-          <SendAccusation url={accuseUrl} onSent={reload} />
-        </div>
-      ) : challenge ? (
-        <div className="mt-5">
-          <SecondFactor
-            challenge={challenge}
-            verifyResponse={StepUpStatus}
-            onApproved={approved}
-            onRestart={restart}
-            submitLabel="Confirm release"
-          />
-          <button
-            type="button"
-            onClick={() => setChallenge(null)}
-            className="mt-4 bg-transparent p-0 text-[14px] font-normal text-muted hover:text-ink"
-          >
-            Cancel
-          </button>
-        </div>
-      ) : verdict !== "proven" ? (
-        <div className="mt-5">
-          <button disabled title="Freigeben needs the proof check to say proven">
-            Freigeben
-          </button>
-          <p className="mt-2 mb-0 text-[13px] text-muted">
-            {verdict
-              ? `The proof check says “${verdict}”. Freigeben unlocks only at “proven”: a wrong accusation costs points.`
-              : "Run the proof check above first. Freigeben unlocks only when it says “proven”."}
-          </p>
-        </div>
-      ) : draft.document_ids.length === 0 ? (
-        <p className="mt-5 text-[14px] text-muted">
-          Freigeben needs at least one received document cited in the draft; the send gates check the rest.
-        </p>
-      ) : (
-        <button disabled={busy} onClick={() => void release()} className="mt-5">
-          {busy ? "Sending to your phone…" : "Freigeben"}
-        </button>
-      )}
-    </div>
+        ) : (
+          <Btn kind="primary" disabled={busy} onClick={() => void release()}>
+            {busy ? "Sending the code to your phone…" : "Confirm and send in"}
+          </Btn>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -207,9 +201,9 @@ export function AccuseView({
             : `Not accepted (HTTP ${result.http_status})`}
         </p>
       ) : s.can_send ? (
-        <button disabled={busy} onClick={onSend}>
+        <Btn kind="primary" disabled={busy} onClick={onSend}>
           {busy ? "Sending…" : "Send accusation"}
-        </button>
+        </Btn>
       ) : (
         <p className="m-0 text-[13px] text-muted">Not sendable yet:</p>
       )}

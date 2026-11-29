@@ -26,14 +26,14 @@ function fakeCloud() {
       return new Response("");
     }
     const sql = query ?? body;
-    if (sql.startsWith("CREATE")) return new Response("");
+    if (sql.startsWith("CREATE") || sql.startsWith("ALTER")) return new Response("");
     const dataset = url.searchParams.get("param_dataset");
-    if (sql.startsWith(`SELECT entry FROM ${REQUEST_TABLE.log}`))
+    if (sql.startsWith(`SELECT entry, sent_by, host FROM ${REQUEST_TABLE.log}`))
       return Response.json({
         data: [...log.values()]
           .filter((r) => r.dataset === dataset)
           .sort((a, b) => a.ts!.localeCompare(b.ts!))
-          .map((r) => ({ entry: r.entry })),
+          .map((r) => ({ entry: r.entry, sent_by: r.sent_by ?? "", host: r.host ?? "" })),
       });
     if (sql.startsWith(`SELECT tx_id, response FROM ${REQUEST_TABLE.responses}`))
       return Response.json({
@@ -46,19 +46,35 @@ function fakeCloud() {
   return { cloud: new Cloud({ url: "https://example.invalid:8443", user: "u", password: "p" }, http), log, responses };
 }
 
-/** One teammate's local app: its own folders, the shared cloud, and an API that answers every request. */
-function teammate(cloud: Cloud, dataset: "practice" | "final" = "practice") {
+const BODY = new TextEncoder().encode("%PDF-1.4 purchase order");
+const SHA = new Bun.CryptoHasher("sha256").update(BODY).digest("hex");
+
+/**
+ * One teammate's local app: its own folders, the shared cloud, and a fake API that answers every request and serves
+ * each document with its X-Content-SHA256 (`badChecksum` sends a wrong one). Nothing touches the network.
+ */
+function teammate(
+  cloud: Cloud,
+  dataset: "practice" | "final" = "practice",
+  { token = true, badChecksum = false } = {},
+) {
   const root = mkdtempSync(join(tmpdir(), "pbc-shared-"));
   const env = {
-    AUDIT_CLUE_TOKEN: "t",
+    AUDIT_CLUE_TOKEN: token ? "t" : "",
     AUDIT_CLUE_BASE_URL: "http://t",
     AUDIT_CLUE_DRY_RUN: "0",
     AUDIT_CLUE_BUDGET_PRACTICE: "5",
     AUDIT_CLUE_BUDGET_FINAL: "5",
   };
   const calls: string[][] = [];
-  const http = (async (url: string, init: RequestInit) => {
+  const downloads: string[] = [];
+  const api = { badChecksum };
+  const http = (async (url: string, init: RequestInit = {}) => {
     if (url.endsWith("/usage")) return Response.json({ metered_units: 0 });
+    if (url.includes("/documents/")) {
+      downloads.push(url);
+      return new Response(BODY, { headers: { "X-Content-SHA256": api.badChecksum ? "0".repeat(64) : SHA } });
+    }
     const ids: string[] = JSON.parse(init.body as string).transaction_ids;
     calls.push(ids);
     return Response.json({
@@ -67,14 +83,15 @@ function teammate(cloud: Cloud, dataset: "practice" | "final" = "practice") {
         document_id: `D-${i}`,
         filename: "po.pdf",
         content_type: "application/pdf",
-        download_path: "/x",
+        download_path: `/api/${dataset}/documents/D-${i}`,
+        sha256: SHA,
       })),
       unavailable: [],
       metered: { transaction_units: ids.length },
     });
   }) as typeof fetch;
   const client = new PbcClient(loadConfig(dataset, env, root), http, new SharedRequests(cloud, dataset));
-  return { client, calls };
+  return { client, calls, downloads, api };
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 20));
@@ -127,6 +144,51 @@ test("requests sent before sharing are uploaded by the next sync", async () => {
   expect(log.size).toBe(1);
   const b = teammate(cloud);
   expect(await b.client.syncShared()).toEqual({ entries: 1, responses: 1 });
+});
+
+test("a teammate's request carries who sent it and its documents' metadata; the documents come over, checked", async () => {
+  const { cloud, log } = fakeCloud();
+  const julius = teammate(cloud, "final");
+  const prod = teammate(cloud, "final");
+  await julius.client.request(["GJ-2025-0000501"], "bank change on the supplier", null, undefined, "Julius");
+  await settle();
+  const row = [...log.values()][0]!;
+  expect(row.sent_by).toBe("Julius");
+  expect(row.host).not.toBe("");
+
+  const gen = prod.client.generation;
+  expect(await prod.client.syncShared()).toEqual({ entries: 1, responses: 1 });
+  const doc = prod.client.cached("GJ-2025-0000501")!.documents![0]!;
+  expect(doc).toMatchObject({ document_id: "D-GJ-2025-0000501", filename: "po.pdf", sha256: SHA });
+  expect(await prod.client.fetchMissingDocuments()).toEqual({ fetched: 1, elsewhere: 0, failed: 0 });
+  expect(prod.downloads).toEqual(["http://t/api/final/documents/D-GJ-2025-0000501"]);
+  expect(await Bun.file(prod.client.localPath(doc)).text()).toBe("%PDF-1.4 purchase order");
+  expect(prod.client.generation).toBeGreaterThan(gen);
+  // Already here: nothing fetched twice, and the entry is never requested again from prod.
+  expect(await prod.client.fetchMissingDocuments()).toEqual({ fetched: 0, elsewhere: 0, failed: 0 });
+  expect(prod.client.requestedIds().has("GJ-2025-0000501")).toBe(true);
+  expect((await prod.client.request(["GJ-2025-0000501"], "same entry on prod")).mode).toBe("cache_hit");
+  expect(prod.calls).toHaveLength(0);
+});
+
+test("without a token the documents stay on the other machine; a bad checksum is refused and tried again", async () => {
+  const { cloud } = fakeCloud();
+  const a = teammate(cloud);
+  await a.client.request(["GJ-2025-0000601"], "approval trail for this entry");
+  await settle();
+
+  const noToken = teammate(cloud, "practice", { token: false });
+  await noToken.client.syncShared();
+  expect(await noToken.client.fetchMissingDocuments()).toEqual({ fetched: 0, elsewhere: 1, failed: 0 });
+  expect(noToken.downloads).toHaveLength(0);
+
+  const b = teammate(cloud, "practice", { badChecksum: true });
+  await b.client.syncShared();
+  expect(await b.client.fetchMissingDocuments()).toEqual({ fetched: 0, elsewhere: 0, failed: 1 });
+  const doc = b.client.cached("GJ-2025-0000601")!.documents![0]!;
+  expect(await Bun.file(b.client.localPath(doc)).exists()).toBe(false);
+  b.api.badChecksum = false;
+  expect(await b.client.fetchMissingDocuments()).toEqual({ fetched: 1, elsewhere: 0, failed: 0 });
 });
 
 test("a failed upload never fails the request", async () => {

@@ -19,7 +19,7 @@ import { ENTER, MOVE, rowExit } from "../motion.tsx";
 import { useWb } from "./data.tsx";
 import { DrawerContent, useDrawer } from "./drawer.tsx";
 import { AuditReplay } from "./replay.tsx";
-import { AccusationsLine, CaseAccusation, CaseAround, useAccusationStates } from "./CaseAccusation.tsx";
+import { AccusationsLine, CaseAccusation, CaseAround, SendVerdict, useAccusationStates } from "./CaseAccusation.tsx";
 import { caseShown, leaveCase } from "./morph.ts";
 import { AnalystDatasets } from "./AnalystDatasets.tsx";
 import { parseSyntheticCaseId, SyntheticCase } from "./SyntheticCase.tsx";
@@ -272,6 +272,9 @@ function CaseDetail({ caseId, list }: { caseId: string; list: WbCaseCard[] }) {
               <CaseAccusation personId={personId} />
               <div className="mt-6">
                 <CaseAround personId={personId} />
+              </div>
+              <div className="mt-6">
+                <SendVerdict personId={personId} />
               </div>
             </div>
           </div>

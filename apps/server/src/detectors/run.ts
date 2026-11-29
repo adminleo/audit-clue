@@ -106,15 +106,18 @@ const aboutOf = (l: Lead) => l.person_id || `${l.subject?.kind ?? "subject"}:${l
  * their pattern lead when they have one.
  */
 export function mergeLeads(leads: Lead[]): Lead[] {
+  const orderedLeads = [...leads].sort(
+    (a, b) => b.suspicion_score - a.suspicion_score || a.lead_id.localeCompare(b.lead_id),
+  );
   const aboutOfTx = new Map<string, Set<string>>();
-  for (const l of leads)
+  for (const l of orderedLeads)
     for (const c of l.candidate_tx) aboutOfTx.set(c.tx_id, (aboutOfTx.get(c.tx_id) ?? new Set()).add(aboutOf(l)));
-  // A person's first patterned lead absorbs their anomaly lead.
+  // A person's highest-scoring patterned lead absorbs their anomaly lead.
   const patternOf = new Map<string, string>();
-  for (const l of leads)
+  for (const l of orderedLeads)
     if (l.pattern_id !== "PX" && !patternOf.has(aboutOf(l))) patternOf.set(aboutOf(l), l.pattern_id);
   const groups = new Map<string, Lead[]>();
-  for (const l of leads) {
+  for (const l of orderedLeads) {
     const key = `${aboutOf(l)}|${l.pattern_id === "PX" ? (patternOf.get(aboutOf(l)) ?? "PX") : l.pattern_id}`;
     const arr = groups.get(key);
     if (arr) arr.push(l);
@@ -122,10 +125,12 @@ export function mergeLeads(leads: Lead[]): Lead[] {
   }
   return [...groups.values()]
     .map((group) => {
-      const ranked = [...group].sort((a, b) => b.suspicion_score - a.suspicion_score);
+      const ranked = [...group].sort(
+        (a, b) => b.suspicion_score - a.suspicion_score || a.lead_id.localeCompare(b.lead_id),
+      );
       const main = ranked.find((l) => l.pattern_id !== "PX") ?? ranked[0]!;
       const best = new Map<string, Lead["candidate_tx"][number]>();
-      for (const c of group.flatMap((l) => l.candidate_tx)) {
+      for (const c of ranked.flatMap((l) => l.candidate_tx)) {
         const shared = (aboutOfTx.get(c.tx_id)?.size ?? 1) - 1;
         const ev = round3(Math.min(1, c.expected_value * (1 + 0.25 * shared)));
         const reason = shared
@@ -142,24 +147,29 @@ export function mergeLeads(leads: Lead[]): Lead[] {
           });
       }
       const byDetector = new Map<string, number>();
-      for (const l of group) {
+      for (const l of ranked) {
         const d = l.signals[0]?.detector_id ?? l.lead_id;
         byDetector.set(d, Math.max(byDetector.get(d) ?? 0, l.suspicion_score));
       }
-      const neighbours = new Map(group.flatMap((l) => l.neighbours).map((n) => [n.person_id, n]));
+      const neighbours = new Map(ranked.flatMap((l) => l.neighbours).map((n) => [n.person_id, n]));
       return Lead.parse({
         ...main,
         hypothesis: [...new Set(ranked.map((l) => l.hypothesis))].join(" · "),
-        signals: group.flatMap((l) => l.signals),
+        signals: ranked.flatMap((l) => l.signals),
         suspicion_score: round3(1 - [...byDetector.values()].reduce((p, s) => p * (1 - s), 1)),
-        // Entries whose documents name who acted come first, then by expected value.
+        // Entries whose documents name who acted come first, then by expected value, then deterministically by tx_id.
         candidate_tx: [...best.values()]
-          .sort((a, b) => Number(b.names_actor) - Number(a.names_actor) || b.expected_value - a.expected_value)
+          .sort(
+            (a, b) =>
+              Number(b.names_actor) - Number(a.names_actor) ||
+              b.expected_value - a.expected_value ||
+              a.tx_id.localeCompare(b.tx_id),
+          )
           .slice(0, 3),
-        neighbours: [...neighbours.values()],
+        neighbours: [...neighbours.values()].sort((a, b) => a.person_id.localeCompare(b.person_id)),
       });
     })
-    .sort((a, b) => b.suspicion_score - a.suspicion_score);
+    .sort((a, b) => b.suspicion_score - a.suspicion_score || a.lead_id.localeCompare(b.lead_id));
 }
 
 /** Every detector on the free data: v0 controls, the 13 switchable v1 rules, peer anomaly, and bipartite PMI. */

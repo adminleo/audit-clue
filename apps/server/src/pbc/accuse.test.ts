@@ -165,3 +165,74 @@ test("withdraw only takes a plain accusation id", async () => {
   expect(await c.withdraw("../team", "u").catch((e: Error) => e.message)).toBe("unexpected accusation id");
   expect(urls).toEqual(["https://challenge.test/api/final/accuse/acc-7"]);
 });
+
+// Julius's wire proof (#119), through the same path the route takes: checkProof → audit trail → latestVerdicts → gates.
+test("a draft the proof check rejects (payee setup mismatch alone stays strong) gets 409; his paired proof passes", async () => {
+  const { EvidenceItem } = await import("@audit-clue/contracts");
+  const { checkProof } = await import("../evidence/proof.ts");
+  const { appendTrail } = await import("../audit/trail.ts");
+  const { latestVerdicts } = await import("../review/proof.ts");
+  const P = "p-1";
+  let n = 0;
+  const item = (doc: string, field: string, value: string, why: string) =>
+    EvidenceItem.parse({
+      evidence_id: `ev-${++n}`,
+      dataset: "final",
+      person_id: P,
+      source: "pbc",
+      document_id: doc,
+      field,
+      extracted_value: value,
+      stance: "supports",
+      compared_to: { source: "rule", value: why },
+      quote: value,
+      extractor: "rule",
+      confidence: 1,
+    });
+  const setup = item(
+    "doc-1",
+    "payee_setup.entered_by",
+    P,
+    "entered payee setup with address contradicting registered address (p-1 Ada Fenwick)",
+  );
+  const forged = item(
+    "doc-2",
+    "change_history.forged_approval",
+    "approved as p-2",
+    "p-1 Ada Fenwick entered approval under p-2",
+  );
+  const proofOf = (docs: string[], evidence: (typeof setup)[]) =>
+    checkProof(
+      { person_id: P, transaction_ids: ["GJ-2025-0000001"], document_ids: docs, reasoning: REASONING },
+      { evidence, edges: [], nodes: [] },
+      {
+        received: new Set(docs),
+        docText: new Map(docs.map((d) => [d, `text of ${d} approved as p-1`])),
+        entryDate: new Map([["GJ-2025-0000001", "2025-02-03"]]),
+        delegations: new Map(),
+      },
+    ).verdict;
+  const root = mkdtempSync(join(tmpdir(), "accuse-proof-"));
+  const cfg = loadConfig("final", {}, root);
+  const { mkdirSync } = await import("node:fs");
+  mkdirSync(cfg.logDir, { recursive: true });
+  const gatesFor = (verdict: string, docs: string[]) => {
+    appendTrail(trailPath(cfg.logDir), "proof_check", { draft_id: "d-1", person_id: P, verdict });
+    return accuseGates({
+      ...ready,
+      draft: { ...draft, document_ids: docs },
+      received: new Set(docs),
+      verdict: latestVerdicts(cfg).get("d-1")!.verdict,
+    });
+  };
+
+  const rejected = proofOf(["doc-1"], [setup]);
+  expect(rejected).toBe("strong");
+  const refused = gatesFor(rejected, ["doc-1"]);
+  expect(refused.filter((g) => !g.ok).map((g) => g.id)).toEqual(["proven"]);
+  expect(gateStatus(refused)).toBe(409);
+
+  const proven = proofOf(["doc-1", "doc-2"], [setup, forged]);
+  expect(proven).toBe("proven");
+  expect(gateStatus(gatesFor(proven, ["doc-1", "doc-2"]))).toBeNull();
+});

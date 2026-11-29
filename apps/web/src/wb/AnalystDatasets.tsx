@@ -7,7 +7,14 @@ import { type ReactNode, useState } from "react";
 import { useSearchParams } from "react-router";
 import { SyntheticDataset, SyntheticEvaluation, WbProgress } from "@audit-clue/contracts";
 import { useApi } from "../api.ts";
-import { openDataset, teamDatasetKey, useOpenDataset } from "../dataset.ts";
+import {
+  challengeDatasetLabel,
+  isChallengeDataset,
+  openDataset,
+  teamDatasetKey,
+  useConfiguredDataset,
+  useOpenDataset,
+} from "../dataset.ts";
 import { useSharedDatasets } from "../datasets/team.ts";
 import { n, when } from "./format.ts";
 import { ProofScorecard } from "./ProofScorecard.tsx";
@@ -41,8 +48,14 @@ export function AnalystDatasets({ children }: { children: (dataset: string | und
   const example = params.get("example") ?? "";
   const open = useOpenDataset();
   const shared = useSharedDatasets();
+  const configured = useConfiguredDataset();
+  const challenge = configured.data?.challenge ? configured.data.dataset : null;
   const openShared = shared.list?.find((d) => teamDatasetKey(d.dataset_id) === open);
-  const current = example ? "Synthetic example" : (openShared?.name ?? (open ? "Shared dataset" : "None"));
+  const current = example
+    ? "Synthetic example"
+    : open && isChallengeDataset(open)
+      ? challengeDatasetLabel(open)
+      : (openShared?.name ?? (open ? "Shared dataset" : "None"));
   function choose(value: string) {
     if (value === EXAMPLE || !value) return;
     openDataset(value);
@@ -94,7 +107,12 @@ export function AnalystDatasets({ children }: { children: (dataset: string | und
                 None
               </option>
             )}
-            {open && !openShared && <option value={open}>Shared dataset</option>}
+            {open && !openShared && !isChallengeDataset(open) && <option value={open}>Shared dataset</option>}
+            {challenge && (
+              <optgroup label="Challenge dataset">
+                <option value={challenge}>{challengeDatasetLabel(challenge)}</option>
+              </optgroup>
+            )}
             {!!shared.list?.length && (
               <optgroup label="Shared with your team">
                 {shared.list.map((d) => (

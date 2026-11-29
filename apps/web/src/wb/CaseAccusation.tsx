@@ -1,17 +1,18 @@
 /**
  * The accusation on the case page, so the case explains itself from the conclusion back to the records: the verdict,
  * the proof check with each check opening the document it rests on, the documents by file name and the entries.
- * Every chip opens the original in the evidence panel. Freigeben stays on its own page (phone step-up). The proof
- * check reads only documents already received: it spends no units.
+ * Every chip opens the original in the evidence panel. Sending in the verdict is at the bottom of the case
+ * (SendVerdict, with the phone step-up). A prepared draft without documents shows the request it waits for instead.
+ * The proof check reads only documents already received: it spends no units.
  */
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router";
+import { Link, useLocation } from "react-router";
 import { z } from "zod";
-import { AccusationDraft, ProofVerdict, WbAround, WbProgress, WbSourceView } from "@audit-clue/contracts";
+import { ReleaseGate } from "../components/ReleaseGate.tsx";
+import { AccusationDraft, ProofVerdict, WbAround, WbCaseCard, WbProgress, WbSourceView } from "@audit-clue/contracts";
 import { api } from "../api.ts";
 import { useWb, useWbCtx } from "./data.tsx";
-import { CaseTree } from "./trees.tsx";
-import { Btn, SourceChip } from "./ui.tsx";
+import { Btn, ReasonPrompt, SourceChip, STRENGTH_LABEL } from "./ui.tsx";
 
 const Drafts = z.array(AccusationDraft);
 type Verdict = z.infer<typeof ProofVerdict>;
@@ -31,6 +32,15 @@ const CHECK: Record<string, string> = {
   concealment: "They concealed it",
   independent_documents: "From independent documents",
 };
+
+/**
+ * A proof check's detail in plain words: people by name instead of their ID, and a capital first letter
+ * ("10 facts name p-00293" → "10 facts name Clara N. Merwell").
+ */
+function readable(detail: string, draft: AccusationDraft): string {
+  const named = detail.replaceAll(draft.person_id, draft.name);
+  return named.charAt(0).toUpperCase() + named.slice(1);
+}
 
 /** File names for document ids (the panel title of each `doc:` source), read once per set. */
 export function useDocNames(ids: string[]) {
@@ -93,9 +103,11 @@ function OneAccusation({ draft, last }: { draft: AccusationDraft; last: Verdict[
     setBusy(false);
   }
 
+  const waiting = draft.document_ids.length === 0;
   // The verdict on record is shown at once; the checks behind it are read when the page opens (received files only).
+  // A prepared draft without documents has nothing to check yet.
   useEffect(() => {
-    void check();
+    if (!waiting) void check();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft.draft_id]);
 
@@ -104,19 +116,45 @@ function OneAccusation({ draft, last }: { draft: AccusationDraft; last: Verdict[
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-[17px] font-semibold">Accusation</h2>
         <span
-          className={`rounded-full px-2.5 py-0.5 text-[12px] font-medium ${verdict ? VERDICT[verdict].tone : "bg-bg text-muted"}`}
+          className={`rounded-full px-2.5 py-0.5 text-[12px] font-medium ${draft.status === "withdrawn" ? "bg-bg text-muted line-through" : verdict ? VERDICT[verdict].tone : "bg-bg text-muted"}`}
         >
-          {busy && !proof ? "Checking the proof…" : verdict ? VERDICT[verdict].word : "Proof not checked"}
+          {draft.status === "withdrawn"
+            ? "Withdrawn"
+            : waiting
+              ? "Needs documents"
+              : busy && !proof
+                ? "Checking the proof…"
+                : verdict
+                  ? VERDICT[verdict].word
+                  : "Proof not checked"}
         </span>
         <span className="ml-auto">
-          <Link
-            to={`/app/accusations/${encodeURIComponent(draft.draft_id)}`}
+          <button
+            type="button"
+            onClick={() => document.getElementById("send-verdict")?.scrollIntoView({ behavior: "smooth" })}
             className={`text-[13px] font-medium hover:underline ${verdict === "proven" ? "text-accent" : "text-muted"}`}
           >
-            {verdict === "proven" ? "Freigeben →" : "Open the draft →"}
-          </Link>
+            Send in the verdict ↓
+          </button>
         </span>
+        {draft.status === "sent" && (
+          <span className="rounded-full bg-checked-soft px-2.5 py-0.5 text-[12px] font-medium text-checked">
+            Sent{draft.response?.accusation_id ? ` · ${draft.response.accusation_id}` : ""}
+          </span>
+        )}
       </div>
+
+      {waiting && draft.needs.length > 0 && (
+        <p className="mt-3 text-[14px] text-ink-2">
+          Waiting for the planned request:{" "}
+          {draft.needs.map((n) => (
+            <span key={n.tx_id} className="num font-medium">
+              {n.tx_id}
+            </span>
+          ))}
+          . Request it on its step of the case trail; once its documents are cited, the proof check runs here.
+        </p>
+      )}
 
       <p className="mt-3 text-[14px] leading-relaxed text-ink-2">
         {full ? draft.reasoning : firstSentences(draft.reasoning)}{" "}
@@ -128,31 +166,30 @@ function OneAccusation({ draft, last }: { draft: AccusationDraft; last: Verdict[
       </p>
 
       {error && <p className="mt-3 text-[13px] text-fraud">{error}</p>}
-      {proof && <CaseTree personId={draft.person_id} proof={proof} docNames={names} />}
       {proof && (
-        <details className="mt-3 text-[14px]">
-          <summary className="cursor-pointer text-[13px] font-medium text-muted hover:text-ink">
-            The checks in words
-          </summary>
-          <ul className="mt-4 divide-y divide-line border-y border-line" aria-label="Why it is proven">
-            {proof.checks
-              .filter((c) => CHECK[c.id] && c.id !== "quotes_verbatim")
-              .map((c) => (
-                <li key={c.id} className="grid grid-cols-[18px_minmax(0,1fr)] gap-x-2 py-2.5 text-[14px]">
-                  <span aria-hidden className={c.ok ? "text-checked" : "text-fraud"}>
-                    {c.ok ? "✓" : "✗"}
-                  </span>
+        <ul className="mt-4 divide-y divide-line border-y border-line" aria-label="Why it is proven">
+          {proof.checks
+            .filter((c) => CHECK[c.id] && c.id !== "quotes_verbatim")
+            .map((c) => (
+              <li key={c.id} className="grid grid-cols-[18px_minmax(0,1fr)] gap-x-2 py-2.5 text-[14px]">
+                <span aria-hidden className={c.ok ? "text-checked" : "text-fraud"}>
+                  {c.ok ? "✓" : "✗"}
+                </span>
+                {/* As in the trail above: what was found on the left, the documents it rests on on the right. */}
+                <div className="flex min-w-0 items-baseline justify-between gap-4">
                   <div className="min-w-0">
                     <p className="font-medium">{CHECK[c.id]}</p>
-                    <p className="mt-0.5 text-[13px] text-ink-2">{c.detail}</p>
-                    {c.document_ids.length > 0 && (
-                      <div className="mt-1.5 flex flex-wrap gap-1.5">{c.document_ids.map(docChip)}</div>
-                    )}
+                    <p className="mt-0.5 text-ink-2">{readable(c.detail, draft)}</p>
                   </div>
-                </li>
-              ))}
-          </ul>
-        </details>
+                  {c.document_ids.length > 0 && (
+                    <div className="flex max-w-[45%] shrink-0 flex-wrap justify-end gap-1.5">
+                      {c.document_ids.map(docChip)}
+                    </div>
+                  )}
+                </div>
+              </li>
+            ))}
+        </ul>
       )}
       {proof && proof.missing.length > 0 && (
         <p className="mt-3 text-[13px] text-ink-2">
@@ -167,18 +204,23 @@ function OneAccusation({ draft, last }: { draft: AccusationDraft; last: Verdict[
         </div>
       )}
 
-      <p className="mt-4 text-[12px] font-semibold uppercase tracking-[0.08em] text-muted">
-        Documents · {draft.document_ids.length}
-      </p>
-      <div className="mt-1.5 flex flex-wrap gap-1.5">{draft.document_ids.map(docChip)}</div>
-      <p className="mt-3 text-[12px] font-semibold uppercase tracking-[0.08em] text-muted">
-        Ledger entries · {draft.transaction_ids.length}
-      </p>
-      <div className="mt-1.5 flex flex-wrap gap-1.5">
-        {draft.transaction_ids.map((t) => (
-          <SourceChip key={t} source={{ source_id: `tx:${t}`, label: t }} />
-        ))}
+      <div className="mt-4 flex items-baseline justify-between gap-4 text-[14px]">
+        <p className="shrink-0 font-medium">
+          Documents cited <span className="num font-normal text-muted">· {draft.document_ids.length}</span>
+        </p>
+        <div className="flex min-w-0 flex-wrap justify-end gap-1.5">{draft.document_ids.map(docChip)}</div>
       </div>
+      <div className="mt-3 flex items-baseline justify-between gap-4 text-[14px]">
+        <p className="shrink-0 font-medium">
+          Ledger entries <span className="num font-normal text-muted">· {draft.transaction_ids.length}</span>
+        </p>
+        <div className="flex min-w-0 flex-wrap justify-end gap-1.5">
+          {draft.transaction_ids.map((t) => (
+            <SourceChip key={t} source={{ source_id: `tx:${t}`, label: t }} />
+          ))}
+        </div>
+      </div>
+      {verdict === "proven" && draft.status !== "sent" && <ReleaseGate draft={draft} verdict={verdict} />}
     </article>
   );
 }
@@ -203,6 +245,144 @@ export function CaseAccusation({ personId }: { personId: string }) {
 }
 
 /**
+ * The end of the case page: send in the verdict for the person's latest accusation (ReleaseGate, phone step-up).
+ * Opened with #send-verdict (the accusation card's link, old accusation links), the page scrolls to it.
+ */
+export function SendVerdict({ personId }: { personId: string }) {
+  const drafts = useWb("/api/drafts", Drafts);
+  const progress = useWb("/api/wb/progress", WbProgress);
+  const draft = useMemo(
+    () => (drafts.data ?? []).filter((d) => d.person_id === personId).at(-1),
+    [drafts.data, personId],
+  );
+  const { hash } = useLocation();
+  useEffect(() => {
+    if (draft && hash === "#send-verdict") document.getElementById("send-verdict")?.scrollIntoView({ block: "start" });
+  }, [draft, hash]);
+  if (!draft) return null;
+  if (draft.status === "withdrawn") return <Withdrawn draft={draft} />;
+  const verdict = progress.data?.proof.find((p) => p.draft_id === draft.draft_id)?.verdict ?? null;
+  return (
+    <div className="space-y-3">
+      <ReleaseGate key={draft.draft_id} draft={draft} verdict={verdict} />
+      <Withdraw draft={draft} />
+    </div>
+  );
+}
+
+/** Sets a draft withdrawn (with the reason) or back; the server shares it with the team (ClickHouse Cloud). */
+function useWithdrawal(draft: AccusationDraft) {
+  const { refresh, showToast } = useWbCtx();
+  const [error, setError] = useState<string | null>(null);
+  async function set(withdrawn: boolean, reason: string) {
+    setError(null);
+    try {
+      await api(`/api/drafts/${encodeURIComponent(draft.draft_id)}/withdraw`, z.unknown(), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ withdrawn, reason }),
+      });
+      showToast({
+        text: withdrawn ? `Accusation of ${draft.name} withdrawn.` : "Accusation restored.",
+        decision_id: null,
+      });
+      refresh();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+  return { set, error };
+}
+
+/**
+ * Withdrawing the accusation, with a reason. Leads with stronger evidence that nobody has accused yet are listed,
+ * the usual reason to withdraw one in favour of another.
+ */
+function Withdraw({ draft }: { draft: AccusationDraft }) {
+  const [open, setOpen] = useState(false);
+  const { set, error } = useWithdrawal(draft);
+  const cases = useWb("/api/wb/cases", z.array(WbCaseCard));
+  const accused = useAccusationStates();
+  const RANK = { proven: 2, supported: 1, indication: 0 } as const;
+  const mine = cases.data?.find((c) => c.person_id === draft.person_id);
+  const stronger = (cases.data ?? [])
+    .filter(
+      (c) =>
+        c.person_id !== draft.person_id &&
+        c.state !== "cleared" &&
+        !accused.has(c.person_id) &&
+        RANK[c.strength] >= RANK[mine?.strength ?? "indication"] &&
+        c.strength !== "indication",
+    )
+    .sort((a, b) => RANK[b.strength] - RANK[a.strength] || Number(b.amount) - Number(a.amount))
+    .slice(0, 3);
+  return (
+    <div className="px-1">
+      {!open ? (
+        <Btn kind="ghost" size="sm" onClick={() => setOpen(true)}>
+          Withdraw accusation…
+        </Btn>
+      ) : (
+        <div className="rounded-xl border border-line bg-panel p-4 text-[14px]">
+          {stronger.length > 0 && (
+            <p className="mb-2 text-ink-2">
+              <span className="text-muted">Not accused yet, with evidence as strong or stronger:</span>{" "}
+              {stronger.map((c, i) => (
+                <span key={c.case_id}>
+                  {i > 0 && ", "}
+                  <Link to={`/app/cases/${c.case_id}`} className="underline decoration-line-2 underline-offset-2">
+                    {c.name}
+                  </Link>{" "}
+                  <span className="text-muted">({STRENGTH_LABEL[c.strength].toLowerCase()})</span>
+                </span>
+              ))}
+            </p>
+          )}
+          <ReasonPrompt
+            label={`Why withdraw the accusation of ${draft.name}?`}
+            placeholder="e.g. Another lead looks more suspicious; the proof no longer holds"
+            confirm="Withdraw accusation"
+            onCancel={() => setOpen(false)}
+            onSubmit={(reason) => {
+              setOpen(false);
+              void set(true, reason);
+            }}
+          />
+          {error && <p className="mt-2 text-[13px] text-fraud">{error}</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A withdrawn accusation: who, when and why, and the way back. It cannot be sent in while withdrawn. */
+function Withdrawn({ draft }: { draft: AccusationDraft }) {
+  const { set, error } = useWithdrawal(draft);
+  const w = draft.withdrawal;
+  return (
+    <section id="send-verdict" aria-label="Accusation withdrawn" className="rounded-xl border border-line bg-panel p-5">
+      <h2 className="text-[17px] font-semibold">Accusation withdrawn</h2>
+      <p className="mt-1.5 text-[14px] text-ink-2">
+        {w ? (
+          <>
+            Withdrawn by {w.by} on {new Date(w.at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}: “
+            {w.reason}”. It is not sent in.
+          </>
+        ) : (
+          "This accusation is withdrawn and is not sent in."
+        )}
+      </p>
+      <div className="mt-3">
+        <Btn size="sm" onClick={() => void set(false, "Restored on the case page")}>
+          Restore the accusation
+        </Btn>
+      </div>
+      {error && <p className="mt-2 text-[13px] text-fraud">{error}</p>}
+    </section>
+  );
+}
+
+/**
  * Per person, the state of their accusation for the Analyst rows: the last proof verdict, "drafted" when the proof
  * was never checked, nothing when there is no accusation.
  */
@@ -213,6 +393,7 @@ export function useAccusationStates(): Map<string, Verdict["verdict"] | "drafted
     const out = new Map<string, Verdict["verdict"] | "drafted">();
     const rank = { proven: 3, strong: 2, insufficient: 1, drafted: 0 } as const;
     for (const d of drafts.data ?? []) {
+      if (d.status === "withdrawn") continue;
       const v = progress.data?.proof.find((p) => p.draft_id === d.draft_id)?.verdict ?? "drafted";
       const had = out.get(d.person_id);
       if (!had || rank[v] > rank[had]) out.set(d.person_id, v);

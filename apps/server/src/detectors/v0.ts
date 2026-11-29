@@ -80,13 +80,14 @@ async function expenseNearLimit(ctx: Ctx): Promise<Lead[]> {
     sample_tx: string[];
   }>(
     `WITH c AS (
-       SELECT ${EMPLOYEE_NO_OF_MEMO} AS emp, document_number AS doc, sum(toFloat64(debit)) AS amt, any(tx_id) AS tx
+       SELECT ${EMPLOYEE_NO_OF_MEMO} AS emp, document_number AS doc, sum(toFloat64(debit)) AS amt, min(tx_id) AS tx
        FROM ledger WHERE source = 'Expense Claims' AND debit > 0 GROUP BY emp, doc)
      SELECT emp, count() AS n, countIf(amt >= {lo:Float64} AND amt < {hi:Float64}) AS near,
        countIf(amt >= {lo:Float64} AND amt < {hi:Float64} AND toInt64(round(amt * 100)) % 100 != 0) AS odd,
        count() - uniqExact(round(amt, 2)) AS repeats,
-       arraySlice(groupArrayIf(tx, amt >= {lo:Float64} AND amt < {hi:Float64} AND toInt64(round(amt * 100)) % 100 != 0), 1, 3) AS sample_tx
-     FROM c WHERE emp != '' GROUP BY emp HAVING n >= 10`,
+       arrayMap(x -> x.2, arraySlice(arraySort(x -> (-x.1, x.2),
+         groupArrayIf((amt, tx), amt >= {lo:Float64} AND amt < {hi:Float64} AND toInt64(round(amt * 100)) % 100 != 0)), 1, 3)) AS sample_tx
+     FROM c WHERE emp != '' GROUP BY emp HAVING n >= 10 ORDER BY emp`,
     { lo, hi },
   );
   const byEmp = new Map([...ctx.people.values()].map((p) => [p.employee_no, p.person_id]));
@@ -106,7 +107,7 @@ async function expenseNearLimit(ctx: Ctx): Promise<Lead[]> {
       })
       .map(([p]) => p),
   );
-  return [...flagged].map((p) => {
+  return [...flagged].sort().map((p) => {
     const r = stats.get(p)!;
     const n = Number(r.n);
     const odd = Number(r.odd);
@@ -144,10 +145,10 @@ async function expenseNearLimit(ctx: Ctx): Promise<Lead[]> {
 async function selfApproval(ctx: Ctx): Promise<Lead[]> {
   const rows = await ctx.db.rows<{ p: string; n: string; selfs: [string, string, string, string, number][] }>(
     `WITH entries AS (SELECT preparer_id AS p, tx_id, toString(min(posting_date)) AS day,
-       any(source) AS src, any(memo) AS note, sum(toFloat64(debit)) AS amt, max(approver_id = preparer_id) AS self
+       argMin(source, line) AS src, argMin(memo, line) AS note, sum(toFloat64(debit)) AS amt, max(approver_id = preparer_id) AS self
        FROM ledger WHERE preparer_id IS NOT NULL GROUP BY p, tx_id)
      SELECT p, count() AS n, groupArrayIf((tx_id, day, src, note, amt), self) AS selfs
-     FROM entries GROUP BY p HAVING n >= 10`,
+     FROM entries GROUP BY p HAVING n >= 10 ORDER BY p`,
   );
   const stats = new Map<string, { n: number; open: string[]; covered: number }>();
   for (const r of rows) {
@@ -159,7 +160,7 @@ async function selfApproval(ctx: Ctx): Promise<Lead[]> {
     stats.set(r.p, { n: Number(r.n), open, covered: r.selfs.length - open.length });
   }
   const flagged = new Set([...stats].filter(([, s]) => s.open.length > 0).map(([p]) => p));
-  return [...flagged].map((p) => {
+  return [...flagged].sort().map((p) => {
     const s = stats.get(p)!;
     const weight = clamp(0.3 + s.open.length / s.n);
     const base = peerRate(flagged, [...stats.keys()], ctx.people, p);
@@ -200,8 +201,8 @@ async function approvalOverLimit(ctx: Ctx): Promise<Lead[]> {
   );
   const rows = await ctx.db.rows<EntryControl & { a: string; tx: string }>(
     `SELECT approver_id AS a, tx_id AS tx, toString(min(posting_date)) AS day, sum(toFloat64(debit)) AS amt,
-       any(source) AS source, any(memo) AS memo
-     FROM ledger WHERE approver_id IS NOT NULL GROUP BY a, tx`,
+       argMin(source, line) AS source, argMin(memo, line) AS memo
+     FROM ledger WHERE approver_id IS NOT NULL GROUP BY a, tx ORDER BY a, tx`,
   );
   const over = new Map<string, [number, string][]>();
   const total = new Map<string, number>();
@@ -217,36 +218,38 @@ async function approvalOverLimit(ctx: Ctx): Promise<Lead[]> {
     }
   }
   const flagged = new Set(over.keys());
-  return [...over].map(([p, hits]) => {
-    hits.sort((x, y) => y[0] - x[0]);
-    const weight = clamp(0.15 + 0.07 * Math.log2(1 + hits.length) + hits.length / total.get(p)!);
-    const base = peerRate(flagged, [...total.keys()], ctx.people, p);
-    const title = ctx.people.get(p)!.title;
-    return Lead.parse({
-      lead_id: `v0-limit-${p}`,
-      dataset: ctx.ds,
-      person_id: p,
-      pattern_id: "P6",
-      hypothesis: `Approved ${hits.length} entries above the ${title.toLowerCase()} limit.`,
-      signals: [
-        {
-          detector_id: "approval_over_limit",
-          pattern_id: "P6",
-          summary: `${hits.length} of ${total.get(p)} approvals above ${limits.get(title)?.toLocaleString("en-US")}`,
-          tx_ids: hits.slice(0, 3).map(([, t]) => t),
-          zip_paths: ["authority_matrix/all.csv", ...ctx.delegationSources],
-          weight: round(weight),
-          base_rate: round(base),
-        },
-      ],
-      suspicion_score: round(weight * (1 - base)),
-      candidate_tx: hits.slice(0, 3).map(([a, t]) => ({
-        tx_id: t,
-        reason: `Who authorized the ${a.toLocaleString("en-US")} entry? Check its approval record for a valid second signature or delegation.`,
-        expected_value: 0.5,
-      })),
+  return [...over]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([p, hits]) => {
+      hits.sort((x, y) => y[0] - x[0] || x[1].localeCompare(y[1]));
+      const weight = clamp(0.15 + 0.07 * Math.log2(1 + hits.length) + hits.length / total.get(p)!);
+      const base = peerRate(flagged, [...total.keys()], ctx.people, p);
+      const title = ctx.people.get(p)!.title;
+      return Lead.parse({
+        lead_id: `v0-limit-${p}`,
+        dataset: ctx.ds,
+        person_id: p,
+        pattern_id: "P6",
+        hypothesis: `Approved ${hits.length} entries above the ${title.toLowerCase()} limit.`,
+        signals: [
+          {
+            detector_id: "approval_over_limit",
+            pattern_id: "P6",
+            summary: `${hits.length} of ${total.get(p)} approvals above ${limits.get(title)?.toLocaleString("en-US")}`,
+            tx_ids: hits.slice(0, 3).map(([, t]) => t),
+            zip_paths: ["authority_matrix/all.csv", ...ctx.delegationSources],
+            weight: round(weight),
+            base_rate: round(base),
+          },
+        ],
+        suspicion_score: round(weight * (1 - base)),
+        candidate_tx: hits.slice(0, 3).map(([a, t]) => ({
+          tx_id: t,
+          reason: `Who authorized the ${a.toLocaleString("en-US")} entry? Check its approval record for a valid second signature or delegation.`,
+          expected_value: 0.5,
+        })),
+      });
     });
-  });
 }
 
 export const DETECTORS = [expenseNearLimit, selfApproval, approvalOverLimit];
@@ -261,5 +264,5 @@ export async function runDetectors(
   const leads = (await Promise.all(DETECTORS.map((d) => d(ctx)))).flat();
   const employees = new Map([...ctx.people].map(([id, person]) => [person.employee_no, id]));
   leads.push(...(await reconciliationLeads(ds, db, ctx.controls.closes, employees)));
-  return leads.sort((a, b) => b.suspicion_score - a.suspicion_score);
+  return leads.sort((a, b) => b.suspicion_score - a.suspicion_score || a.lead_id.localeCompare(b.lead_id));
 }

@@ -3,6 +3,7 @@ import { existsSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { z } from "zod";
 import {
+  type AccusationDraft,
   Dataset,
   type AccuseStatus,
   type Document,
@@ -33,6 +34,7 @@ import { PbcClient, type PbcDocument, RequestReviewChanged } from "../pbc/client
 import { nextRequest, settledTargetsFromStore } from "../planner/index.ts";
 import { Store } from "../store.ts";
 import { indexExpense } from "../review/expense.ts";
+import { pickUpDocuments } from "../review/pickup.ts";
 import { latestVerdicts, proveDraft, recordOverride } from "../review/proof.ts";
 import { validateDraft } from "../review/validate.ts";
 import { AuthError, createAuth } from "../auth/routes.ts";
@@ -40,16 +42,27 @@ import { AuthStore } from "../auth/store.ts";
 import { type DesktopOptions, desktopRoutes } from "../desktop/runtime.ts";
 import { llmRoutes } from "../llm/routes.ts";
 import { SharedRequests } from "../pbc/shared.ts";
+import { setWithdrawal, SharedWithdrawals, syncWithdrawals, withWithdrawals } from "../review/withdraw.ts";
 import { narrativeRunner } from "../llm/narrative.ts";
 import { suspicionRunner } from "../llm/suspicion.ts";
 import { loadLlmConfig } from "../llm/model.ts";
 import { opinionRunner } from "../llm/second_opinion.ts";
 import type { PreviewRuntime } from "../preview/runtime.ts";
+import { listTeamDrafts, recordTeamDraft } from "../teams/drafts.ts";
 import { teamDatasetGate, teamDatasetId } from "../teams/open.ts";
 import { teamRoutes } from "../teams/routes.ts";
+import { teamOf } from "../teams/teams.ts";
 import { WbError, workbenchFor, workbenchRoutes } from "../workbench/routes.ts";
 
-type Ctx = { cfg: Config; db: Db; pbc: PbcClient; store: Store; figures: FigureStore };
+type Ctx = {
+  cfg: Config;
+  db: Db;
+  pbc: PbcClient;
+  store: Store;
+  figures: FigureStore;
+  /** Withdrawn accusations shared with the team (review/withdraw.ts); null without ClickHouse Cloud. */
+  withdrawals: SharedWithdrawals | null;
+};
 
 class HttpError extends Error {
   constructor(
@@ -67,6 +80,47 @@ const FIGURE_HEADERS = {
   "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:",
   "X-Content-Type-Options": "nosniff",
 };
+
+/** How often every machine reads the team's shared request log (pbc/shared.ts). */
+const TEAM_SYNC_MS = 30_000;
+const teamSyncs = new Map<string, Promise<void>>();
+
+/**
+ * The team's requests on this machine: pulls the shared log (pbc/shared.ts), fetches every document an answer lists
+ * that is not here yet (free, checksum-checked; without a token they stay on the other machine), and reads what
+ * arrived, so evidence, attribution and the accuse gates see it. One run at a time per dataset; never throws.
+ */
+function syncTeam(ctx: Ctx): Promise<void> {
+  const running = teamSyncs.get(ctx.cfg.dataset);
+  if (running) return running;
+  const run = (async () => {
+    const added = await ctx.pbc.syncShared();
+    const docs = await ctx.pbc.fetchMissingDocuments();
+    if (docs.elsewhere) console.info(`[pbc] ${docs.elsewhere} documents are on another machine (no token here)`);
+    if (added.responses || docs.fetched) {
+      await readReceived(ctx.cfg, ctx.db, ctx.pbc, { download: false });
+      ctx.pbc.generation += 1;
+    }
+  })()
+    .catch((err: Error) => console.warn(`[pbc] team requests not read: ${err.message}`))
+    .finally(() => teamSyncs.delete(ctx.cfg.dataset));
+  teamSyncs.set(ctx.cfg.dataset, run);
+  return run;
+}
+
+const WithdrawBody = z.object({ withdrawn: z.boolean(), reason: z.string().trim().min(5).max(500) });
+
+/** The team's withdrawals are read at most every 30 s, in the background (a page never waits for the cloud). */
+const withdrawalSyncAt = new Map<string, number>();
+function syncWithdrawalsSoon(ctx: Ctx) {
+  if (!ctx.withdrawals) return;
+  const last = withdrawalSyncAt.get(ctx.cfg.dataset) ?? 0;
+  if (Date.now() - last < 30_000) return;
+  withdrawalSyncAt.set(ctx.cfg.dataset, Date.now());
+  void syncWithdrawals(ctx.cfg, ctx.withdrawals).catch((err: Error) =>
+    console.warn(`[drafts] team withdrawals not read: ${err.message}`),
+  );
+}
 
 /** The team dataset the browser has open (web `dataset.ts`); admin data and the benchmarks never follow it. */
 export const DATASET_COOKIE = "audit_clue_dataset";
@@ -121,7 +175,25 @@ function makeContext(
               ? new SharedRequests(new Cloud(cfg.clickhouse), cfg.dataset)
               : null;
           const pbc = new PbcClient(cfg, fetch, shared);
-          return { cfg, db, pbc, store: new Store(cfg), figures: new FigureStore(cfg, espresso) };
+          const withdrawals =
+            !preview && !cfg.local && cfg.clickhouse
+              ? new SharedWithdrawals(new Cloud(cfg.clickhouse), cfg.dataset)
+              : null;
+          const ready: Ctx = {
+            cfg,
+            db,
+            pbc,
+            store: new Store(cfg),
+            figures: new FigureStore(cfg, espresso),
+            withdrawals,
+          };
+          if (pbc.sharing) {
+            // Every machine (prod included) takes in the team's requests and their documents on its own clock,
+            // not only when someone opens a page: the reader, attribution and the accuse gates see them.
+            void syncTeam(ready);
+            setInterval(() => void syncTeam(ready), TEAM_SYNC_MS).unref();
+          }
+          return ready;
         } catch (error) {
           if (!preview) db.close();
           throw error;
@@ -240,23 +312,106 @@ export function createServer(
   );
   // The preview has no accounts, so it has no store and no teams.
   const authStore = preview ? null : new AuthStore(join(homeDir(), "state"));
+  /** Richard's team layer (teams/): datasets, and the accusation drafts a laptop prepares for production. */
+  const teamCloud = cloud;
   // Desktop app only: a local single user and the key status page (desktop/runtime.ts).
   const desktop = options.desktop && authStore ? desktopRoutes(options.desktop, authStore, Bun.env) : null;
   const bench = workbenchFor(context);
   const auth =
     preview?.auth ??
     createAuth(authStore!, Bun.env, {
-      draftExists: async (req, draftId) => (await context(req)).store.drafts().some((d) => d.draft_id === draftId),
+      // A withdrawn draft cannot be sent in, so it gets no phone confirmation either.
+      draftExists: async (req, draftId) => {
+        const { cfg } = await context(req);
+        return withWithdrawals(
+          cfg,
+          (await allDrafts(req)).map((d) => d.draft),
+        ).some((d) => d.draft_id === draftId && d.status !== "withdrawn");
+      },
       draftProven: async (req, draftId) => latestVerdicts((await context(req)).cfg).get(draftId)?.verdict === "proven",
     });
   // Teams and their datasets (teams/): the datasets live in ClickHouse Cloud when it is configured.
-  const teams = authStore ? teamRoutes(authStore, cloud, auth.requireUser) : {};
+  const teams = authStore ? teamRoutes(authStore, teamCloud, auth.requireUser) : {};
+  /**
+   * This dataset's drafts: the ones stored here plus the user's team drafts (teams/drafts.ts), which a laptop prepared
+   * for production. A draft stored here wins over the team copy with the same id. `team` is set for team drafts.
+   */
+  async function allDrafts(req: Request): Promise<{ draft: AccusationDraft; team: string | null }[]> {
+    const { cfg, store } = await context(req);
+    const local = store.drafts().filter((d) => d.dataset === cfg.dataset);
+    const ids = new Set(local.map((d) => d.draft_id));
+    const mine = await myTeamId(req);
+    const shared = mine && teamCloud ? await listTeamDrafts(teamCloud, mine, cfg.dataset) : [];
+    const all = [
+      ...local.map((draft) => ({ draft, team: null })),
+      ...shared
+        .filter((t) => !ids.has(t.draft.draft_id))
+        .map((t) => ({
+          team: mine,
+          draft: {
+            ...t.draft,
+            status:
+              t.accuse_status === "sent"
+                ? ("sent" as const)
+                : t.accuse_status === "withdrawn"
+                  ? ("withdrawn" as const)
+                  : t.draft.status,
+            response: t.accusation_id ? { accusation_id: t.accusation_id, correct: null, raw: {} } : t.draft.response,
+          },
+        })),
+    ];
+    return Promise.all(all.map((d) => pickUp(req, d)));
+  }
+
+  /**
+   * A prepared draft whose planned request has come back (here or synced from a teammate) takes its documents and,
+   * for a subject case, the person they name (review/pickup.ts); then the proof check runs and the change is stored
+   * (team table or drafts.json). Once a draft cites documents this does nothing.
+   */
+  async function pickUp(
+    req: Request,
+    d: { draft: AccusationDraft; team: string | null },
+  ): Promise<{ draft: AccusationDraft; team: string | null }> {
+    const { cfg, db, pbc, store } = await context(req);
+    const picked = await pickUpDocuments(cfg, db, pbc, d.draft).catch(() => ({ draft: d.draft, changed: false }));
+    if (!picked.changed) return d;
+    const draft = picked.draft;
+    const proof = draft.person_id
+      ? await proveDraft(cfg, db, pbc, draft, accusePayload(draft)).catch(() => null)
+      : null;
+    if (d.team) await recordTeam(req, d.team, draft.draft_id, { draft, ...(proof ? { verdict: proof.verdict } : {}) });
+    else store.updateDraft(draft);
+    return { draft, team: d.team };
+  }
+
+  async function myTeamId(req: Request): Promise<string | null> {
+    if (!teamCloud) return null;
+    const user = auth.requireUser(req);
+    return (await teamOf(teamCloud, user.email))?.team_id ?? null;
+  }
+
+  async function recordTeam(
+    req: Request,
+    teamId: string,
+    draftId: string,
+    change: Parameters<typeof recordTeamDraft>[4],
+  ) {
+    const { cfg } = await context(req);
+    await recordTeamDraft(teamCloud!, teamId, cfg.dataset, draftId, change, {
+      email: auth.requireUser(req).email,
+      env: cfg.env,
+    });
+  }
+
   /** The draft, its gates and the preview for one accusation (pbc/accuse.ts). */
   async function accuseCheck(req: Request, user: { role: string; user_id: string }) {
     const ctx = await context(req);
+    // A document a teammate's request brought in counts once it is here: read the team's log first (at most 10 s).
+    if (ctx.pbc.sharing) await Promise.race([syncTeam(ctx), Bun.sleep(10_000)]);
     const draftId = param(req as Request & { params: Record<string, string> }, "draft_id");
-    const draft = ctx.store.drafts().find((d) => d.draft_id === draftId && d.dataset === ctx.cfg.dataset);
-    if (!draft) throw new HttpError(404, "Draft not found");
+    const found = (await allDrafts(req)).find((d) => d.draft.draft_id === draftId);
+    if (!found) throw new HttpError(404, "Draft not found");
+    const draft = found.draft;
     const [staff] = draft.person_id
       ? await ctx.db.rows<StaffEntry>(
           "SELECT person_id, name, employee_no FROM persons WHERE person_id = {p:String} LIMIT 1",
@@ -271,7 +426,7 @@ export function createServer(
       received: ctx.pbc.receivedDocumentIds(),
       staff: staff ?? null,
     });
-    return { ctx, draft, gates, status: gateStatus(gates) };
+    return { ctx, draft, team: found.team, gates, status: gateStatus(gates) };
   }
 
   async function accuseStatus(req: Request, user: { role: string; user_id: string }): Promise<AccuseStatus> {
@@ -287,6 +442,13 @@ export function createServer(
   }
   const workbench: Record<string, RouteValue> = {
     ...syntheticBenchmarkRoutes,
+    "/api/datasets/configured": () =>
+      Response.json({
+        dataset: baseCfg.dataset,
+        challenge: baseCfg.dataset === "practice" || baseCfg.dataset === "final",
+        env: baseCfg.env,
+        preview: Boolean(preview),
+      }),
     "/api/config": async (req) => {
       const { cfg, pbc } = await context(req);
       const used = pbc.unitsUsed();
@@ -416,7 +578,49 @@ export function createServer(
       },
     },
 
-    "/api/drafts": async (req) => Response.json((await context(req)).store.drafts()),
+    "/api/drafts": async (req) => {
+      const ctx = await context(req);
+      syncWithdrawalsSoon(ctx);
+      return Response.json(
+        withWithdrawals(
+          ctx.cfg,
+          (await allDrafts(req)).map((d) => d.draft),
+        ),
+      );
+    },
+
+    // Withdraw an accusation (other leads look more suspicious, the proof no longer holds) or restore it. Auditors
+    // and admins only; the call is shared with the team and lands in the audit trail.
+    "/api/drafts/:draft_id/withdraw": {
+      POST: async (req) => {
+        const ctx = await context(req);
+        const user = auth.requireUser(req);
+        if (user.role !== "admin" && user.role !== "auditor")
+          throw new HttpError(403, "Only admins and auditors withdraw accusations");
+        const body = WithdrawBody.parse(await req.json());
+        const draftId = param(req, "draft_id");
+        if (!(await allDrafts(req)).some((d) => d.draft.draft_id === draftId))
+          throw new HttpError(404, "Draft not found");
+        // Already sent to the challenge: withdrawing it there is AccuseClient.withdraw (pbc/ACCUSE.md, step 6), an
+        // outward call this button does not make.
+        const sent = new AccuseClient(ctx.cfg)
+          .log()
+          .filter((e) => e.draft_id === draftId && e.accusation_id)
+          .at(-1);
+        if (body.withdrawn && sent?.action === "post" && sent.http_status && sent.http_status < 300)
+          throw new HttpError(
+            409,
+            `This accusation was already sent (ID ${sent.accusation_id}). Withdrawing a sent accusation is done at the challenge (pbc/ACCUSE.md, step 6).`,
+          );
+        return Response.json(
+          await setWithdrawal(ctx.cfg, ctx.withdrawals, draftId, {
+            withdrawn: body.withdrawn,
+            reason: body.reason,
+            by: user.name,
+          }),
+        );
+      },
+    },
 
     "/api/drafts/:draft_id/validate": {
       POST: async (req) => {
@@ -433,11 +637,14 @@ export function createServer(
       POST: async (req) => {
         const { cfg, store, pbc, db } = await context(req);
         const draftId = param(req, "draft_id");
+        const found = (await allDrafts(req)).find((d) => d.draft.draft_id === draftId);
         const draft =
-          store.drafts().find((d) => d.draft_id === draftId && d.dataset === cfg.dataset) ??
+          found?.draft ??
           store.reviews().find((r) => r.draft.draft_id === draftId && r.draft.dataset === cfg.dataset)?.draft;
         if (!draft) throw new HttpError(404, "Draft not found");
-        return Response.json(await proveDraft(cfg, db, pbc, draft, await req.json()));
+        const verdict = await proveDraft(cfg, db, pbc, draft, await req.json());
+        if (found?.team) await recordTeam(req, found.team, draftId, { verdict: verdict.verdict });
+        return Response.json(verdict);
       },
     },
 
@@ -451,7 +658,7 @@ export function createServer(
       POST: async (req) => {
         const user = requireApprover(auth.requireUser(req));
         const ctx = await context(req);
-        const { draft, gates } = await accuseCheck(req, user);
+        const { draft, team, gates } = await accuseCheck(req, user);
         const client = new AccuseClient(ctx.cfg);
         const refuse = gateStatus(gates);
         if (refuse) {
@@ -463,6 +670,9 @@ export function createServer(
           throw new HttpError(409, "Freigeben for this draft was just used or expired: confirm again");
         const res = await client.post(draft, user.email);
         const sent = res.status >= 200 && res.status < 300;
+        // Only the status goes back to the team table: never documents or the token.
+        if (sent && team)
+          await recordTeam(req, team, draft.draft_id, { accuse_status: "sent", accusation_id: res.accusation_id });
         if (sent)
           ctx.store.updateDraft({
             ...draft,
