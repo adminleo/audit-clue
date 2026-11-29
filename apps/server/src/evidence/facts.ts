@@ -31,9 +31,15 @@ export function party(value: string): PartyRef | null {
 /** "30 days", "30", "Net 30" → "30". */
 export const termsDays = (v: string) => v.match(/(\d{1,3})/)?.[1] ?? null;
 
-/** "USD 2,524.28" → "2524.28" (decimal string, CONTRACTS money convention). */
+/** "USD 2,524.28" / "EUR 2.524,28" / "£495.00" / "CHF 1'234.50" → decimal string (CONTRACTS money convention). */
 export const money = (v: string) => {
-  const m = v.replace(/,/g, "").match(/(-?\d+(?:\.\d{1,2})?)/);
+  const s = v.trim();
+  // European comma-decimal format (e.g. "EUR 2.524,28" or "€ 450,00")
+  if (/\d,\d{1,2}(?:[^\d.]|$)/.test(s) && !/\.\d{1,2}(?:[^\d]|$)/.test(s)) {
+    const m = s.replace(/[\s.']/g, "").match(/(-?\d+(?:,\d{1,2})?)/);
+    return m ? m[1]!.replace(",", ".") : null;
+  }
+  const m = s.replace(/[,' ]/g, "").match(/(-?\d+(?:\.\d{1,2})?)/);
   return m ? m[1]! : null;
 };
 
@@ -136,6 +142,18 @@ const LABELS: LabelRule[] = [
   { re: /^accepted on$|^received on$/i, name: "accepted_on", read: "date" },
   { re: /^(supplier )?onboarded on$/i, name: "onboarded_on", read: "date" },
   { re: /^(?:leave|termination|separation|end)\s+date$/i, name: "leave_date", read: "date" },
+  {
+    re: /^(?:emergency\s+contact|spouse|partner|next\s+of\s+kin|household\s+member)$/i,
+    name: "household_member",
+    read: "text",
+  },
+  { re: /^(?:beneficial\s+|sole\s+)?owner$|^sole\s+member$/i, name: "owner", read: "party", relation: "owns" },
+  {
+    re: /^managing\s+member$|^company\s+director$|^registered\s+officer$/i,
+    name: "officer",
+    read: "party",
+    relation: "manages",
+  },
 ];
 
 const DOC_NUMBER = new RegExp(`${ID.po.source}|${ID.invoice.source}|${ID.receipt.source}`);
@@ -209,6 +227,31 @@ function tableFacts(t: Table, prefix: string, subject: Subject): Fact[] {
         relation: "manages",
         party: p,
         detail,
+      });
+    }
+  }
+
+  // Personnel file household / emergency contacts table: Name | Relationship | Address | [Phone]
+  const relCol = col(/relationship|relation/i);
+  const contactNameCol = col(/^name$|^contact(?:\s+name)?$|^household\s+member$|^family\s+member$/i);
+  if (
+    contactNameCol >= 0 &&
+    (relCol >= 0 || /emergency|household|next\s+of\s+kin|family|dependen/i.test(title)) &&
+    !/members|shareholders|owners|beneficial|managers|officers|directors/.test(title)
+  ) {
+    const addrCol = col(/address/i);
+    for (const r of t.rows) {
+      const rawName = (r[contactNameCol] ?? "").trim();
+      const p = party(rawName);
+      if (!p) continue;
+      const rel = relCol >= 0 ? (r[relCol] ?? "").trim() : "";
+      const addr = addrCol >= 0 ? (r[addrCol] ?? "").trim() : "";
+      facts.push({
+        field: `${prefix}.household_member`,
+        value: p.name,
+        quote: rawName,
+        page: t.page,
+        detail: [rel && !isEmpty(rel) ? rel : "", addr && !isEmpty(addr) ? addr : ""].filter(Boolean).join(" | "),
       });
     }
   }
@@ -659,10 +702,11 @@ export function readFacts(doc: ParsedDoc, ref: DocRef): DocFacts {
         });
     }
   }
-  // A receipt prints its total in running text ("Total USD 395.63"), not as a labelled field.
+  // A receipt prints its total in running text ("Total USD 395.63", "Total EUR 395,63", "Total £395.63"), not as a labelled field.
   if (/^receipt\b/i.test(doc.title) || /\bReceipt No\.?\s/.test(doc.text)) {
-    const m = doc.text.match(/\bTotal\s*\|?\s*(?:USD\s*)?([\d,]+\.\d{2})/);
-    if (m) facts.push({ field: `${prefix}.receipt_total`, value: m[1]!.replaceAll(",", ""), quote: m[0], page: null });
+    const m = doc.text.match(/\bTotal\s*\|?\s*(?:(?:USD|EUR|GBP|CHF|CAD|AUD)\s*|[€£$]\s*)?([\d,'. ]+[.,]\d{2})/);
+    const parsed = m ? money(m[1]!) : null;
+    if (m && parsed) facts.push({ field: `${prefix}.receipt_total`, value: parsed, quote: m[0], page: null });
   }
 
   // Approval recorded by someone other than the approver it names (an override on someone else's behalf).

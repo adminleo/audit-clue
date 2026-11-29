@@ -69,7 +69,11 @@ const BENEFIT: { field: RegExp; text?: RegExp; label: string }[] = [
     text: /overclaimed|duplicate claim/i,
     label: "claimed more than the receipts or claimed the same receipt twice",
   },
-  { field: /\.(owner|officer)$/, text: /^employee /i, label: "owns or manages the counterparty (undeclared)" },
+  {
+    field: /\.(owner|officer|account_holder|payee_name|household_member)$/,
+    text: /^(?:employee |household member|owns or controls undisclosed counterparty)/i,
+    label: "owns, manages, or controls the counterparty directly or via a household member (undeclared)",
+  },
   {
     field: /\.(bank_account|account_holder)$/,
     text: /also used by (?:p-\d+|supplier-\d+|customer-\d+)/i,
@@ -87,8 +91,8 @@ const CONCEALMENT: { field: RegExp; text?: RegExp; label: string }[] = [
   { field: /\.release_hold$/, label: "billing hold released without cover" },
   {
     field: /\.message$/,
-    text: /directed uncovered billing hold release|directed or coordinated control bypass/i,
-    label: "directed or coordinated a control bypass",
+    text: /directed uncovered billing hold release|directed or coordinated control bypass|directed off-contract side-letter/i,
+    label: "directed or coordinated a control bypass or off-contract side-letter",
   },
   {
     field: /\.counted_by$/,
@@ -117,7 +121,11 @@ const CONCEALMENT: { field: RegExp; text?: RegExp; label: string }[] = [
     label: "false expense claim (overclaimed or duplicate receipt)",
   },
   { field: /\.none$/, label: "no interest declared despite ownership" },
-  { field: /\.(owner|officer)$/, text: /^employee /i, label: "undeclared interest in the counterparty" },
+  {
+    field: /\.(owner|officer|account_holder|payee_name|household_member)$/,
+    text: /^(?:employee |household member|owns or controls undisclosed counterparty)/i,
+    label: "undeclared interest in the counterparty (direct or via household member)",
+  },
   { field: /\.accepted_by$/, label: "accepted their own order" },
   { field: /\.onboarded_by$/, label: "onboarded their own company" },
   { field: /\.self_handling$/, label: "says they handled it themselves" },

@@ -1,7 +1,13 @@
 import { expect, test } from "bun:test";
 import { DEFAULT_PROFILES, generateSyntheticCompany } from "../benchmark/generator.ts";
 import type { SchemeFinding } from "./scheme-first.ts";
-import { DETECTOR_V1_IDS, findingsToLeads, runDetectorsV1OnFree } from "./v1.ts";
+import {
+  DETECTOR_V1_IDS,
+  findingsToLeads,
+  parseExpenseLimit,
+  parseGoodsThreeWayLimit,
+  runDetectorsV1OnFree,
+} from "./v1.ts";
 
 test("v1 detectors cover planted synthetic schemes, return person/entry/reason/settling doc, and toggle independently", () => {
   const world = generateSyntheticCompany(DEFAULT_PROFILES[0]!);
@@ -1362,6 +1368,248 @@ test("year_end_reserve_release (P13): catches material year-end reserve releases
     expect(findings[0]!.txId).toBe("GJ-2025-0096002");
     expect(findings[0]!.additionalTxIds).toEqual(["GJ-2025-0096001", "GJ-2025-0096003"]);
     expect(findings.some((f) => f.personId === decoyAcct.personId || f.personId === autoRevAcct.personId)).toBe(false);
+  } finally {
+    world.oracle.cleanup();
+  }
+});
+
+test("Round 5 curveballs: P8 post-close CN reversals without COGS, P13 Treasury/Property off-list wires, CoA & multi-currency policies (with 0 FP on warranty CN & legit Treasury/Property decoys)", () => {
+  // Multi-currency policy threshold parsing (EUR, GBP, CHF, symbols).
+  expect(
+    parseGoodsThreeWayLimit({ "policy/POL-PROC.html": "<p>Purchases below EUR 20,000 bypass 3-way match.</p>" }),
+  ).toBe(20_000);
+  expect(
+    parseGoodsThreeWayLimit({ "policy/POL-PROC.html": "<p>Orders below £15,000 require manager sign-off.</p>" }),
+  ).toBe(15_000);
+  expect(parseExpenseLimit({ "policy/POL-EXP.html": "<p>Second approval from CHF 650 per claim.</p>" })).toBe(650);
+  expect(parseExpenseLimit({ "policy/POL-EXP.html": "<p>Second approval from €450.</p>" })).toBe(450);
+
+  const world = generateSyntheticCompany({
+    ...DEFAULT_PROFILES[0]!,
+    seed: 94701,
+    companyName: "Round Five Adversarial Corp",
+  });
+  try {
+    const free = structuredClone(world.freeRecords);
+    free.fiscalYearEnd = "2025-12-31";
+    const salesCulprit = free.staff[4]!;
+    const warrantyRep = free.staff[5]!;
+    const treasCulprit = free.staff[6]!;
+    const clerkA = free.staff[7]!;
+    const clerkB = free.staff[8]!;
+    const execAppr = free.staff[0]!;
+    const custA = free.customers[0]!;
+    const custB = free.customers[1]!;
+
+    // Remove pre-existing Sales, Inventory, General, Treasury, Property entries to isolate signals cleanly.
+    free.ledger = free.ledger.filter(
+      (l) => !["Sales", "Inventory", "General", "Treasury", "Property"].includes(l.source),
+    );
+
+    const pushPair = (
+      txId: string,
+      date: string,
+      source: string,
+      docNo: string,
+      memo: string,
+      drAcct: string,
+      crAcct: string,
+      amt: number,
+      prep: (typeof free.staff)[number],
+      appr: (typeof free.staff)[number] | null,
+    ) => {
+      free.ledger.push(
+        {
+          entryNumber: txId,
+          line: 1,
+          lineId: `${txId}-1`,
+          parentLineId: `${txId}-1`,
+          postingDate: date,
+          source,
+          documentNumber: docNo,
+          memo,
+          account: drAcct,
+          debit: amt,
+          credit: 0,
+          preparer: prep.name,
+          approver: appr?.name ?? null,
+          preparerId: prep.personId,
+          approverId: appr?.personId ?? null,
+        },
+        {
+          entryNumber: txId,
+          line: 2,
+          lineId: `${txId}-2`,
+          parentLineId: `${txId}-1`,
+          postingDate: date,
+          source,
+          documentNumber: docNo,
+          memo,
+          account: crAcct,
+          debit: 0,
+          credit: amt,
+          preparer: prep.name,
+          approver: appr?.name ?? null,
+          preparerId: prep.personId,
+          approverId: appr?.personId ?? null,
+        },
+      );
+    };
+
+    // Positive P8 (NO Inventory COGS rows, descriptive CoA): pre-close Sales reversed by post-close CNs.
+    pushPair(
+      "GJ-2025-0097001",
+      "2025-12-28",
+      "Sales",
+      "INV-97001",
+      `${custA.name} inv INV-97001 SR ${salesCulprit.employeeNo}`,
+      "1200 Trade Receivables",
+      "4000 Product Sales",
+      48_000,
+      salesCulprit,
+      execAppr,
+    );
+    pushPair(
+      "GJ-2026-0097002",
+      "2026-01-04",
+      "Sales",
+      "CN-97001",
+      `${custA.name} credit note CN-97001 for INV-97001`,
+      "4010 Sales Returns",
+      "1200 Trade Receivables",
+      48_000,
+      salesCulprit,
+      execAppr,
+    );
+
+    // Counter-decoy P8 (decoy_legit_warranty_credit_note): post-close CN reversing a MID-YEAR June invoice!
+    pushPair(
+      "GJ-2025-0097011",
+      "2025-06-14",
+      "Sales",
+      "INV-97011",
+      `${custB.name} inv INV-97011 SR ${warrantyRep.employeeNo}`,
+      "1200 Trade Receivables",
+      "4000 Product Sales",
+      52_000,
+      warrantyRep,
+      execAppr,
+    );
+    pushPair(
+      "GJ-2026-0097012",
+      "2026-01-06",
+      "Sales",
+      "CN-97011",
+      `${custB.name} credit note CN-97011 warranty defect for INV-97011`,
+      "4010 Sales Returns",
+      "1200 Trade Receivables",
+      52_000,
+      warrantyRep,
+      execAppr,
+    );
+
+    // Positive P13 under Treasury & Property (with forged executive approver + numbered CoA "1010 Operating Bank"):
+    pushPair(
+      "GJ-2025-0097101",
+      "2025-04-11",
+      "Treasury",
+      "WIRE-97101",
+      "Wire payment - Harbor Crest Advisory fee",
+      "6150 Professional Advisory Fees",
+      "1010 Operating Bank",
+      24_500,
+      treasCulprit,
+      execAppr,
+    );
+    pushPair(
+      "GJ-2025-0097102",
+      "2025-08-19",
+      "Treasury",
+      "WIRE-97102",
+      "Wire payment - Harbor Crest Advisory fee",
+      "6150 Professional Advisory Fees",
+      "1010 Operating Bank",
+      27_800,
+      treasCulprit,
+      execAppr,
+    );
+
+    // Counter-decoy P13 #1: legitimate Treasury loan-interest & credit-facility wires to a bank.
+    for (const [idx, dt] of ["2025-02-05", "2025-03-05", "2025-04-05", "2025-05-05"].entries()) {
+      pushPair(
+        `GJ-2025-009720${idx}`,
+        dt,
+        "Treasury",
+        `WIRE-9720${idx}`,
+        `Interest TL-01 ${dt.slice(0, 7)} Northgate Bank Corp`,
+        "2150 Accrued Interest Payable",
+        "1010 Operating Bank",
+        18_000,
+        clerkA,
+        execAppr,
+      );
+    }
+
+    // Counter-decoy P13 #2: legitimate Property recurring monthly rent wires split across TWO alternating clerks!
+    for (const [idx, dt] of [
+      "2025-01-02",
+      "2025-02-03",
+      "2025-03-03",
+      "2025-04-02",
+      "2025-05-02",
+      "2025-06-02",
+    ].entries()) {
+      pushPair(
+        `GJ-2025-009730${idx}`,
+        dt,
+        "Property",
+        `WIRE-9730${idx}`,
+        `Wire payment - Oakbridge Estates LLC rent HQ ${dt.slice(0, 7)}`,
+        "6200 Rent and Occupancy",
+        "1010 Operating Bank",
+        20_000,
+        idx % 2 === 0 ? clerkA : clerkB,
+        execAppr,
+      );
+    }
+
+    const res = runDetectorsV1OnFree(free, {
+      switches: {
+        ghost_payroll: false,
+        duplicate_ap_altered: false,
+        manual_wires: true,
+        goods_3way_bypass_fast_pay: false,
+        revenue_cutoff_cn: true,
+        price_drift: false,
+        split_po: false,
+        capitalized_opex: false,
+        stock_count_outliers: false,
+        parent_line_splits: false,
+        expense_near_limit: false,
+        payroll_peer_outlier: false,
+        year_end_reclass: false,
+        shell_service_supplier: false,
+        roundtrip_sales_funding: false,
+        duplicate_expense_claim: false,
+        post_termination_payroll: false,
+        year_end_reserve_release: false,
+      },
+    });
+    const byId = new Map(res.map((r) => [r.detectorId, r]));
+
+    // P8: catches salesCulprit (pre-close sale + post-close CN) without COGS; suppresses mid-year warranty CN decoy!
+    const revFindings = byId.get("revenue_cutoff_cn")!.findings;
+    expect(revFindings.map((f) => f.personId)).toEqual([salesCulprit.personId]);
+    expect([revFindings[0]!.txId, ...(revFindings[0]!.additionalTxIds ?? [])]).toEqual([
+      "GJ-2025-0097001",
+      "GJ-2026-0097002",
+    ]);
+    expect(revFindings.some((f) => f.personId === warrantyRep.personId)).toBe(false);
+
+    // P13 manual_wires: catches Treasury off-list diversion with forged executive approver; suppresses bank interest & alternating-clerk monthly rent!
+    const wireFindings = byId.get("manual_wires")!.findings;
+    expect(wireFindings.map((f) => f.personId)).toEqual([treasCulprit.personId]);
+    expect(wireFindings.some((f) => f.personId === clerkA.personId || f.personId === clerkB.personId)).toBe(false);
   } finally {
     world.oracle.cleanup();
   }

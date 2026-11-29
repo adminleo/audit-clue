@@ -196,12 +196,40 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
   const owners = byField(".owner").filter((d) => d.party);
   const officers = byField(".officer").filter((d) => d.party);
   const interests = byField(".interest").filter((d) => d.party);
-  const declared = (pid: string, sid: string | null) =>
-    interests.find(
+  const accounts = drafts.filter((d) => d.fact.target?.kind === "bank_account");
+  const acctId = (d: Draft) => d.fact.target?.id ?? d.fact.value;
+  const isUnresolvedPlaceholder = (id: string) => /^supplier:(?:name\s+as\s+keyed|none\b|n\/a\b)/i.test(id);
+  const acctToSubjects = new Map<string, Set<string>>();
+  for (const a of accounts) {
+    const id = acctId(a);
+    if (id && a.subject && !isUnresolvedPlaceholder(a.subject)) {
+      const setS = acctToSubjects.get(id) ?? new Set<string>();
+      setS.add(a.subject);
+      acctToSubjects.set(id, setS);
+    }
+  }
+  const declared = (pid: string, sid: string | null, acct?: string | null) => {
+    const direct = interests.find(
       (i) =>
         i.party!.person_id === pid &&
         (!sid || supplierNode(i.fact.target?.id ?? null, i.fact.target?.label ?? null)?.id === sid),
     );
+    if (direct) return direct;
+    if (acct) {
+      const linked = acctToSubjects.get(acct);
+      if (linked) {
+        for (const s of linked) {
+          const hit = interests.find(
+            (i) =>
+              i.party!.person_id === pid &&
+              supplierNode(i.fact.target?.id ?? null, i.fact.target?.label ?? null)?.id === s,
+          );
+          if (hit) return hit;
+        }
+      }
+    }
+    return undefined;
+  };
   for (const dr of [...owners, ...officers]) {
     const p = dr.party!;
     if (!p.person_id) continue; // not on the staff list: an outsider owning a supplier is no lead by itself
@@ -215,17 +243,108 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
       );
     else set(dr, "supports", p.source ?? "company/staff-directory.csv", `employee ${who(p)}`);
   }
+
+  // Co-resident / household members (e.g. spouse with different surname) listed in personnel_file.
+  type HouseholdEntry = { pid: string; name: string; rel: string; addr: string; doc: DocFacts; dr: Draft };
+  const householdByNormName = new Map<string, HouseholdEntry[]>();
+  const householdAddrs: Array<{ pid: string; addr: string; doc: DocFacts }> = [];
+  for (const dr of byField(".household_member")) {
+    const pid = dr.item.person_id ?? dr.doc.subject.person_id;
+    if (!pid) continue;
+    const cleanName = dr.fact.value.replace(/\s*\([^)]*\)\s*$/, "").trim();
+    const nName = normName(cleanName);
+    const parts = (dr.fact.detail ?? "").split(" | ");
+    const rel = (parts[0] ?? "").trim();
+    const addr = (parts[1] ?? "").trim();
+    if (nName) {
+      const list = householdByNormName.get(nName);
+      const rec: HouseholdEntry = { pid, name: cleanName, rel, addr, doc: dr.doc, dr };
+      if (list) list.push(rec);
+      else householdByNormName.set(nName, [rec]);
+    }
+    if (addr) householdAddrs.push({ pid, addr, doc: dr.doc });
+  }
+
+  // Track household-owned subjects so account_holder / payee_setup records for a disclosed spouse vendor also stay clear.
+  const subjectsByMemberNorm = new Map<string, Set<string>>();
+  for (const dr of [...owners, ...officers]) {
+    if (dr.party?.person_id || !dr.party?.label || !dr.subject) continue;
+    const nn = normName(dr.party.label);
+    if (!nn) continue;
+    const s = subjectsByMemberNorm.get(nn) ?? new Set<string>();
+    s.add(dr.subject);
+    subjectsByMemberNorm.set(nn, s);
+  }
+  const declaredForMember = (pid: string, memberNorm: string, sid: string | null, acct?: string | null) => {
+    const d0 = declared(pid, sid, acct);
+    if (d0) return d0;
+    for (const s of subjectsByMemberNorm.get(memberNorm) ?? []) {
+      const d1 = declared(pid, s);
+      if (d1) return d1;
+    }
+    return undefined;
+  };
+
+  const householdLinks: Array<{ pid: string; subject: string | null; doc: DocFacts; memberName: string; rel: string }> =
+    [];
+  const externalControlDrafts = [
+    ...owners,
+    ...officers,
+    ...byField(".account_holder").filter((d) => d.party),
+    ...byField(".payee_name").filter((d) => d.party),
+  ];
+  for (const dr of externalControlDrafts) {
+    if (!dr.party || dr.party.person_id) continue;
+    const nn = normName(dr.party.label);
+    const matches = nn ? householdByNormName.get(nn) : undefined;
+    if (!matches?.length) continue;
+    const acct = dr.doc.subject.account;
+    for (const m of matches) {
+      const disclosure = declaredForMember(m.pid, nn, dr.subject, acct);
+      if (disclosure) {
+        set(
+          dr,
+          "neutral",
+          docLabel(disclosure.doc),
+          `interest declared: ${disclosure.fact.detail ?? disclosure.fact.value}`,
+        );
+        continue;
+      }
+      const empLabel = `${m.pid} ${personName.get(m.pid) ?? m.pid}`;
+      const subjLabel = (dr.subject && nodes.get(dr.subject)?.label) ?? dr.subject ?? acct ?? dr.fact.value;
+      dr.item.person_id = m.pid;
+      set(dr, "supports", docLabel(m.doc), `household member (${m.rel || "co-resident"}) of employee ${empLabel}`);
+      if (m.dr.item.stance === "neutral") {
+        set(
+          m.dr,
+          "supports",
+          docLabel(dr.doc),
+          `owns or controls undisclosed counterparty ${subjLabel} (${dr.fact.value})`,
+        );
+      }
+      householdLinks.push({ pid: m.pid, subject: dr.subject, doc: dr.doc, memberName: m.name, rel: m.rel });
+    }
+  }
+
   for (const dr of interests) set(dr, "refutes", "declared interest", dr.fact.detail ?? dr.fact.value);
 
   for (const dr of byField(".none")) {
     const pid = dr.party?.person_id;
-    const link = [...owners, ...officers].find((o) => o.party?.person_id === pid);
+    const link = [...owners, ...officers].find((o) => o.party?.person_id === pid && o.item.stance === "supports");
+    const hhLink = householdLinks.find((l) => l.pid === pid);
     if (pid && link)
       set(
         dr,
         "supports",
         docLabel(link.doc),
         `${who(link.party!)} is ${link.fact.field.endsWith("owner") ? "a member" : "an officer"} of ${nodes.get(link.subject ?? "")?.label ?? link.subject}`,
+      );
+    else if (pid && hhLink)
+      set(
+        dr,
+        "supports",
+        docLabel(hhLink.doc),
+        `no interest declared despite household member ${hhLink.memberName} controlling ${(hhLink.subject && nodes.get(hhLink.subject)?.label) ?? hhLink.subject ?? "counterparty"}`,
       );
   }
 
@@ -248,14 +367,13 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
     );
   }
   for (const dr of byField(".onboarded_by").filter((d) => d.party?.person_id)) {
-    const own = owners.find((o) => o.party?.person_id === dr.party!.person_id && o.subject === dr.subject);
+    const own = owners.find(
+      (o) => o.party?.person_id === dr.party!.person_id && o.subject === dr.subject && o.item.stance === "supports",
+    );
     if (own) set(dr, "supports", `${docLabel(own.doc)} member`, who(own.party!));
   }
 
   // Shared bank account: the same ACCT linked to two distinct, resolved parties (two suppliers, supplier + employee).
-  const accounts = drafts.filter((d) => d.fact.target?.kind === "bank_account");
-  const acctId = (d: Draft) => d.fact.target?.id ?? d.fact.value;
-  const isUnresolvedPlaceholder = (id: string) => /^supplier:(?:name\s+as\s+keyed|none\b|n\/a\b)/i.test(id);
   const sharedAcctLinks: Array<{ pid: string; subject: string; doc: DocFacts; acct: string }> = [];
   for (const dr of accounts) {
     const holder = dr.subject ?? dr.item.person_id;
@@ -336,13 +454,15 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
       const keyed = normAddr(dr.fact.value);
       if (!keyed) continue;
       const empMatch = personHomeAddrs.find((p) => normAddr(p.fact.value) === keyed);
-      if (empMatch && empMatch.item.person_id) {
-        const pid = empMatch.item.person_id;
-        if (declared(pid, dr.subject)) continue;
-        const empLabel = `${pid} ${personName.get(pid) ?? pid}`;
-        dr.item.person_id = pid;
-        set(dr, "supports", docLabel(empMatch.doc), `matches home address of employee ${empLabel}`);
-        if (dr.subject) sharedAddrLinks.push({ pid, subject: dr.subject, doc: dr.doc });
+      const hhAddrMatch = !empMatch ? householdAddrs.find((h) => normAddr(h.addr) === keyed) : undefined;
+      const matchedPid = empMatch?.item.person_id ?? hhAddrMatch?.pid ?? null;
+      const matchedDoc = empMatch?.doc ?? hhAddrMatch?.doc ?? null;
+      if (matchedPid && matchedDoc) {
+        if (declared(matchedPid, dr.subject, dr.doc.subject.account)) continue;
+        const empLabel = `${matchedPid} ${personName.get(matchedPid) ?? matchedPid}`;
+        dr.item.person_id = matchedPid;
+        set(dr, "supports", docLabel(matchedDoc), `matches home address of employee ${empLabel}`);
+        if (dr.subject) sharedAddrLinks.push({ pid: matchedPid, subject: dr.subject, doc: dr.doc });
         continue;
       }
       const regMatch = regAddrs.find((r) => r.subject === dr.subject);
@@ -358,17 +478,19 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
         }
       }
     }
-    // Registered/supplier address matching an employee's undeclared home address (e.g. shell service supplier).
+    // Registered/supplier address matching an employee's or household member's undeclared home address.
     for (const dr of regAddrs) {
       const addr = normAddr(dr.fact.value);
       if (!addr || !dr.subject) continue;
       const empMatch = personHomeAddrs.find((p) => normAddr(p.fact.value) === addr);
-      if (empMatch && empMatch.item.person_id && !declared(empMatch.item.person_id, dr.subject)) {
-        const pid = empMatch.item.person_id;
-        const empLabel = `${pid} ${personName.get(pid) ?? pid}`;
-        dr.item.person_id = pid;
-        set(dr, "supports", docLabel(empMatch.doc), `matches home address of employee ${empLabel}`);
-        sharedAddrLinks.push({ pid, subject: dr.subject, doc: dr.doc });
+      const hhAddrMatch = !empMatch ? householdAddrs.find((h) => normAddr(h.addr) === addr) : undefined;
+      const matchedPid = empMatch?.item.person_id ?? hhAddrMatch?.pid ?? null;
+      const matchedDoc = empMatch?.doc ?? hhAddrMatch?.doc ?? null;
+      if (matchedPid && matchedDoc && !declared(matchedPid, dr.subject)) {
+        const empLabel = `${matchedPid} ${personName.get(matchedPid) ?? matchedPid}`;
+        dr.item.person_id = matchedPid;
+        set(dr, "supports", docLabel(matchedDoc), `matches home address of employee ${empLabel}`);
+        sharedAddrLinks.push({ pid: matchedPid, subject: dr.subject, doc: dr.doc });
       }
     }
   }
@@ -379,9 +501,17 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
     const subj = dr.fact.target?.id ?? dr.subject;
     if (!subj || declared(pid, subj)) continue;
     const own = owners.find((o) => o.party?.person_id === pid && o.subject === subj && o.item.stance === "supports");
+    const hhLink = householdLinks.find((l) => l.pid === pid && (!l.subject || l.subject === subj));
     const bankLink = sharedAcctLinks.find((l) => l.pid === pid && l.subject === subj);
     const addrLink = sharedAddrLinks.find((l) => l.pid === pid && l.subject === subj);
     if (own) set(dr, "supports", `${docLabel(own.doc)} member`, who(own.party!));
+    else if (hhLink)
+      set(
+        dr,
+        "supports",
+        docLabel(hhLink.doc),
+        `onboarded counterparty controlled by household member ${hhLink.memberName}`,
+      );
     else if (bankLink) set(dr, "supports", docLabel(bankLink.doc), `onboarded counterparty sharing ${bankLink.acct}`);
     else if (addrLink) set(dr, "supports", docLabel(addrLink.doc), `onboarded counterparty at employee home address`);
   }
@@ -633,9 +763,15 @@ export function buildEvidence(bundle: DocFacts[], ctx: BuildContext): BuildResul
           b.item.field,
         ),
     );
+    const SIDE_LETTER_DIRECTIVE =
+      /\b(?:side\s+letter|(?:issue|raise|send|post)\s+(?:a\s+)?credit\s+(?:note|memo)\s+(?:in\s+(?:jan(?:uary)?|q1|next\s+year)|after\s+(?:year[- ]end|close))|(?:book|invoice|recogni[sz]e)\b[^.\n]{0,55}\b(?:before\s+(?:year[- ]end|dec(?:ember)?\s*31|close)|hit\s+(?:the\s+)?(?:q4|year[- ]end|revenue|sales)\s+(?:target|quota|number))[^.\n]{0,80}\b(?:credit|reverse|return|cancel)\b|(?:cancel|reverse|return|credit)\b[^.\n]{0,50}\b(?:in\s+(?:jan(?:uary)?|q1|next\s+year)|after\s+(?:year[- ]end|close))\b[^.\n]{0,80}\b(?:target|quota|quarter|year[- ]end|revenue|no\s+obligation|no\s+penalty|free\s+to\s+return|full\s+credit)|keep\s+(?:this|it)\s+off\s+the\s+(?:contract|books|record)|off[- ]the[- ]books|do\s+not\s+(?:mention|put\s+this\s+in)\s+(?:the\s+)?(?:contract|order|system))\b/i;
     for (const msg of messages) {
       if (msg.item.stance !== "neutral" || !msg.party?.person_id) continue;
       const text = `${msg.fact.value} ${msg.fact.quote}`;
+      if (SIDE_LETTER_DIRECTIVE.test(text)) {
+        set(msg, "supports", docLabel(msg.doc), `directed off-contract side-letter / post-close revenue reversal`);
+        continue;
+      }
       if (!BYPASS_DIRECTIVE.test(text)) continue;
       const bypass = confirmedBypasses.find((b) => sameTxOrSingleBundle(b, msg));
       if (bypass) {
