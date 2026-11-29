@@ -915,3 +915,121 @@ test("a payroll administrator updating an employee's bank reference is not tied 
   const tied = evidence.filter((e) => /tied to/.test(e.compared_to?.value ?? ""));
   expect(tied).toEqual([]);
 });
+
+test("P4/P12 evidence invariants: shared employee-supplier bank/address and change-history onboarding support proof, while disclosed supplier stays neutral", async () => {
+  const { evidence } = await runSyntheticBundle(
+    [
+      {
+        id: "D-VM-SHELL",
+        filename: "vendor_master-supplier-00960.csv",
+        content: [
+          "Record,Supplier master data",
+          'Source,"Example Corp"',
+          "Number,supplier-00960",
+          "",
+          "Supplier ID,Name,Remittance account,Category,Registry no,Registered address,Onboarded on,Onboarded by,Terms (days)",
+          'supplier-00960,"Ghost Services LLC",ACCT-660011223344,services,REG-88001122,"77 Cedar Lane; Redport",2025-01-15,"Morgan R. Cross (p-00960)",30',
+        ].join("\n"),
+      },
+      {
+        id: "D-PF-SHELL",
+        filename: "personnel_file-p-00960.html",
+        content: `<!doctype html><html><head><title>Personnel file 960001</title></head><body>
+          <table><tr><th>Employee</th><td>Morgan R. Cross</td></tr>
+          <tr><th>Person ID</th><td>p-00960</td></tr>
+          <tr><th>Home address</th><td>77 Cedar Lane; Redport</td></tr>
+          <tr><th>Payroll account</th><td>ACCT-660011223344</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-DISC-NONE",
+        filename: "disclosures-p-00960.csv",
+        content: [
+          "Record,Disclosures of outside interests",
+          'Source,"Example Corp"',
+          'Filter,"Morgan R. Cross (p-00960)"',
+          "",
+          "Filed on,Employee,Supplier,Supplier ID,Nature",
+          "None recorded,-,-,-,-",
+        ].join("\n"),
+      },
+      {
+        id: "D-CH-ONB",
+        filename: "entry_change_history-960.csv",
+        content: [
+          "Record,Change history about a ledger entry",
+          'Source,"Example Corp"',
+          "Journal entry,GJ-2025-0001001",
+          'Records,"GJ-2025-0001001, supplier-00960"',
+          "",
+          "Changed at,Changed by,Record,Record type,Field,Old value,New value",
+          "2025-01-15 10:00,Morgan R. Cross (p-00960),supplier-00960,vendors,record,-,created",
+        ].join("\n"),
+      },
+      // Counter-decoy: disclosed supplier sharing employee's bank & address must NOT trigger supports!
+      {
+        id: "D-VM-DECL",
+        filename: "vendor_master-supplier-00961.csv",
+        content: [
+          "Record,Supplier master data",
+          'Source,"Example Corp"',
+          "Number,supplier-00961",
+          "",
+          "Supplier ID,Name,Remittance account,Category,Registry no,Registered address,Onboarded on,Onboarded by,Terms (days)",
+          'supplier-00961,"Declared Consulting Co",ACCT-770011223344,services,REG-88001123,"99 Oak Avenue; Ashford",2024-06-01,"Casey T. Bloom (p-00961)",30',
+        ].join("\n"),
+      },
+      {
+        id: "D-PF-DECL",
+        filename: "personnel_file-p-00961.html",
+        content: `<!doctype html><html><head><title>Personnel file 961001</title></head><body>
+          <table><tr><th>Employee</th><td>Casey T. Bloom</td></tr>
+          <tr><th>Person ID</th><td>p-00961</td></tr>
+          <tr><th>Home address</th><td>99 Oak Avenue; Ashford</td></tr>
+          <tr><th>Payroll account</th><td>ACCT-770011223344</td></tr></table></body></html>`,
+      },
+      {
+        id: "D-DISC-YES",
+        filename: "disclosures-p-00961.csv",
+        content: [
+          "Record,Disclosures of outside interests",
+          'Source,"Example Corp"',
+          'Filter,"Casey T. Bloom (p-00961)"',
+          "",
+          "Filed on,Employee,Supplier,Supplier ID,Nature",
+          '2024-05-01,"Casey T. Bloom (p-00961)","Declared Consulting Co",supplier-00961,"100% owner"',
+        ].join("\n"),
+      },
+    ],
+    {
+      persons: [
+        { person_id: "p-00960", name: "Morgan R. Cross" },
+        { person_id: "p-00961", name: "Casey T. Bloom" },
+      ],
+      suppliers: [
+        { supplier_id: "supplier-00960", name: "Ghost Services LLC" },
+        { supplier_id: "supplier-00961", name: "Declared Consulting Co" },
+      ],
+    },
+  );
+
+  // Undisclosed shell supplier links fire across bank, registered address, onboarding, and missing disclosure.
+  expect(evidence.find((e) => e.document_id === "D-PF-SHELL" && e.field === "personnel.bank_account")?.stance).toBe(
+    "supports",
+  );
+  expect(evidence.find((e) => e.document_id === "D-VM-SHELL" && e.field === "supplier.address")).toMatchObject({
+    stance: "supports",
+    person_id: "p-00960",
+  });
+  expect(evidence.find((e) => e.document_id === "D-VM-SHELL" && e.field === "supplier.onboarded_by")?.stance).toBe(
+    "supports",
+  );
+  expect(evidence.find((e) => e.document_id === "D-CH-ONB" && e.field === "change_history.onboarded_by")?.stance).toBe(
+    "supports",
+  );
+  expect(evidence.find((e) => e.document_id === "D-DISC-NONE" && e.field === "disclosure.none")?.stance).toBe(
+    "supports",
+  );
+
+  // Disclosed supplier decoy stays strictly neutral (0 false positives).
+  expect(evidence.filter((e) => e.person_id === "p-00961" && e.stance === "supports")).toEqual([]);
+});

@@ -102,7 +102,7 @@ const LABELS: LabelRule[] = [
   { re: /^employee$/i, name: "employee", read: "party" },
   { re: /^account entered on that payment by$/i, name: "entered_by", read: "party" },
   {
-    re: /remittance account|bank account|payroll account|reimbursement account|reimbursed to account|^paid to account$|account (no|number)|^account$|^iban$/i,
+    re: /remittance account|bank account|payroll account|reimbursement account|reimbursed to account|^paid to account$|(?:payer|remitting|originating|sender|beneficiary|receiving|destination|paid from|from|to|customer)\s+account|account (no|number)|^account$|^iban$/i,
     name: "bank_account",
     read: "account",
   },
@@ -146,7 +146,7 @@ function subjectOf(doc: ParsedDoc, kind: DocKind): Subject {
         ? get(/^payee name as keyed$/i)
         : kind === "account_holder"
           ? get(/^account holder$/i)
-          : get(/^supplier$|^entity$|^name$|^supplier name$/i);
+          : (get(/^supplier$|^entity$|^name$|^supplier name$/i) ?? get(/^customer$|^customer name$/i));
   const recordsField = get(/^records$/i) ?? "";
   return {
     supplier_id:
@@ -302,7 +302,7 @@ function tableFacts(t: Table, prefix: string, subject: Subject): Fact[] {
         });
       else if (onBehalf)
         facts.push({ ...base, field: `${prefix}.self_approval`, value: `${onBehalf} approved own entry` });
-      if (/^approval$/i.test(fld) && /approved as (p-\d{5})/i.test(newVal)) {
+      if (/approval/i.test(fld) && /approved as (p-\d{5})/i.test(newVal)) {
         const asPid = newVal.match(/approved as (p-\d{5})/i)![1]!;
         facts.push({
           field: `${prefix}.forged_approval`,
@@ -356,6 +356,18 @@ function tableFacts(t: Table, prefix: string, subject: Subject): Fact[] {
           relation: "created_record",
           party: actor,
           target: targetPid ? { kind: "person", id: targetPid, label: targetPid } : undefined,
+          detail: baseDetail,
+        });
+      } else if (ID.supplier.test(record) && /^(created|onboarded)$/i.test(newVal)) {
+        const sid = record.match(ID.supplier)![0]!;
+        facts.push({
+          field: `${prefix}.onboarded_by`,
+          value: actor.person_id ?? actor.name,
+          quote: newVal,
+          page: t.page,
+          relation: "onboarded",
+          party: actor,
+          target: { kind: "supplier", id: sid, label: sid },
           detail: baseDetail,
         });
       }

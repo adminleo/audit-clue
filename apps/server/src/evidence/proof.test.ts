@@ -156,3 +156,51 @@ test("undeclared ownership of the counterparty and a pay account shared with ano
   );
   expect(shared.verdict).toBe("proven");
 });
+
+test("employee personal bank account shared with an undisclosed supplier proves benefit + concealment across two docs", () => {
+  const v = checkProof(
+    draft(["d1", "d2"]),
+    built(
+      item(
+        "d1",
+        "personnel.bank_account",
+        "ACCT-660011223344",
+        "supports",
+        "ACCT-660011223344 also used by supplier-00960",
+      ),
+      item(
+        "d2",
+        "supplier.bank_account",
+        "ACCT-660011223344",
+        "supports",
+        "ACCT-660011223344 also used by p-00010",
+        "",
+      ),
+    ),
+    ctx(["d1", "d2"], { "GJ-2025-0000500": "2025-02-03" }),
+  );
+  expect(v.verdict).toBe("proven");
+  expect(v.checks.find((c) => c.id === "benefit")!.ok).toBe(true);
+  expect(v.checks.find((c) => c.id === "concealment")!.ok).toBe(true);
+  expect(v.checks.find((c) => c.id === "independent_documents")!.ok).toBe(true);
+
+  // Another employee's file sharing an account must NOT corroborate against a single-doc instrument.
+  const ghost = checkProof(
+    draft(["d1", "d2"]),
+    built(
+      item("d1", "payee_setup.first_payment", "GJ-1", "supports", "Payroll of p-00010"),
+      item("d1", "personnel.bank_account", "ACCT-660011223344", "supports", "ACCT-660011223344 also used by p-00099"),
+      item(
+        "d2",
+        "personnel.bank_account",
+        "ACCT-660011223344",
+        "supports",
+        "ACCT-660011223344 also used by p-00010",
+        "p-00099",
+      ),
+    ),
+    ctx(["d1", "d2"], { "GJ-2025-0000500": "2025-02-03" }),
+  );
+  expect(ghost.verdict).toBe("strong");
+  expect(ghost.checks.find((c) => c.id === "independent_documents")!.ok).toBe(false);
+});

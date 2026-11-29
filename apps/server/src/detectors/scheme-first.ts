@@ -41,6 +41,16 @@ const SCHEMES: Partial<Record<DetectorV1Id, Scheme>> = {
     upstream: /create employee record/i,
     names: "the employee record's change history and onboarding",
   },
+  shell_service_supplier: {
+    subject: "supplier",
+    upstream: /supplier onboarding|supplier master|supplier bank|bank details|vendor/i,
+    names: "the supplier master, registry extract, payee setup and bank details",
+  },
+  roundtrip_sales_funding: {
+    subject: "supplier",
+    upstream: /supplier onboarding|supplier master|supplier bank|bank details|release payment|billing/i,
+    names: "the conduit payment records, registry extracts, bank details and correspondence",
+  },
 };
 
 export const SCHEME_FIRST_DETECTORS = Object.keys(SCHEMES) as DetectorV1Id[];

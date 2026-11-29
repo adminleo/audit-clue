@@ -409,7 +409,7 @@ export function pipelineFamilies(
         patternId: f.patternId,
         score: f.weight * (1 - f.baseRate),
         reason: `${f.reason} [settle: ${f.settlingDocument}]`,
-        candidateTxIds: [f.txId, ...(f.additionalTxIds ?? [])].slice(0, 3),
+        candidateTxIds: [f.txId, ...(f.additionalTxIds ?? [])].slice(0, 4),
       });
   for (const row of runPeerAnomalyDetection(free, { seed: 42, entityTypes: ["person"] }).flaggedRows.slice(0, 8))
     if (row.sampleTxIds.length)
@@ -458,10 +458,14 @@ export function pipelineFamilies(
       return { ...l, candidateTxIds: txs, score: 1 - (1 - base) * (1 - w) };
     }),
   );
-  // Results misstated without money moving: year-end reclassification and revenue cut-off (misstatement route).
+  // Results misstated without money moving: year-end reclassification, revenue cut-off, and round-tripped sales (misstatement route).
   return {
     families,
-    dressing: [...(byDetector.get("year_end_reclass") ?? []), ...(byDetector.get("revenue_cutoff_cn") ?? [])],
+    dressing: [
+      ...(byDetector.get("year_end_reclass") ?? []),
+      ...(byDetector.get("revenue_cutoff_cn") ?? []),
+      ...(byDetector.get("roundtrip_sales_funding") ?? []),
+    ],
   };
 }
 
@@ -487,7 +491,9 @@ export function familiesFromLeads(leads: Lead[]): { families: CandidateLead[][];
   }
   return {
     families: [...byDetector.values()],
-    dressing: ["year_end_reclass", "revenue_cutoff_cn", "year_end_credit"].flatMap((d) => byDetector.get(d) ?? []),
+    dressing: ["year_end_reclass", "revenue_cutoff_cn", "year_end_credit", "roundtrip_sales_funding"].flatMap(
+      (d) => byDetector.get(d) ?? [],
+    ),
   };
 }
 
@@ -525,6 +531,23 @@ export function planRequests(families: CandidateLead[][]): { txId: string; lead:
           seen.add(txId);
           out.push({ txId, lead });
         }
+    }
+  return out;
+}
+
+/** Round-robin pass 1 via `planRequests`, followed by remaining candidate entries for leads not yet settled. */
+function planRequestsWithFollowUp(families: CandidateLead[][]): { txId: string; lead: CandidateLead }[] {
+  const out = planRequests(families);
+  const seen = new Set(out.map((p) => p.txId));
+  const leads = families.flatMap((f) => [...f].sort((a, b) => b.score - a.score));
+  const maxCands = leads.reduce((m, l) => Math.max(m, l.candidateTxIds.length), 0);
+  for (let idx = 1; idx < maxCands; idx++)
+    for (const lead of leads) {
+      const txId = lead.candidateTxIds[idx];
+      if (txId && !seen.has(txId)) {
+        seen.add(txId);
+        out.push({ txId, lead });
+      }
     }
   return out;
 }
@@ -574,7 +597,12 @@ export function makeInvestigator(
       const txOfDoc = new Map<string, Set<string>>();
       const traces: RequestTrace[] = [];
       const proposedTxIds: string[] = [];
-      const plan = typeof source === "object" ? planByScore(families) : planRequests(families);
+      const plan =
+        typeof source === "object"
+          ? planByScore(families)
+          : source === "pipeline"
+            ? planRequestsWithFollowUp(families)
+            : planRequests(families);
       /**
        * People/subjects the documents prove: their remaining candidates are skipped unless an unsettled lead also
        * wants the entry. Documents that came back with nothing supporting a lead (refuted or a clean look-alike)
@@ -582,6 +610,7 @@ export function makeInvestigator(
        */
       const proved = new Set<string>();
       const emptyLeads = new Set<string>();
+      const docsSeenForLead = new Map<string, number>();
       const who = (l: CandidateLead) => l.personId || l.leadId;
       const askedFor = new Map<string, string[]>();
       const wanters = new Map<string, Set<string>>();
@@ -591,7 +620,8 @@ export function makeInvestigator(
         if (oracle.unitsUsed() >= budget) break;
         // Stop on a settled lead unless one not yet settled is also a candidate on this entry.
         if (planned && proved.has(who(lead)) && ![...(wanters.get(txId) ?? [])].some((p) => !proved.has(p))) continue;
-        if (planned && emptyLeads.has(`${who(lead)}|${lead.patternId}`)) continue;
+        const leadKey = `${who(lead)}|${lead.patternId}`;
+        if (planned && emptyLeads.has(leadKey)) continue;
         if (!lead.personId) askedFor.set(lead.leadId, [...(askedFor.get(lead.leadId) ?? []), txId]);
         proposedTxIds.push(txId);
         const res = oracle.request(txId, lead.reason, lead.leadId);
@@ -614,8 +644,13 @@ export function makeInvestigator(
           refutingItems: single.evidence.filter((e) => e.stance === "refutes").length,
           graphEdges: single.edges.length,
         });
+        if (read.length) docsSeenForLead.set(leadKey, (docsSeenForLead.get(leadKey) ?? 0) + 1);
         // Only documents that came back and say nothing settle the lead; no documents is no answer.
-        if (planned && read.length && singleSupports === 0) emptyLeads.add(`${who(lead)}|${lead.patternId}`);
+        // Two-leg round-trip schemes (P12) may need both outflow and customer legs before cross-party facts link.
+        const minDocsToSettle = lead.patternId === "P12" ? 2 : 1;
+        if (planned && read.length && singleSupports === 0 && (docsSeenForLead.get(leadKey) ?? 0) >= minDocsToSettle) {
+          emptyLeads.add(leadKey);
+        }
         if (planned && read.length) {
           const sofar = buildEvidence(docs, { dataset: "practice", directory, entryOwners });
           const cited = new Set<string>();
