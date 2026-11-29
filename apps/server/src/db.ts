@@ -1,7 +1,12 @@
-/** One persistent chDB session per dataset at data/{dataset}/chdb (PARTNERS.md, ClickHouse). */
+/**
+ * The data store behind every query. Local by default: one persistent chDB session per dataset at
+ * data/{dataset}/chdb (PARTNERS.md, ClickHouse). AUDIT_CLUE_STORE=cloud puts the same tables on the team's ClickHouse
+ * Cloud service instead (store/cloud-db.ts); nothing else changes.
+ */
 import { join } from "node:path";
 import { Session } from "chdb";
 import type { Config } from "./config.ts";
+import { cloudDb } from "./store/cloud-db.ts";
 
 export type Db = {
   /** Parameterised read: `{name:Type}` placeholders are bound server-side. */
@@ -12,6 +17,10 @@ export type Db = {
   insertJson(table: string, rows: Record<string, unknown>[]): Promise<void>;
   hasTable(name: string): Promise<boolean>;
   close(): void;
+  /** false when the store cannot read files on this machine (`file(...)`); a remote store gets them in the request body. */
+  readsLocalFiles?: boolean;
+  /** `INSERT … FROM input(…) FORMAT …` with the data as the body (remote stores; gzip-compressed when flagged). */
+  insertBody?(sql: string, body: Uint8Array, opts?: { gzip?: boolean }): Promise<void>;
 };
 
 const TRAIL_TABLES = `
@@ -22,8 +31,14 @@ CREATE TABLE IF NOT EXISTS llm_calls (
 ) ENGINE = MergeTree ORDER BY ts`;
 
 export async function openDb(cfg: Config): Promise<Db> {
+  if (cfg.store === "cloud") {
+    const db = await cloudDb(cfg);
+    await db.exec(TRAIL_TABLES);
+    return db;
+  }
   const session = new Session(join(cfg.dataDir, "chdb"));
   const db: Db = {
+    readsLocalFiles: true,
     async rows<T>(sql: string, params: Record<string, unknown> = {}) {
       const res = await session.queryBindAsync(sql, params, { format: "JSON" });
       return res.json<{ data: T[] }>().data;

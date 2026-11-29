@@ -3,6 +3,7 @@ import { existsSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { z } from "zod";
 import {
+  Dataset,
   type Document,
   type EspressoStatus,
   type FigurePreset,
@@ -24,6 +25,7 @@ import { ensureGraph, entries, personCase } from "../graph/index.ts";
 import { graphRoutes } from "../graph/routes.ts";
 import { readReceived } from "../evidence/index.ts";
 import { ingest } from "../ingest/index.ts";
+import { readUpload, saveUpload, UploadError, uploadDataset } from "../ingest/upload.ts";
 import { PbcClient, type PbcDocument, RequestReviewChanged } from "../pbc/client.ts";
 import { nextRequest, settledTargetsFromStore } from "../planner/index.ts";
 import { Store } from "../store.ts";
@@ -58,32 +60,66 @@ const FIGURE_HEADERS = {
   "X-Content-Type-Options": "nosniff",
 };
 
-/** One chDB session, PBC client and store per dataset; ingests the free data on first use. */
+/**
+ * One data-store session, PBC client and store per dataset; ingests the free data on first use. `reload` swaps in
+ * a dataset whose files were just replaced (upload): it closes the old session, ingests and detects again.
+ */
 function makeContext(espresso: EspressoClient, preview?: PreviewRuntime) {
   const contexts = new Map<string, Promise<Ctx>>();
-  return (req: Request): Promise<Ctx> => {
+  const build = async (cfg: Config, refresh: boolean): Promise<Ctx> => {
+    const db = preview?.db ?? (await openDb(cfg));
+    try {
+      if (!preview) await ingest(cfg, db, { force: refresh });
+      await ensureDetectorLeads(cfg, db, refresh);
+      if (!preview) await ensureGraph(db, cfg.dataset);
+      return { cfg, db, pbc: new PbcClient(cfg), store: new Store(cfg), figures: new FigureStore(cfg, espresso) };
+    } catch (error) {
+      if (!preview) db.close();
+      throw error;
+    }
+  };
+  const get = (req: Request): Promise<Ctx> => {
     const dataset = new URL(req.url).searchParams.get("dataset") ?? undefined;
     if (preview && dataset !== undefined && dataset !== preview.cfg.dataset)
       throw new HttpError(404, "only the synthetic dataset is available");
     const cfg = preview?.cfg ?? loadConfig(dataset);
     let ctx = contexts.get(cfg.dataset);
     if (!ctx) {
-      ctx = (async () => {
-        const db = preview?.db ?? (await openDb(cfg));
-        try {
-          if (!preview) await ingest(cfg, db);
-          await ensureDetectorLeads(cfg, db);
-          if (!preview) await ensureGraph(db, cfg.dataset);
-          return { cfg, db, pbc: new PbcClient(cfg), store: new Store(cfg), figures: new FigureStore(cfg, espresso) };
-        } catch (error) {
-          if (!preview) db.close();
-          throw error;
-        }
-      })();
+      ctx = build(cfg, false);
       ctx.catch(() => contexts.delete(cfg.dataset));
       contexts.set(cfg.dataset, ctx);
     }
     return ctx;
+  };
+  /** Closes the dataset's open session (if any) so its files can be replaced, then `reload` opens it afresh. */
+  const release = async (dataset: string) => {
+    const old = contexts.get(dataset);
+    contexts.delete(dataset);
+    if (old) (await old.catch(() => null))?.db.close();
+  };
+  const reload = (cfg: Config): Promise<Ctx> => {
+    const ctx = build(cfg, true);
+    ctx.catch(() => contexts.delete(cfg.dataset));
+    contexts.set(cfg.dataset, ctx);
+    return ctx;
+  };
+  return Object.assign(get, { release, reload });
+}
+
+/** What the web app shows about a dataset after an upload: size of the load and of the detector output. */
+async function datasetStatus({ cfg, db, store }: Ctx) {
+  const [l] = await db.rows<{ lines: string; entries: string }>(
+    "SELECT count() AS lines, uniqExact(tx_id) AS entries FROM ledger",
+  );
+  const leads = store.leads();
+  return {
+    dataset: cfg.dataset,
+    store: cfg.store,
+    loaded: true,
+    ledger_lines: Number(l?.lines ?? 0),
+    entries: Number(l?.entries ?? 0),
+    leads: leads.length,
+    people: new Set(leads.map((x) => x.person_id).filter(Boolean)).size,
   };
 }
 
@@ -124,9 +160,12 @@ function param(req: { params: Record<string, string> }, name: string): string {
   return v;
 }
 
-/** Admin data and anything that reruns work: `/api/admin/*`, and POSTs under `/api/benchmarks/`. */
+/** Admin data and anything that reruns work: `/api/admin/*`, and POSTs under `/api/benchmarks/` and `/api/datasets/`. */
 export function adminOnly(path: string, method: string): boolean {
-  return path.startsWith("/api/admin/") || (path.startsWith("/api/benchmarks/") && method !== "GET");
+  return (
+    path.startsWith("/api/admin/") ||
+    ((path.startsWith("/api/benchmarks/") || path.startsWith("/api/datasets/")) && method !== "GET")
+  );
 }
 
 /**
@@ -176,6 +215,7 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
   let espressoStatus: { at: number; status: EspressoStatus } | null = null;
   const context = makeContext(espresso, preview);
   const bench = workbenchFor(context);
+  const uploading = new Set<string>();
   const auth =
     preview?.auth ??
     createAuth(new AuthStore(join(ROOT, "state")), Bun.env, {
@@ -192,6 +232,43 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
         dry_run: cfg.dryRun,
         budget: { limit: cfg.budget, used, remaining: Math.max(0, cfg.budget - used) },
       });
+    },
+
+    // Upload a dataset from the web app: ledger + records zip → data/<local-name>/raw → ingest → detect.
+    // Replacing a dataset that already has data needs ?replace=1 (its decisions and documents stay in state/).
+    "/api/datasets/:name/upload": {
+      POST: async (req) => {
+        if (preview) throw new HttpError(404, "uploads are off in the preview");
+        const cfg = loadConfig(uploadDataset(param(req, "name")));
+        if (uploading.has(cfg.dataset)) throw new HttpError(409, `${cfg.dataset} is already being loaded`);
+        const exists = existsSync(join(cfg.dataDir, "raw", "ledger.csv.gz"));
+        if (exists && new URL(req.url).searchParams.get("replace") !== "1")
+          throw new HttpError(409, `${cfg.dataset} already has data; send ?replace=1 to replace it`);
+        const files = await readUpload(await req.formData());
+        uploading.add(cfg.dataset);
+        try {
+          await context.release(cfg.dataset);
+          saveUpload(cfg, files);
+          return Response.json(
+            { ...(await datasetStatus(await context.reload(cfg))), replaced: exists },
+            { status: 201 },
+          );
+        } finally {
+          uploading.delete(cfg.dataset);
+        }
+      },
+    },
+
+    "/api/datasets/:name/status": {
+      GET: async (req) => {
+        const cfg = loadConfig(Dataset.parse(param(req, "name")));
+        if (uploading.has(cfg.dataset)) return Response.json({ dataset: cfg.dataset, store: cfg.store, loading: true });
+        if (cfg.local && !existsSync(join(cfg.dataDir, "raw", "ledger.csv.gz")))
+          return Response.json({ dataset: cfg.dataset, store: cfg.store, loaded: false });
+        const url = new URL(req.url);
+        url.searchParams.set("dataset", cfg.dataset);
+        return Response.json(await datasetStatus(await context(new Request(url.toString()))));
+      },
     },
 
     "/api/people": async (req) => {
@@ -480,6 +557,8 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
     hostname: options.hostname ?? Bun.env.AUDIT_CLUE_HOST,
     // Gemini answers (ask, second opinion) take 10-60 s; Bun's default 10 s idle timeout cut them off mid-call.
     idleTimeout: 120,
+    // A dataset upload carries the ledger (Final: 27 MB gzip, 1 M lines) and the records zip.
+    maxRequestBodySize: Number(Bun.env.AUDIT_CLUE_MAX_UPLOAD_MB ?? 512) * 1024 * 1024,
     routes: mapHandlers(
       {
         // Liveness only (Docker HEALTHCHECK): no data, no login.
@@ -507,7 +586,8 @@ export function createServer(port: number, options: { preview?: PreviewRuntime; 
         err instanceof HttpError ||
         err instanceof AuthError ||
         err instanceof WbError ||
-        err instanceof RequestReviewChanged
+        err instanceof RequestReviewChanged ||
+        err instanceof UploadError
           ? err.status
           : err instanceof z.ZodError
             ? 400

@@ -3,6 +3,7 @@
  * Downloads it first when data/{dataset}/raw is empty.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { gunzipSync, constants as zlibConstants } from "node:zlib";
 import { join } from "node:path";
 import { $ } from "bun";
 import type { Config } from "../config.ts";
@@ -120,15 +121,27 @@ export async function ingestLocalFiles(cfg: Config, db: Db): Promise<void> {
 
   await db.exec("DROP TABLE IF EXISTS ledger");
   await db.exec(LEDGER_TABLE);
-  await db.exec(`
+  const gzPath = join(rawDir, "ledger.csv.gz");
+  const select = `
     INSERT INTO ledger
     SELECT \`Entry number\`, toUInt32(\`Line\`), \`Line ID\`, \`Parent line ID\`,
       toDate(parseDateTime(\`Posting date\`, '%m/%d/%Y')), \`Source\`, \`Document number\`, \`Memo\`, \`Account\`,
       toDecimal64OrNull(\`Debit\`, 2), toDecimal64OrNull(\`Credit\`, 2),
       \`Preparer\`, \`Approver\`, \`Status\`, \`Company\`, \`Company code\`,
-      nullIf(\`Preparer ID\`, ''), nullIf(\`Approver ID\`, '')
-    FROM file(${sqlString(join(rawDir, "ledger.csv.gz"))}, 'CSVWithNames')
+      nullIf(\`Preparer ID\`, ''), nullIf(\`Approver ID\`, '')`;
+  if (db.readsLocalFiles !== false) {
+    await db.exec(`${select}
+    FROM file(${sqlString(gzPath)}, 'CSVWithNames')
     SETTINGS input_format_csv_use_best_effort_in_schema_inference = 0, schema_inference_make_columns_nullable = 0`);
+  } else {
+    // A remote store cannot open this machine's files: send the compressed file as the request body and run the
+    // same SELECT over input(), every column read as text first exactly like file() does above.
+    const gz = readFileSync(gzPath);
+    const head = gunzipSync(gz.subarray(0, 65536), { finishFlush: zlibConstants.Z_SYNC_FLUSH });
+    const header = splitCsvLine(head.toString("utf8").split(/\r?\n/)[0] ?? "");
+    const structure = header.map((c) => `\`${c.replaceAll("`", "")}\` String`).join(", ");
+    await db.insertBody!(`${select} FROM input(${sqlString(structure)}) FORMAT CSVWithNames`, gz, { gzip: true });
+  }
 
   for (const [table, zipPath] of Object.entries(RECORD_TABLES)) {
     const path = join(recordsDir, zipPath);

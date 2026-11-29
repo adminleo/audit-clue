@@ -32,6 +32,8 @@ test("admin routes: admins only, whatever the handler checks itself", () => {
   expect(adminOnly("/api/admin/evaluation", "ANY")).toBe(true);
   expect(adminOnly("/api/benchmarks/synthetic/x", "POST")).toBe(true);
   expect(adminOnly("/api/benchmarks/synthetic/x", "GET")).toBe(false);
+  expect(adminOnly("/api/datasets/:name/upload", "POST")).toBe(true);
+  expect(adminOnly("/api/datasets/:name/status", "GET")).toBe(false);
   expect(adminOnly("/api/wb/cases", "ANY")).toBe(false);
 });
 

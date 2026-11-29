@@ -19,6 +19,8 @@ export type Config = {
   espresso: { apiKey: string | null; baseUrl: string; keyExpires: string | null };
   /** Shared ClickHouse Cloud service for team data (evaluation runs); null without CLICKHOUSE_URL. */
   clickhouse: { url: string; user: string; password: string } | null;
+  /** Where the ledger and records live: local chDB (default) or the team's ClickHouse Cloud (AUDIT_CLUE_STORE). */
+  store: "chdb" | "cloud";
 };
 
 export function loadConfig(dataset?: string, env: Record<string, string | undefined> = Bun.env, root = ROOT): Config {
@@ -42,6 +44,7 @@ export function loadConfig(dataset?: string, env: Record<string, string | undefi
       baseUrl: (env.ESPRESSO_BASE_URL ?? "https://ls-espresso-openai-yezmxbhcwq-ew.a.run.app/v1").replace(/\/+$/, ""),
       keyExpires: env.ESPRESSO_KEY_EXPIRES || null,
     },
+    store: env.AUDIT_CLUE_STORE === "cloud" ? "cloud" : "chdb",
     clickhouse: env.CLICKHOUSE_URL
       ? {
           url: env.CLICKHOUSE_URL.replace(/\/+$/, ""),
