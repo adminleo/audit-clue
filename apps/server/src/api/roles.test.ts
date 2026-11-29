@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { adminOnly, protect } from "./app.ts";
+import { adminOnly, protect, requireApprover } from "./app.ts";
 
 const ok = () => Response.json({ ok: true });
 const routes = protect(
@@ -50,4 +50,12 @@ test("role matrix: no login 401, analyst 403 on admin routes, admin everywhere",
     ["/api/benchmarks/synthetic/:id", "POST"],
   ] as const)
     expect(await status(p, m, "admin")).toBe(200);
+});
+
+test("accusations: only admins and auditors may send, viewers never", () => {
+  expect(requireApprover({ role: "admin" }).role).toBe("admin");
+  expect(requireApprover({ role: "auditor" }).role).toBe("auditor");
+  expect(() => requireApprover({ role: "viewer" })).toThrow("only admins and auditors send accusations");
+  // The route is not admin-only (auditors send too); the role check lives in the handler.
+  expect(adminOnly("/api/wb/drafts/:draft_id/accuse", "POST")).toBe(false);
 });

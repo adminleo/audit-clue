@@ -38,11 +38,26 @@
       }
     },
     "document_ids": {
-      "minItems": 1,
       "maxItems": 20,
       "type": "array",
       "items": {
         "type": "string"
+      }
+    },
+    "needs": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "tx_id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": ["tx_id", "reason"]
       }
     },
     "zip_paths": {

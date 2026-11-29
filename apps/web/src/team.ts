@@ -11,11 +11,11 @@ export const Team = z.object({
   team_id: z.string(),
   name: z.string(),
   code: z.string(),
-  owner_id: z.string(),
+  /** The member who joined first (the creator, until they leave). */
+  owner_email: z.string(),
   created_at: z.string(),
-  members: z.array(
-    z.object({ user_id: z.string(), name: z.string(), email: z.string(), joined_at: z.string(), owner: z.boolean() }),
-  ),
+  /** In the order they joined. Members are people by email: accounts differ from server to server, teams do not. */
+  members: z.array(z.object({ email: z.string(), name: z.string(), joined_at: z.string(), owner: z.boolean() })),
 });
 export type Team = z.infer<typeof Team>;
 export const TeamResponse = z.object({ team: Team.nullable() });
@@ -25,7 +25,7 @@ export const TeamDataset = z.object({
   dataset_id: z.string(),
   name: z.string(),
   created_at: z.string(),
-  created_by: z.object({ user_id: z.string(), name: z.string() }),
+  created_by: z.object({ email: z.string(), name: z.string() }),
   rows: z.number(),
   tables: z.number(),
   documents: z.number(),
@@ -48,6 +48,9 @@ export function setTeam(team: Team | null) {
   state = team;
   emit();
 }
+
+/** Team membership is by email, whatever the case it was typed in. */
+export const sameEmail = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 /** On logout: the next person to sign in in this tab must not see this team. */
 export function forgetTeam() {

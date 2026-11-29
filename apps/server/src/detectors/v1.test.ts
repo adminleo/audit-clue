@@ -3169,3 +3169,338 @@ test("manual_wires keeps the highest-value wire first and retains the earliest w
     world.oracle.cleanup();
   }
 });
+
+test("scale-precision fixes: AE commission normalization, site stock-count inflation, exclusive single-prep wires, sales self-prep, and high-volume roundtrip guard", () => {
+  const world = generateSyntheticCompany(DEFAULT_PROFILES[0]!);
+  try {
+    const free = structuredClone(world.freeRecords);
+
+    // 1. payroll_peer_outlier: 4 Account Executives with legitimate 1.2% commissions (1 star rep with 3.5x median avg pay)
+    //    vs 1 bogus commission rep (15% of sales -> MUST flag; star rep at 1.2% -> MUST suppress).
+    const aeSpecs = [
+      { id: "p-99001", emp: "990001", name: "Star Rep", sales: 20_000_000, bonus: 240_000 }, // 1.2% -> legit
+      { id: "p-99002", emp: "990002", name: "Norm Rep A", sales: 5_000_000, bonus: 60_000 }, // 1.2% -> legit
+      { id: "p-99003", emp: "990003", name: "Norm Rep B", sales: 4_500_000, bonus: 54_000 }, // 1.2% -> legit
+      { id: "p-99004", emp: "990004", name: "Norm Rep C", sales: 4_800_000, bonus: 57_600 }, // 1.2% -> legit
+      { id: "p-99005", emp: "990005", name: "Bogus Bonus Rep", sales: 1_000_000, bonus: 180_000 }, // 18% -> fraud!
+    ];
+    for (const s of aeSpecs) {
+      free.staff.push({
+        personId: s.id,
+        employeeNo: s.emp,
+        name: s.name,
+        title: "Account executive",
+        department: "Sales",
+        site: "Head office",
+        managerId: free.staff[0]!.personId,
+      });
+      // Sales revenue entry attributed to SR
+      const sTx = `GJ-2025-991${s.emp.slice(-4)}`;
+      free.ledger.push(
+        {
+          entryNumber: sTx,
+          line: 1,
+          lineId: `${sTx}-1`,
+          parentLineId: `${sTx}-1`,
+          postingDate: "2025-09-15",
+          source: "Sales",
+          documentNumber: `INV-99${s.emp.slice(-4)}`,
+          memo: `Acme Mining Corp inv INV-99${s.emp.slice(-4)} SR ${s.emp}`,
+          account: "1200 Accounts receivable",
+          debit: s.sales,
+          credit: 0,
+          preparer: "SYSTEM",
+          approver: null,
+          preparerId: null,
+          approverId: null,
+        },
+        {
+          entryNumber: sTx,
+          line: 2,
+          lineId: `${sTx}-2`,
+          parentLineId: `${sTx}-1`,
+          postingDate: "2025-09-15",
+          source: "Sales",
+          documentNumber: `INV-99${s.emp.slice(-4)}`,
+          memo: `Acme Mining Corp inv INV-99${s.emp.slice(-4)} SR ${s.emp}`,
+          account: "4000 Product sales revenue",
+          debit: 0,
+          credit: s.sales,
+          preparer: "SYSTEM",
+          approver: null,
+          preparerId: null,
+          approverId: null,
+        },
+      );
+      // 11 base months + 1 commission month
+      for (let m = 1; m <= 12; m++) {
+        const payAmt = m === 12 ? 7000 + s.bonus : 7000;
+        const pTx = `GJ-2025-99${String(m).padStart(2, "0")}${s.emp.slice(-3)}`;
+        free.ledger.push(
+          {
+            entryNumber: pTx,
+            line: 1,
+            lineId: `${pTx}-1`,
+            parentLineId: `${pTx}-1`,
+            postingDate: `2025-${String(m).padStart(2, "0")}-25`,
+            source: "Payroll",
+            documentNumber: `PR-${m}-${s.emp}`,
+            memo: `Payroll 2025-${String(m).padStart(2, "0")} employee ${s.emp}`,
+            account: "6100 Wages and salaries",
+            debit: payAmt,
+            credit: 0,
+            preparer: "SYSTEM",
+            approver: null,
+            preparerId: null,
+            approverId: null,
+          },
+          {
+            entryNumber: pTx,
+            line: 2,
+            lineId: `${pTx}-2`,
+            parentLineId: `${pTx}-1`,
+            postingDate: `2025-${String(m).padStart(2, "0")}-25`,
+            source: "Payroll",
+            documentNumber: `PR-${m}-${s.emp}`,
+            memo: `Payroll 2025-${String(m).padStart(2, "0")} employee ${s.emp}`,
+            account: "1002 Payroll bank account",
+            debit: 0,
+            credit: payAmt,
+            preparer: "SYSTEM",
+            approver: null,
+            preparerId: null,
+            approverId: null,
+          },
+        );
+      }
+    }
+
+    // 2. revenue_cutoff_cn Path C: add 25 normal AEs so self-prep rate is <15%, and have Bogus Bonus Rep self-prepare 3 Sales invoices.
+    for (let i = 0; i < 25; i++) {
+      free.staff.push({
+        personId: `p-991${String(i).padStart(2, "0")}`,
+        employeeNo: `9910${String(i).padStart(2, "0")}`,
+        name: `Quiet Rep ${i}`,
+        title: "Account executive",
+        department: "Sales",
+        site: "Head office",
+        managerId: free.staff[0]!.personId,
+      });
+    }
+    for (let i = 1; i <= 3; i++) {
+      const tx = `GJ-2025-995000${i}`;
+      free.ledger.push(
+        {
+          entryNumber: tx,
+          line: 1,
+          lineId: `${tx}-1`,
+          parentLineId: `${tx}-1`,
+          postingDate: `2025-12-2${i}`,
+          source: "Sales",
+          documentNumber: `INV-SELF-${i}`,
+          memo: `Acme Mining Corp inv INV-SELF-${i} SR 990005`,
+          account: "1200 Accounts receivable",
+          debit: 85_000,
+          credit: 0,
+          preparer: "Bogus Bonus Rep",
+          approver: null,
+          preparerId: "p-99005",
+          approverId: null,
+        },
+        {
+          entryNumber: tx,
+          line: 2,
+          lineId: `${tx}-2`,
+          parentLineId: `${tx}-1`,
+          postingDate: `2025-12-2${i}`,
+          source: "Sales",
+          documentNumber: `INV-SELF-${i}`,
+          memo: `Acme Mining Corp inv INV-SELF-${i} SR 990005`,
+          account: "4000 Product sales revenue",
+          debit: 0,
+          credit: 85_000,
+          preparer: "Bogus Bonus Rep",
+          approver: null,
+          preparerId: "p-99005",
+          approverId: null,
+        },
+      );
+    }
+
+    // 3. stock_count_outliers: 5 sites with rotating GL clerks, SITE-05 has $320k Credit INVENTORY ADJ write-up.
+    const siteAmts: Array<[string, number, number]> = [
+      ["SITE-01", 4_200, 4],
+      ["SITE-02", 5_100, 5],
+      ["SITE-03", 3_800, 6],
+      ["SITE-04", 6_500, 4],
+      ["SITE-05", 320_000, 5],
+    ];
+    for (let i = 0; i < siteAmts.length; i++) {
+      const [site, amt, prepIdx] = siteAmts[i]!;
+      const prep = free.staff[prepIdx]!;
+      const appr = free.staff[1]!;
+      const tx = `GJ-2025-996000${i + 1}`;
+      free.ledger.push(
+        {
+          entryNumber: tx,
+          line: 1,
+          lineId: `${tx}-1`,
+          parentLineId: `${tx}-1`,
+          postingDate: "2025-12-31",
+          source: "Inventory",
+          documentNumber: `SC-${site}`,
+          memo: `Stock count adjustment SC-2025-Q4-${site}`,
+          account: "Source account INVENTORY 001 Inventory",
+          debit: amt,
+          credit: 0,
+          preparer: prep.name,
+          approver: appr.name,
+          preparerId: prep.personId,
+          approverId: appr.personId,
+        },
+        {
+          entryNumber: tx,
+          line: 2,
+          lineId: `${tx}-2`,
+          parentLineId: `${tx}-1`,
+          postingDate: "2025-12-31",
+          source: "Inventory",
+          documentNumber: `SC-${site}`,
+          memo: `Stock count adjustment SC-2025-Q4-${site}`,
+          account: "Source account INVENTORY ADJ 001 Stock count variance",
+          debit: 0,
+          credit: amt,
+          preparer: prep.name,
+          approver: appr.name,
+          preparerId: prep.personId,
+          approverId: appr.personId,
+        },
+      );
+    }
+
+    // 4. manual_wires: 3 GL accountants wire to rotating "per agreement" payee (suppressed) while 1 GL accountant
+    //    exclusively wires 14x to an unlisted payee with non-"per agreement" memo (flagged even with >10 wires & manager approval!).
+    const glA = free.staff[4]!;
+    const glB = free.staff[5]!;
+    const glC = free.staff[6]!;
+    const mgr = free.staff[2]!;
+    const rotatingPreps = [glA, glB, glC];
+    for (let i = 0; i < 6; i++) {
+      const p = rotatingPreps[i % 3]!;
+      const tx = `GJ-2025-997000${i + 1}`;
+      free.ledger.push(
+        {
+          entryNumber: tx,
+          line: 1,
+          lineId: `${tx}-1`,
+          parentLineId: `${tx}-1`,
+          postingDate: `2025-0${i + 1}-10`,
+          source: "General",
+          documentNumber: "Not applicable - internal journal",
+          memo: "Wire payment - Shared Lab Partners per agreement",
+          account: "Source account PROF FEES 001 Professional fees",
+          debit: 8_500,
+          credit: 0,
+          preparer: p.name,
+          approver: mgr.name,
+          preparerId: p.personId,
+          approverId: mgr.personId,
+        },
+        {
+          entryNumber: tx,
+          line: 2,
+          lineId: `${tx}-2`,
+          parentLineId: `${tx}-1`,
+          postingDate: `2025-0${i + 1}-10`,
+          source: "General",
+          documentNumber: "Not applicable - internal journal",
+          memo: "Wire payment - Shared Lab Partners per agreement",
+          account: "Source account CASH 001 Cash",
+          debit: 0,
+          credit: 8_500,
+          preparer: p.name,
+          approver: mgr.name,
+          preparerId: p.personId,
+          approverId: mgr.personId,
+        },
+      );
+    }
+    for (let i = 0; i < 14; i++) {
+      const tx = `GJ-2025-99710${String(i + 1).padStart(2, "0")}`;
+      free.ledger.push(
+        {
+          entryNumber: tx,
+          line: 1,
+          lineId: `${tx}-1`,
+          parentLineId: `${tx}-1`,
+          postingDate: `2025-${String((i % 11) + 1).padStart(2, "0")}-15`,
+          source: "General",
+          documentNumber: "Not applicable - internal journal",
+          memo: "Wire payment - Shadow Counsel Group monthly retainer",
+          account: "Source account MARKETING 001 Marketing",
+          debit: 9_200,
+          credit: 0,
+          preparer: glC.name,
+          approver: mgr.name,
+          preparerId: glC.personId,
+          approverId: mgr.personId,
+        },
+        {
+          entryNumber: tx,
+          line: 2,
+          lineId: `${tx}-2`,
+          parentLineId: `${tx}-1`,
+          postingDate: `2025-${String((i % 11) + 1).padStart(2, "0")}-15`,
+          source: "General",
+          documentNumber: "Not applicable - internal journal",
+          memo: "Wire payment - Shadow Counsel Group monthly retainer",
+          account: "Source account CASH 001 Cash",
+          debit: 0,
+          credit: 9_200,
+          preparer: glC.name,
+          approver: mgr.name,
+          preparerId: glC.personId,
+          approverId: mgr.personId,
+        },
+      );
+    }
+
+    const res = runDetectorsV1OnFree(free, {
+      switches: {
+        payroll_peer_outlier: true,
+        revenue_cutoff_cn: true,
+        stock_count_outliers: true,
+        manual_wires: true,
+      },
+    });
+    const byId = new Map(res.map((r) => [r.detectorId, r]));
+
+    // 1. Star Rep suppressed; Bogus Bonus Rep caught (scheme-first subject on employee_record)
+    const payFindings = byId.get("payroll_peer_outlier")!.findings as Array<{ subject?: { id: string } }>;
+    expect(payFindings.some((f) => f.subject?.id === "p-99001")).toBe(false);
+    expect(payFindings.some((f) => f.subject?.id === "p-99005")).toBe(true);
+
+    // 2. Sales self-prep caught cleanly
+    const revFindings = byId.get("revenue_cutoff_cn")!.findings;
+    expect(revFindings.some((f) => f.personId === "p-99005" && f.reason.includes("directly prepared"))).toBe(true);
+
+    // 3. SITE-05 write-up caught as scheme-first subject (without accusing rotating GL clerks)
+    const stockFindings = byId.get("stock_count_outliers")!.findings as Array<{
+      personId: string;
+      subject?: { id: string };
+    }>;
+    const site5 = stockFindings.find((f) => f.subject?.id === "stock:site-05");
+    expect(site5).toBeDefined();
+    expect(site5!.personId).toBe("");
+    expect(stockFindings.some((f) => f.subject?.id === "stock:site-01")).toBe(false);
+
+    // 4. Exclusive single-preparer wire caught (>10 wires, manager-approved); rotating "per agreement" payee suppressed
+    const wireFindings = byId.get("manual_wires")!.findings;
+    expect(wireFindings.some((f) => f.personId === glC.personId && f.reason.includes("Shadow Counsel Group"))).toBe(
+      true,
+    );
+    expect(wireFindings.some((f) => f.reason.includes("Shared Lab Partners"))).toBe(false);
+  } finally {
+    world.oracle.cleanup();
+  }
+});

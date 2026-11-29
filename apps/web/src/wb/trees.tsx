@@ -4,12 +4,10 @@
  * next records request, the people who are not suspects, and the red flags back to the free data.
  */
 import { useMemo, useState } from "react";
-import { Link } from "react-router";
 import { z } from "zod";
 import { type ProofVerdict, WbAround, WbRequests, type WbSuggestion, WbTest } from "@audit-clue/contracts";
 import { useLlmEnabled } from "../components/llm.ts";
 import { RequestedRecords, RequestReason } from "../components/RequestReason.tsx";
-import { useSession } from "../session.tsx";
 import { useWb } from "./data.tsx";
 import { useDrawer } from "./drawer.tsx";
 import { launchFlight } from "./flight.ts";
@@ -30,7 +28,6 @@ function useNextRequest() {
 
 function CaseRequestDetails({ s }: { s: WbSuggestion }) {
   const llmEnabled = useLlmEnabled();
-  const { user } = useSession();
   return (
     <section aria-label="Document request" className="mt-3 space-y-4 rounded-lg border border-line bg-panel p-4">
       <RequestedRecords label={s.label} entries={s.tx_ids} />
@@ -39,14 +36,6 @@ function CaseRequestDetails({ s }: { s: WbSuggestion }) {
         fallback={s.purpose}
         enabled={llmEnabled}
       />
-      {user.role === "admin" && (
-        <Link
-          className="inline-block text-sm font-medium text-accent underline"
-          to={`/app/requests?review=${encodeURIComponent(s.suggestion_id)}`}
-        >
-          Review request
-        </Link>
-      )}
     </section>
   );
 }

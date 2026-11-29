@@ -472,6 +472,8 @@ export const WbSuggestion = z.object({
   status: z.enum(["suggested", "sent", "skipped"]),
   decided: WbDecided.nullable(),
   source: WbSourceRef,
+  /** The red flag the request asks about: the case trail shows the request on that warning sign. */
+  test_id: z.string().nullable().optional(),
 });
 
 export const WbSent = z.object({
